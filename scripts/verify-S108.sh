@@ -20,7 +20,7 @@ check 3 "AC 3: slotWinProbability in packages/domain/src/win-probability.ts (awa
 check 4 "AC 4: files S108 adds or edits under web/src have no team logo and don't call useMediaQuery, hiddenFrom or visibleFrom outside web/src/layout/"
 check 5 "AC 5: e2e/design/S108.spec.ts picks rows by gamePk and captures A7's four frames into docs/v3/design-checks/S108/ at their pairing widths (390 / 768 / 1200)"
 check 6 "AC 6: S108's Status is done: its snapshot fragment records done"
-check 7 "S108 changed no file outside its fence (plus creating scripts/verify-S108.sh and its own records)"
+check 7 "S108 changed no file outside its fence (plus creating scripts/verify-S108.sh and its own records; .size-limit.json and ADR-026's number in docs/v3/ARCHITECTURE.md by the owner's 2026-11-28 answer)"
 
 # The commit S108's own changes start from: `git merge-base origin/stage HEAD` when this grader was written.
 BASE=ebd1706dfb08b9454ee09d26feeccb7b7c833040
@@ -73,7 +73,20 @@ node -e '
 passed "$TMP/domain.json" "S108 AC 2\\b" || bad 2 "no passing domain test named 'S108 AC 2' (packages/domain/src/slot-occupant.test.ts)"
 file_passed "$TMP/domain.json" "slot-occupant.test.ts" || bad 2 "packages/domain/src/slot-occupant.test.ts did not pass"
 grep -qE '"winProbability"' packages/domain/src/slot-occupant.ts || bad 2 "slot-occupant.ts names no \"winProbability\" occupant"
-grep -qE '^export function slotOccupant\([^)]*,[^)]*,[^)]*\)' packages/domain/src/slot-occupant.ts || bad 2 "slotOccupant does not take the game's line as a third input"
+# The signature may span lines: count slotOccupant's parameters up to its closing parenthesis.
+node -e '
+	const src = require("fs").readFileSync(process.argv[1], "utf8");
+	const at = src.search(/^export function slotOccupant\(/m);
+	if (at < 0) process.exit(1);
+	let depth = 0, params = [""];
+	for (const ch of src.slice(src.indexOf("(", at)))
+	{
+		if ("(<[{".includes(ch)) { depth++; if (depth === 1) continue; }
+		if (")>]}".includes(ch)) { depth--; if (depth === 0) break; }
+		if (ch === "," && depth === 1) params.push(""); else params[params.length - 1] += ch;
+	}
+	process.exit(params.filter((x) => x.trim() !== "").length >= 3 ? 0 : 1);
+' "$PWD/packages/domain/src/slot-occupant.ts" || bad 2 "slotOccupant does not take the game's line as a third input"
 passed "$TMP/web.json" "S108 AC 2 scheduled\\b" || bad 2 "no passing web test named 'S108 AC 2 scheduled'"
 
 # --- Check 3: the occupant ---
@@ -91,9 +104,18 @@ else
 fi
 grep -q 'WinProbabilityLine' web/src/components/game/WinProbabilityCard.tsx || bad 3 "WinProbabilityCard does not draw through WinProbabilityLine"
 grep -q 'strokeDasharray' web/src/components/game/WinProbabilityCard.tsx && bad 3 "WinProbabilityCard still draws its own dashed 50% line"
-# The slot's occupant may live in its own module beside GameRowSlot (loaded lazily to keep the entry bundle in ADR-026's budget).
-grep -q 'WinProbabilityLine' web/src/components/scoreboard/GameRowSlot.tsx web/src/components/scoreboard/SlotWinProbability.tsx 2>/dev/null || bad 3 "the scoreboard slot does not draw through WinProbabilityLine"
-grep -q 'slotWinProbability' web/src/components/scoreboard/GameRowSlot.tsx web/src/components/scoreboard/SlotWinProbability.tsx 2>/dev/null || bad 3 "the scoreboard slot does not read slotWinProbability"
+# The slot's occupant lives in its own module beside GameRowSlot (loaded lazily to keep the entry bundle in
+# ADR-026's budget): that file must render WinProbabilityLine and call slotWinProbability in code, not a comment,
+# and GameRowSlot must load it.
+OCC=web/src/components/scoreboard/SlotWinProbability.tsx
+code_of() { grep -vE '^[[:space:]]*(//|/?\*)' "$1"; }
+if [ ! -f "$OCC" ]; then
+	bad 3 "$OCC (the Win Probability occupant) missing"
+else
+	code_of "$OCC" | grep -qE '<WinProbabilityLine\b' || bad 3 "$OCC does not draw through WinProbabilityLine"
+	code_of "$OCC" | grep -qE '\bslotWinProbability\(' || bad 3 "$OCC does not read slotWinProbability"
+fi
+code_of web/src/components/scoreboard/GameRowSlot.tsx | grep -qE 'import\("\./SlotWinProbability\.js"\)|from "\./SlotWinProbability\.js"' || bad 3 "GameRowSlot does not load SlotWinProbability"
 for name in "S108 AC 3 live" "S108 AC 3 final" "S108 AC 3 hidden live" "S108 AC 3 hidden final" "S108 AC 3 null final" "S108 AC 3 null live"; do
 	passed "$TMP/web.json" "$name\\b" || bad 3 "no passing web test named '$name'"
 done
@@ -132,11 +154,19 @@ done
 [ "$(story_snapshot_status S108)" = "done" ] || bad 6 "S108's snapshot does not record Status done"
 
 # --- Check 7: fence ---
-fence='^(web/src/|web/vitest\.config\.ts$|packages/domain/|functions/src/|functions/vitest\.config\.ts$|openapi/|docs/v3/backlog/|docs/v3/audit/|changelog\.d/S108\.md$|e2e/design/|docs/v3/design-checks/|scripts/verify-S108\.sh$)'
+fence='^(web/src/|web/vitest\.config\.ts$|packages/domain/|functions/src/|functions/vitest\.config\.ts$|openapi/|docs/v3/backlog/|docs/v3/audit/|changelog\.d/S108\.md$|e2e/design/|docs/v3/design-checks/|\.size-limit\.json$|docs/v3/ARCHITECTURE\.md$|scripts/verify-S108\.sh$)'
 while IFS= read -r f; do
 	[ -z "$f" ] && continue
 	grep -qE "$fence" <<<"$f" || bad 7 "outside the fence: $f"
 done < <(story_own_changed_files S108 "$BASE" .)
+# The owner's 2026-11-28 answer widened the fence to the entry budget only: .size-limit.json's first
+# entry (the entry JavaScript) is 210 KB, hls.js stays 120 KB second, and ARCHITECTURE.md's changed lines are ADR-026's number.
+node -e '
+	const c = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+	process.exit(c[0] && c[0].limit === "210 KB" && c[1] && c[1].limit === "120 KB" ? 0 : 1);
+' "$PWD/.size-limit.json" || bad 7 ".size-limit.json's first limit is not 210 KB (or hls.js's second is not 120 KB)"
+story_own_diff S108 "$BASE" -U0 -- docs/v3/ARCHITECTURE.md | grep -E '^[-+][^-+]' | grep -vE 'KB' >"$TMP/arch.txt"
+[ -s "$TMP/arch.txt" ] && bad 7 "docs/v3/ARCHITECTURE.md changes more than ADR-026's budget number: $(head -c 200 "$TMP/arch.txt")"
 own_added="$(story_own_diff S108 "$BASE" --name-status --diff-filter=A -- scripts/verify-S108.sh)"
 [ -n "$own_added" ] || [ -n "$(git ls-files --others --exclude-standard -- scripts/verify-S108.sh)" ] || bad 7 "scripts/verify-S108.sh was not created by S108"
 
