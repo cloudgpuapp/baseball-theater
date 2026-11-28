@@ -4,5 +4,11 @@
 		"path": "web/dist/assets/index-*.js",
 		"limit": "200 KB",
 		"gzip": true
+	},
+	{
+		"name": "web/dist/assets/hls.light-*.js — the hls.js video library, loaded only when an HLS clip plays where the browser can't play HLS itself (S251, #500)",
+		"path": "web/dist/assets/hls.light-*.js",
+		"limit": "120 KB",
+		"gzip": true
 	}
 ]

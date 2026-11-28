@@ -8,9 +8,6 @@ import {
 } from "vitest";
 import { API_CACHE } from "../storage/storage.js";
 import {
-	DOWNLOAD_PATH, DOWNLOAD_PING, DOWNLOAD_READY,
-} from "./download.js";
-import {
 	APP_BACKGROUND, isRuntimeCached, PWA_OPTIONS, RUNTIME_CACHED,
 } from "./options.js";
 import { PREFETCH_TAG } from "./prefetch.js";
@@ -154,15 +151,24 @@ describe("the service worker (S74, sw.ts)", () =>
 		expect(worker.precacheShell).toHaveBeenCalledOnce();
 	});
 
-	it("S151 AC 3: navigations get the page, except under /api/ and the download route", () =>
+	it("S251 AC 2: a navigation to S151's old download route gets the page like any other unknown path", () =>
 	{
 		const [navigation] = worker.registerRoute.mock.calls.find(([route]) => route instanceof worker.NavigationRoute)!;
 		const { handler, options } = navigation as { handler: unknown;
 			options: { denylist: RegExp[] }; };
 		expect(handler).toBe("shell-handler");
 		const denied = (path: string) => options.denylist.some((deny) => deny.test(path));
-		for (const path of ["/api/v1/schedule", `${DOWNLOAD_PATH}?url=x&name=y`, DOWNLOAD_PATH, `${DOWNLOAD_PATH}/`]) expect(denied(path), path).toBe(true);
-		for (const path of ["/", "/games/2026-09-05", "/download", "/download/clips", "/settings"]) expect(denied(path), path).toBe(false);
+		for (const path of ["/download/clip?url=x&name=y", "/download/clip", "/download/clip/", "/", "/games/2026-09-05", "/settings"]) expect(denied(path), path).toBe(false);
+		// Nothing but the navigation fallback and the API cache is routed: no route of S151's ahead of the fallback.
+		expect(worker.registerRoute.mock.calls.filter(([match]) => typeof match === "function")).toEqual([]);
+	});
+
+	it("S251 AC 2: /api/ navigations are still denied the page, and the denylist holds only BT's API", () =>
+	{
+		const [navigation] = worker.registerRoute.mock.calls.find(([route]) => route instanceof worker.NavigationRoute)!;
+		const { options } = navigation as { options: { denylist: RegExp[] } };
+		expect(options.denylist.map(String)).toEqual([String(/^\/api\//)]);
+		for (const path of ["/api/v1/schedule", "/api/v1/me/download"]) expect(options.denylist.some((deny) => deny.test(path)), path).toBe(true);
 	});
 
 	it("S151 AC 3: SKIP_WAITING still makes the waiting worker take over, so Update Now works", () =>
@@ -179,51 +185,22 @@ describe("the service worker (S74, sw.ts)", () =>
 		expect(skipWaiting).toHaveBeenCalledOnce();
 	});
 
-	it("S151 AC 2: the worker routes only same-site requests for the download route to downloadResponse, ahead of the navigation fallback", async () =>
-	{
-		const calls = worker.registerRoute.mock.calls;
-		const at = calls.findIndex(([match]) => typeof match === "function");
-		expect(at).toBeGreaterThanOrEqual(0);
-		expect(at).toBeLessThan(calls.findIndex(([route]) => route instanceof worker.NavigationRoute));
-		const [match, handler] = calls[at] as unknown as [(options: { url: URL;
-			sameOrigin: boolean; }) => boolean, (options: { request: Request }) => Promise<Response>];
-		const route = new URL(`${DOWNLOAD_PATH}?url=x`, location.origin);
-		expect(match({
-			url: route,
-			sameOrigin: true,
-		})).toBe(true);
-		expect(match({
-			url: route,
-			sameOrigin: false,
-		})).toBe(false);
-		expect(match({
-			url: new URL("/games/2026-09-05", location.origin),
-			sameOrigin: true,
-		})).toBe(false);
-		// A URL that isn't an MLB clip MP4 is refused without a fetch.
-		const fetcher = vi.fn();
-		vi.stubGlobal("fetch", fetcher);
-		const response = await handler({
-			request: new Request(new URL(`${DOWNLOAD_PATH}?url=${encodeURIComponent("https://evil.example/a.mp4")}`, location.origin).href),
-		});
-		vi.unstubAllGlobals();
-		expect(response.status).toBe(400);
-		expect(fetcher).not.toHaveBeenCalled();
-	});
-
-	it("S151 AC 4: the worker answers the page's download ping on the port it came with", () =>
+	it("S251 AC 2: a message with S151's download ping type gets no answer on its port", () =>
 	{
 		const port = {
 			postMessage: vi.fn(),
 		};
+		// S151's ping, by its literal type: the page's question whether this worker answered the download route.
 		const ping = new MessageEvent("message", {
-			data: DOWNLOAD_PING,
+			data: {
+				type: "BT_DOWNLOAD_PING",
+			},
 		});
 		Object.defineProperty(ping, "ports", {
 			value: [port],
 		});
 		window.dispatchEvent(ping);
-		expect(port.postMessage).toHaveBeenCalledExactlyOnceWith(DOWNLOAD_READY);
+		expect(port.postMessage).not.toHaveBeenCalled();
 	});
 
 	it("precaches the build's shell and answers navigations with it, except under /api/", () =>

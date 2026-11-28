@@ -127,7 +127,7 @@ function togglePlayer(element: HTMLVideoElement | null, reloading: boolean, want
  * Under the clip sit the quality picker (`QualityPicker`, the clip's
  * `videoQualities` this browser can play, HLS natively or through hls.js, starting on the quality the reader last
  * chose, else the nearest one the clip has, else `playbackUrl`'s: `rememberedVideoQuality`, #416) and the palette of
- * actions (`PlayerActions`: copy link, direct link, download (S151), share), both on the quality
+ * actions (`PlayerActions`: copy link, direct link, share), both on the quality
  * being played. Switching quality records it as the reader's choice (`setVideoQuality`; a fallback
  * never does), keeps the place in the clip, and plays on only if the
  * reader wants it playing (`wantsPlay`); only the first source autoplays.
@@ -178,6 +178,8 @@ export function VideoPlayer({
 	const path = hlsPath();
 	// Set once hls.js fails on this clip (a fatal error, or its chunk wouldn't load): HLS leaves the picker.
 	const [libraryFailed, setLibraryFailed] = useState(false);
+	// Whether this opening's one more try at hls.js (#501, a clip with no MP4) is spent; the provider keys the player by clip.
+	const hlsRetried = useRef(false);
 	const qualities = playableQualities(video, path, libraryFailed);
 	const [picked, setPicked] = useState<string | null>(null);
 	const remembered = useVideoQuality();
@@ -260,24 +262,48 @@ export function VideoPlayer({
 	// already set the next MP4's `src`, which hls.js leaves alone since it only clears its own blob
 	// URL. If hls.js fails (a fatal error, or its chunk won't load), HLS leaves the picker and the
 	// clip goes on from the same moment in the same cut's MP4 (`fileQuality`), else the clip's
-	// sharpest MP4. A clip MLB gives no MP4 for has nothing to fall back to: it stays paused.
+	// sharpest MP4. A clip MLB gives no MP4 for (#501) first gets one more try from the same moment
+	// (`hlsRetried`, once per opening): hls.js's own `recoverMediaError()` for a fatal media error, or
+	// a new load and a new player for a fatal network error or a chunk that wouldn't load. Only if
+	// that fails too does it give up, as before: paused, HLS out of the picker, no reload to resume.
 	useEffect(() =>
 	{
 		const element = ref.current;
 		if (!libraryUrl || !element) return;
 		let cancelled = false;
-		let player: { destroy(): void } | null = null;
-		const fail = () =>
+		let player: { destroy(): void;
+			recoverMediaError(): void; } | null = null;
+		const fail = (media: boolean) =>
 		{
 			if (cancelled) return;
 			// Read the place first: destroying hls.js detaches its stream, which resets `currentTime`.
 			const time = resume.current?.time ?? element.currentTime;
-			player?.destroy();
-			player = null;
-			setLibraryFailed(true);
 			const files = videoQualities(video).filter((entry) => !entry.hls);
 			const sameCut = fileQuality(videoQualities(video), quality);
 			const fallback = sameCut && !sameCut.hls ? sameCut : defaultVideoQuality(files, video.playbackUrl);
+			if (!fallback && !hlsRetried.current)
+			{
+				hlsRetried.current = true;
+				// Both tries reload the element, so the first source's `autoPlay` would act again on a clip the
+				// reader paused; picking the quality playing (the same playlist, so this effect stays) turns it off.
+				if (quality) setPicked(quality.id);
+				if (media && player)
+				{
+					player.recoverMediaError();
+					return;
+				}
+				player?.destroy();
+				player = null;
+				// The new player's `loadedmetadata` picks up here, playing on if the reader wants it.
+				resume.current = {
+					time,
+				};
+				start();
+				return;
+			}
+			player?.destroy();
+			player = null;
+			setLibraryFailed(true);
 			if (!fallback)
 			{
 				// Nothing plays here: no reload will come to resume.
@@ -291,22 +317,26 @@ export function VideoPlayer({
 			// Never back to null: that would re-arm the first source's autoplay against a pause.
 			setPicked(fallback.id);
 		};
-		loadHls().then(({ default: Hls }) =>
+		const start = () =>
 		{
-			if (cancelled) return;
-			const hls = new Hls();
-			// Captions start off (#580). This light build has no subtitle controller, so here (Chrome,
-			// Firefox) Auto carries no caption track at all and the setting only states the intent;
-			// where the browser plays HLS itself (Safari, iOS) its CC menu and system setting decide.
-			hls.subtitleDisplay = false;
-			player = hls;
-			hls.on(Hls.Events.ERROR, (_event, data) =>
+			loadHls().then(({ default: Hls }) =>
 			{
-				if (data.fatal) fail();
-			});
-			hls.loadSource(libraryUrl);
-			hls.attachMedia(element);
-		}, fail);
+				if (cancelled) return;
+				const hls = new Hls();
+				// Captions start off (#580). This light build has no subtitle controller, so here (Chrome,
+				// Firefox) Auto carries no caption track at all and the setting only states the intent;
+				// where the browser plays HLS itself (Safari, iOS) its CC menu and system setting decide.
+				hls.subtitleDisplay = false;
+				player = hls;
+				hls.on(Hls.Events.ERROR, (_event, data) =>
+				{
+					if (data.fatal) fail(data.type === Hls.ErrorTypes.MEDIA_ERROR);
+				});
+				hls.loadSource(libraryUrl);
+				hls.attachMedia(element);
+			}, () => fail(false));
+		};
+		start();
 		return () =>
 		{
 			cancelled = true;

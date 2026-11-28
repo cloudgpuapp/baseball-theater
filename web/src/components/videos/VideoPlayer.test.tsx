@@ -1,20 +1,28 @@
 /**
  * S70: the one video player and its dialog — the MLBAM disclaimer, closing on ✕ and Esc,
- * Space to play and pause, and the link to the clip's game.
+ * Space to play and pause, and the link to the clip's game; and (S251, #501) the one more try
+ * an HLS-only clip gets when hls.js fails.
  */
 import { MantineProvider } from "@mantine/core";
 import {
-	cleanup, fireEvent, render, screen, within,
+	act, cleanup, fireEvent, render, screen, within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import {
 	afterEach, beforeEach, describe, expect, it, vi,
 } from "vitest";
+import { setVideoQuality } from "../../settings/store.js";
+import { loadHls } from "./hls-loader.js";
 import { PlayerDialog } from "./PlayerDialog.js";
 import type { Video } from "./VideoCard.js";
 import { VideoPlayer } from "./VideoPlayer.js";
 import { PlayerProvider } from "./PlayerProvider.js";
+
+// hls.js (#415) is stood in: each test decides what `loadHls` answers.
+vi.mock("./hls-loader.js", () => ({
+	loadHls: vi.fn(),
+}));
 
 const VIDEO: Video = {
 	id: "conine-hr",
@@ -260,5 +268,228 @@ describe("PlayerDialog", () =>
 		const content = document.querySelector(".mantine-Modal-content")!;
 		expect(content).toHaveClass("bt-player-modal");
 		expect(content.getAttribute("style") ?? "").not.toMatch(/max-width/);
+	});
+});
+
+/** What the player did with each stand-in hls.js it made (#501's tests), newest last. */
+type Made = { recoverMediaError: ReturnType<typeof vi.fn>;
+	destroy: ReturnType<typeof vi.fn>;
+	attachMedia: ReturnType<typeof vi.fn>;
+	fail: (type: string) => void; };
+
+/** A minimal hls.js for the retry: it records the player's calls and lets a test raise a fatal error of a type. */
+function standInHls(made: Made[])
+{
+	return class
+	{
+		static Events = {
+			ERROR: "hlsError",
+		};
+
+		static ErrorTypes = {
+			MEDIA_ERROR: "mediaError",
+			NETWORK_ERROR: "networkError",
+		};
+
+		subtitleDisplay = true;
+		loadSource = vi.fn();
+		recoverMediaError = vi.fn();
+		destroy = vi.fn();
+		attachMedia = vi.fn();
+		private handler: (event: string, data: { fatal: boolean;
+			type: string; }) => void = () => {};
+
+		constructor()
+		{
+			made.push({
+				recoverMediaError: this.recoverMediaError,
+				destroy: this.destroy,
+				attachMedia: this.attachMedia,
+				fail: (type) => this.handler("hlsError", {
+					fatal: true,
+					type,
+				}),
+			});
+		}
+
+		on(_event: string, handler: (event: string, data: { fatal: boolean;
+			type: string; }) => void)
+		{
+			this.handler = handler;
+		}
+	};
+}
+
+const HLS_URL = "https://mlb-cuts-diamond.mlb.com/FORGE/2026/clip-asset.m3u8";
+const MP4_URL = "https://mlb-cuts-diamond.mlb.com/FORGE/2026/clip-asset_1280x720_59_4000K.mp4";
+
+/** A clip MLB gives only as an HLS stream. */
+const STREAM_ONLY: Video = {
+	...VIDEO,
+	playbackUrl: HLS_URL,
+	renditions: [{
+		name: "hlsCloud",
+		url: HLS_URL,
+	}],
+};
+
+describe("VideoPlayer: one more try for a clip MLB gives only as a stream (S251, #501)", () =>
+{
+	let made: Made[];
+
+	beforeEach(() =>
+	{
+		setVideoQuality(null);
+		made = [];
+		// Desktop Chrome and Firefox: no native HLS, so hls.js plays it over Media Source Extensions.
+		vi.spyOn(HTMLMediaElement.prototype, "canPlayType").mockReturnValue("");
+		vi.stubGlobal("MediaSource", {
+			isTypeSupported: (type: string) => type.startsWith("video/mp4"),
+		});
+		vi.mocked(loadHls).mockReset();
+	});
+
+	afterEach(() =>
+	{
+		vi.unstubAllGlobals();
+	});
+
+	/** `loadHls` answering with the stand-in. */
+	function loads()
+	{
+		return Promise.resolve({
+			default: standInHls(made),
+		} as unknown as Awaited<ReturnType<typeof loadHls>>);
+	}
+
+	function renderClip(video: Video)
+	{
+		render(
+			<MantineProvider>
+				<MemoryRouter><VideoPlayer video={video} /></MemoryRouter>
+			</MantineProvider>,
+		);
+		return screen.getByTestId("video-player").querySelector("video")!;
+	}
+
+	it("S251 AC 7: an HLS-only clip whose first chunk load is refused and whose second succeeds plays on from the same time", async () =>
+	{
+		let refuse: (error: Error) => void = () => {};
+		vi.mocked(loadHls).mockImplementationOnce(() => new Promise((_resolve, reject) =>
+		{
+			refuse = reject;
+		})).mockImplementation(loads);
+		const video = renderClip(STREAM_ONLY);
+		fireEvent(video, new Event("play"));
+		video.currentTime = 7;
+		await act(async () =>
+		{
+			refuse(new Error("chunk failed"));
+		});
+		await vi.waitFor(() => expect(made).toHaveLength(1));
+		expect(loadHls).toHaveBeenCalledTimes(2);
+		expect(made[0]!.attachMedia).toHaveBeenCalledWith(video);
+		const play = vi.mocked(HTMLMediaElement.prototype.play);
+		play.mockClear();
+		// The new stream's start resets the element; the player picks up where it was, still playing.
+		video.currentTime = 0;
+		fireEvent(video, new Event("loadedmetadata"));
+		expect(video.currentTime).toBe(7);
+		expect(play).toHaveBeenCalledTimes(1);
+	});
+
+	it("S251 AC 7: a fatal media error calls recoverMediaError once, and a second fatal error gives up with no third attempt", async () =>
+	{
+		vi.mocked(loadHls).mockImplementation(loads);
+		renderClip(STREAM_ONLY);
+		await vi.waitFor(() => expect(made).toHaveLength(1));
+		act(() => made[0]!.fail("mediaError"));
+		expect(made[0]!.recoverMediaError).toHaveBeenCalledTimes(1);
+		expect(made[0]!.destroy).not.toHaveBeenCalled();
+		act(() => made[0]!.fail("mediaError"));
+		await act(async () =>
+		{
+			await Promise.resolve();
+		});
+		expect(made[0]!.recoverMediaError).toHaveBeenCalledTimes(1);
+		expect(made[0]!.destroy).toHaveBeenCalledTimes(1);
+		expect(loadHls).toHaveBeenCalledTimes(1);
+		expect(made).toHaveLength(1);
+	});
+
+	it("S251 AC 7: both attempts failing leaves the player paused, with nothing reloading and no added text", async () =>
+	{
+		vi.mocked(loadHls).mockImplementation(loads);
+		const video = renderClip(STREAM_ONLY);
+		const text = screen.getByTestId("video-player").textContent;
+		await vi.waitFor(() => expect(made).toHaveLength(1));
+		fireEvent(video, new Event("play"));
+		video.currentTime = 5;
+		act(() => made[0]!.fail("networkError"));
+		await vi.waitFor(() => expect(made).toHaveLength(2));
+		fireEvent(video, new Event("loadedmetadata"));
+		act(() => made[1]!.fail("networkError"));
+		await act(async () =>
+		{
+			await Promise.resolve();
+		});
+		expect(loadHls).toHaveBeenCalledTimes(2);
+		expect(made[1]!.destroy).toHaveBeenCalledTimes(1);
+		// No reload is pending: a later load neither seeks nor plays.
+		const play = vi.mocked(HTMLMediaElement.prototype.play);
+		play.mockClear();
+		video.currentTime = 2;
+		fireEvent(video, new Event("loadedmetadata"));
+		expect(video.currentTime).toBe(2);
+		expect(play).not.toHaveBeenCalled();
+		// As before #501: HLS leaves the picker, which leaves this clip no quality and so no tool row; nothing is added.
+		expect(text).toContain(screen.getByTestId("video-player").textContent);
+		expect(screen.queryByRole("toolbar")).toBeNull();
+	});
+
+	it("S251 AC 7: the retry's reload doesn't autoplay a clip the reader paused, and plays on one they didn't", async () =>
+	{
+		vi.mocked(loadHls).mockImplementation(loads);
+		render(
+			<MantineProvider>
+				<MemoryRouter><VideoPlayer video={STREAM_ONLY} autoPlay /></MemoryRouter>
+			</MantineProvider>,
+		);
+		const video = screen.getByTestId("video-player").querySelector("video")!;
+		expect(video.autoplay).toBe(true);
+		await vi.waitFor(() => expect(made).toHaveLength(1));
+		fireEvent(video, new Event("play"));
+		fireEvent(video, new Event("pause"));
+		act(() => made[0]!.fail("networkError"));
+		await vi.waitFor(() => expect(made).toHaveLength(2));
+		expect(video.autoplay).toBe(false);
+		const play = vi.mocked(HTMLMediaElement.prototype.play);
+		play.mockClear();
+		fireEvent(video, new Event("loadedmetadata"));
+		expect(play).not.toHaveBeenCalled();
+	});
+
+	it("S251 AC 7: a clip with an MP4 falls back to it at the first failure, with loadHls called once", async () =>
+	{
+		vi.mocked(loadHls).mockImplementation(loads);
+		const video = renderClip({
+			...STREAM_ONLY,
+			renditions: [{
+				name: "hlsCloud",
+				url: HLS_URL,
+			}, {
+				name: "mp4Avc",
+				url: MP4_URL,
+			}],
+		});
+		await vi.waitFor(() => expect(made).toHaveLength(1));
+		act(() => made[0]!.fail("mediaError"));
+		expect(video).toHaveAttribute("src", MP4_URL);
+		expect(made[0]!.recoverMediaError).not.toHaveBeenCalled();
+		await act(async () =>
+		{
+			await Promise.resolve();
+		});
+		expect(loadHls).toHaveBeenCalledTimes(1);
 	});
 });
