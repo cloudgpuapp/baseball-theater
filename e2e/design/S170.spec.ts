@@ -289,11 +289,14 @@ for (const width of [390, 375, 360, 320])
 		await settle(page);
 		const bar = await page.getByTestId("game-topbar").evaluate((header) =>
 		{
-			const line = header.querySelector("[data-testid=status-line]")!.getBoundingClientRect();
-			const date = header.lastElementChild as HTMLElement;
+			// The marker on its own line, right-aligned under the teams; the date is beside Back, at the
+			// bar's left, since the date and matchup swapped (B530), so it is the back group's last child
+			// rather than the bar's (B614, #614: the bar's last child is now a phone's tab line).
+			const line = header.querySelector("[data-testid=status-line] [data-testid=status-marker]")!.getBoundingClientRect();
+			const date = header.querySelector("[data-testid=topbar-back]")!.lastElementChild as HTMLElement;
 			return {
 				overflow: Math.max(0, header.scrollWidth - header.clientWidth),
-				intoDate: Math.max(0, Math.round(line.right - date.getBoundingClientRect().left)),
+				intoDate: Math.max(0, Math.round(date.getBoundingClientRect().right - line.left)),
 				dateClipped: date.scrollWidth > date.clientWidth,
 			};
 		});
