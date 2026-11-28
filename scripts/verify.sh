@@ -10,6 +10,9 @@
 #                         --reverify`, pushes to stage or main, Deploy's verify job
 #   BT_VERIFY_ONLY=<unit> runs only that unit's test (CI's functions shard jobs, BT_COVERAGE_SHARD)
 #   BT_VERIFY_SUMMARIZE=1 writes Turborepo's run summary (.turbo/runs/), which audit.sh story records
+# A full run (--all or --full) that passes on a tree no one changed while it ran leaves a stamp of that tree
+# in the worktree's own git directory, and a failed one removes any; a narrowed run never touches it. The
+# commit hook skips its tests on the stamped tree (scripts/verify-stamp.ts, S222).
 # Turborepo runs at half the cores and each Vitest at half its workers (issue #643's load timeouts).
 set -uo pipefail
 cd "$(dirname "$0")/.."
@@ -30,12 +33,34 @@ if [ -n "${BT_VERIFY_ONLY:-}" ]; then
 	exec pnpm exec turbo run test --filter="$BT_VERIFY_ONLY" --cache=local:w "${COMMON[@]}"
 fi
 
+# stamp_begin / stamp_end <status>: around a full run only (scripts/verify-stamp.ts says what they hash).
+# begin removes any stamp first, so a full run stopped before its end leaves none.
+GATE=""
+STAMP_START=""
+trap 'rm -f "$STAMP_START"' EXIT
+stamp_begin() {
+	GATE="$1"
+	STAMP_START="$(mktemp "${TMPDIR:-/tmp}/bt-verify-stamp.XXXXXX")"
+	node scripts/verify-stamp.ts begin "$STAMP_START" || echo "pnpm verify: could not record the tree for the stamp (scripts/verify-stamp.ts)" >&2
+}
+stamp_end() {
+	node scripts/verify-stamp.ts end "$STAMP_START" "$GATE" "$1" || echo "pnpm verify: could not write the stamp (scripts/verify-stamp.ts)" >&2
+	rm -f "$STAMP_START"
+}
+
 if [ "${BT_VERIFY_FULL:-}" = 1 ]; then
 	echo "pnpm verify: every task, executed fresh (BT_VERIFY_FULL=1, no cache read)"
-	exec pnpm exec turbo run lint typecheck test build size backlog:check dup:check format:md --cache=local:w "${COMMON[@]}"
+	stamp_begin full
+	pnpm exec turbo run lint typecheck test build size backlog:check dup:check format:md --cache=local:w "${COMMON[@]}"
+	status=$?
+	stamp_end "$status"
+	exit "$status"
 fi
 
-PLAN="$(node scripts/verify-plan.ts $ALL)" || { echo "pnpm verify: could not work out the change (scripts/verify-plan.ts)" >&2; exit 2; }
+# Only `--all` stamps: a toolchain change also runs every task (mode all), but as a narrowed `pnpm verify`.
+# It begins before the plan, so a plan that fails still clears the stamp as a failed full run.
+[ -n "$ALL" ] && stamp_begin all
+PLAN="$(node scripts/verify-plan.ts $ALL)" || { echo "pnpm verify: could not work out the change (scripts/verify-plan.ts)" >&2; [ -n "$GATE" ] && stamp_end 2; exit 2; }
 MODE="$(sed -n 's/^mode //p' <<<"$PLAN")"
 read -r -a FILTERS <<<"$(sed -n 's/^filters //p' <<<"$PLAN")"
 ORPHAN="$(sed -n 's/^orphan //p' <<<"$PLAN")"
@@ -48,7 +73,9 @@ case "$MODE" in
 		;;
 	all)
 		pnpm exec turbo run lint typecheck test build size backlog:check dup:check format:md --cache=local:rw "${COMMON[@]}"
-		exit $?
+		status=$?
+		[ -n "$GATE" ] && stamp_end "$status"
+		exit "$status"
 		;;
 esac
 
