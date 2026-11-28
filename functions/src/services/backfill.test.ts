@@ -291,6 +291,9 @@ function counted(base: { schedules: ScheduleRepository;
 			claimGameRecheck: (pk, at) => base.games.claimGameRecheck(pk, at),
 			recordGameRecheck: (pk, at) => base.games.recordGameRecheck(pk, at),
 			holdGameRecheck: (pk, at) => base.games.holdGameRecheck(pk, at),
+			markLateAsksOwed: (pks, at) => base.games.markLateAsksOwed(pks, at),
+			clearLateAsksOwed: (pks) => base.games.clearLateAsksOwed(pks),
+			claimLateAsksOwed: (at) => base.games.claimLateAsksOwed(at),
 			upsert: async (game) =>
 			{
 				writes.push(`game ${game.gamePk}`);

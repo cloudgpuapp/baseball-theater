@@ -61,7 +61,9 @@
  *   record the target's own cron re-checks of recent games. Nor are owed edge purges (`owed_edge_purges`, S212):
  *   they name the edge URLs of the database's own deployment. Nor is the player register (`player_ids` and
  *   `player_register_files`, S209): the target's cron keeps its own copy, and production's ETags would tell the
- *   target's sync that files it never wrote are current.
+ *   target's sync that files it never wrote are current. Nor is the extras repair walk's cursor (`extras_repair`, S260):
+ *   it records how far the target's own pass has walked the games it holds. A game's mark of owed late asks
+ *   (`games.late_asks_owed_at`, S260) is a column of its `games` row, so it is copied with the document it describes.
  *
  * A table a migration production hasn't run touched is skipped whole (owner, 2026-11-13: "I think
  * option b is better"): staging may have reshaped it, and production's rows are in the old shape.
@@ -123,7 +125,7 @@ export function baseballTables(): string[]
  * databases' counters. `rebuiltFromGames` assumes the `games` table and a projection per `game_pk`; `stateChangedLater` (S150,
  * `game_states`) is `changedLater` except for a row the target's live feed is writing (see the module comment);
  * `neverCopied` (S194, `schedule_months`; S212, `game_rechecks` and `owed_edge_purges`; S209, `player_ids` and
- * `player_register_files`) reads and writes none of the table's rows.
+ * `player_register_files`; S260, `extras_repair`) reads and writes none of the table's rows.
  */
 export type CopyRule = "changedLater" | "stateChangedLater" | "rebuiltFromGames" | "patchCount" | "neverCopied";
 
@@ -139,10 +141,12 @@ export type CopyRule = "changedLater" | "stateChangedLater" | "rebuiltFromGames"
  * stores a game at a park, so a park whose games all came by copy, or were stored before S105, has no drawing until
  * the target's ingest first stores a new game there. `clip_engagement` (S174) holds the anonymous clip counts the
  * target's own visitors made; production's fans' counts are production's, for S185's training, and never staging's.
+ * `extras_repair` (S260) is how far the target's own extras repair pass has walked the games it holds.
  */
-export const NEVER_COPIED_WHY = "never copied: it records the target's own cron work (refresh and re-check records, owed edge purges, "
+export const NEVER_COPIED_WHY = "never copied: it records the target's own cron work (refresh and re-check records, owed edge purges, its extras repair walk, "
 	+ "its copy of the player register and its sync state, the field drawings its ingest asked for, the clip counts its own visitors made), never production's";
 
+/** Each `none` table's {@link CopyRule} (see the module comment for why each is compared the way it is). */
 export const COPY_RULES: Readonly<Record<string, CopyRule>> = {
 	schedule_days: "changedLater",
 	// S150: `changedLater`, except a row the target's live feed wrote while its game is in its live window.
@@ -163,6 +167,9 @@ export const COPY_RULES: Readonly<Record<string, CopyRule>> = {
 	venue_fields: "neverCopied",
 	// S174: the anonymous clip counts of the target's own visitors; production's stay production's.
 	clip_engagement: "neverCopied",
+	// S260: the target's own extras repair walk over the games it holds. A copied game's `late_asks_owed_at` comes with its
+	// `games` row (both sides have the column), so the mark travels with the document it describes.
+	extras_repair: "neverCopied",
 };
 
 /**

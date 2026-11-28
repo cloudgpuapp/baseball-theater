@@ -1,20 +1,21 @@
 import type {
-	CadenceParams, FetchedGame, GameProjection, GameSnapshot, GameStateRow, ScheduleDay, StoredScheduleDay, Unversioned,
+	CadenceParams, FetchedGame, GameProjection, GameSnapshot, GameStateRow, LateAsks, ScheduleDay, StoredScheduleDay, Unversioned,
 } from "@bt/domain";
 import {
 	addDays, cacheLifetimeMs, DEFAULT_CADENCE, gameStateFromGame, gameStateFromSummary, isFinalStatus, isGameInActiveWindow, isPastFinishedDay, isPastFinishedGame,
-	isScheduleDaySettled, keepStoredExtras, lastMeasuredAtBat, mlbToday, normalizeStatusCode, playerOfTheGameComplete, projectGame, scheduleWindowMode, scoreboardWinProbability,
+	isScheduleDaySettled, keepStoredExtras, lastMeasuredAtBat, lateAsksOwed, mlbToday, normalizeStatusCode, owesLateAsk, playerOfTheGameComplete, projectGame, scheduleWindowMode,
+	scoreboardWinProbability,
 	stampVersion, suspendedSince, toStoredScheduleDay,
 	wholeFetchedGame,
 } from "@bt/domain";
 import type {
-	BackgroundWork, GameProjectionRepository, GameRepository, GameStateRepository, MlbStatsClient, PlayerIdRepository, PlayerRegister, PlayerXrefSource,
+	BackgroundWork, ExtrasRepairRepository, GameProjectionRepository, GameRepository, GameStateRepository, MlbStatsClient, PlayerIdRepository, PlayerRegister, PlayerXrefSource,
 	ScheduleRepository, VenueFieldRepository,
 } from "@bt/ports";
 import { withLatePlayMetrics } from "../mappers/game-extras.js";
 import type { AskLimit, ExtraAsker } from "./player-of-the-game.js";
 import {
-	askDueExtras, askPlayerOfTheGame, askPlayMetrics, LATE_ASK_LIMIT_MS, startExtraAsks, withAskedExtras, withAskedPlayerOfTheGame,
+	askDueExtras, askPlayerOfTheGame, askPlayMetrics, LATE_ASK_LIMIT_MS, startExtraAsks, withAskedPlayerOfTheGame,
 } from "./player-of-the-game.js";
 import type { DayHubNotifier } from "./day-hubs.js";
 import { DayHubCalls } from "./day-hubs.js";
@@ -31,6 +32,11 @@ import { CACHE_TTL_MS, isStale } from "./refresh.js";
 import type { VenueFieldAsk } from "./venue-fields.js";
 import { keepVenueFields } from "./venue-fields.js";
 
+/**
+ * What ingest reads and writes: MLB through `mlb`, the stores, and the optional pieces each composition adds (the
+ * Worker's and the Node server's, `createWorkerApp`; tests compose the memory stores), among them since S260 the extras
+ * repair pass's cursor.
+ */
 export type IngestDeps = {
 	mlb: MlbStatsClient;
 	schedules: ScheduleRepository;
@@ -85,6 +91,11 @@ export type IngestDeps = {
 	 */
 	playerRegister?: PlayerRegister;
 	playerXrefs?: PlayerXrefSource;
+	/**
+	 * The extras repair pass's cursor (S260 AC 4, `repairStoredExtras`): composed in the Worker and the Node server; absent
+	 * (most tests), the pass does nothing.
+	 */
+	extrasRepair?: ExtrasRepairRepository;
 };
 
 /** The one MLB read the standings' calendar cache wraps (S139). */
@@ -462,24 +473,27 @@ async function storeGames(
  * seed paths), so the purge stays awaited after its write. With `venueFields` composed, a game stored for the first
  * time also asks for its venue's field drawing, last among those steps (S105, `keepVenueFields`), awaited too: a new
  * venue can hold the write (and a game's ingest object, its poll's publish) up to `VENUE_FIELD_LIMIT_MS` (3 s). `stored`
- * is what the caller read (S216: never read again).
+ * is what the caller read (S216: never read again). `then` (S260: `ingestGame`'s after-write asks) runs between the write
+ * and its after-work, given both, and returns what is stored then.
  */
 async function storeGame(
 	deps: Pick<IngestDeps, "games" | "projections" | "gameStates" | "schedules" | "edgePurge" | "dayHubs"> & VenueFieldAsk,
 	fetched: Unversioned<GameSnapshot>,
 	feedTime: string | undefined,
 	stored: GameSnapshot | null,
+	then?: (written: StoredGame, after: AfterWrites) => Promise<StoredGame>,
 ): Promise<StoredGame>
 {
 	const at = new Date(fetched.fetchedAt);
 	const after = new AfterWrites(at);
-	const result = (await storeGames(deps, [{
+	const written = (await storeGames(deps, [{
 		fetched,
 		stored,
 		...feedTime !== undefined && {
 			feedTime,
 		},
 	}], at, after)).get(fetched.gamePk)!;
+	const result = then ? await then(written, after) : written;
 	await runAfterWrites(deps, after);
 	return result;
 }
@@ -655,7 +669,9 @@ async function joinedBefore(deps: Pick<IngestDeps, "games" | "gameStates">, stor
  * only when its content changed, ADR-022, its state handed to the switch with the feed's
  * `feedTime`, S150) and says whether the snapshot changed — the per-game ingest object (S48)
  * publishes only then, as the served game (`servedGame` of the snapshot and the returned row).
- * It reads the stored snapshot once and hands it to `storeGame` (S216: not read again there).
+ * It reads the stored snapshot once, unless the caller hands it over as `held` (the re-check, which reads it before its
+ * fetch), and hands it to `storeGame` (S216: not read again there), and returns it as `before` (S260: the ingest object
+ * judges its own after-write asks against it).
  *
  * A poll that changes only the row (it mends a row the migration or the baseball-data copy
  * wrote, or one the schedule wrote while the game was live) keeps the snapshot's version and
@@ -665,27 +681,92 @@ async function joinedBefore(deps: Pick<IngestDeps, "games" | "gameStates">, stor
  * day, whose served version the row's new state version raised. Since the row is written
  * first (`storeGame`), a poll never leaves a row behind its own snapshot.
  *
- * S101, S100: with `mlb`, the game's uniforms and rule settings are asked here, at once, against the stored game it
- * already read (`withAskedExtras`, each bounded by `PLAY_METRICS_LIMIT_MS`): each only while none is stored, and then
- * when the game is new to the store, its status changed, or it is final (`askedExtraDue`). So every path that writes one
- * game (the ingest object's poll, the cron tick, the day seed, the re-check) asks them off the game fetch; a live poll at
- * an unchanged status never asks again, and a final game still lacking one is asked it once per write (a re-check fills
- * one stored before its story). The backfill asks them itself, as extra sources it can give up (`EXTRA_SOURCES` in
- * `backfill.ts`), and writes without `mlb`; it writes only games not already stored as final, so a stored final past its
- * re-check window stays without them (#619's scope). Without `mlb` (the backfill, tests) nothing is asked.
+ * S101, S100, S99: with `mlb`, the game's uniforms and rule settings, and its player of the game when the feed says it is
+ * due one (`playerOfTheGameDue`), are asked after the write ({@link storeExtrasAfterWrite}, S260 / B720): each extra only
+ * while none is stored, and then when the game is new to the store, its status changed, or it is final (`askedExtraDue`),
+ * the pick while a side is missing. So every path that writes one game this way (the cron tick, the day seed, the
+ * re-check) asks them; a live poll at an unchanged status never asks again, and a final game still lacking one is asked
+ * it once per write (a re-check fills one stored before its story). The backfill asks them itself, as extra sources it
+ * can give up (`EXTRA_SOURCES` in `backfill.ts`), and writes without `mlb`; a stored final past its re-check window is
+ * filled in by the extras repair pass (`repairStoredExtras`, S260 AC 4). Without `mlb` (the backfill, the ingest object,
+ * which asks after its publish, tests) nothing is asked.
  */
 export async function ingestGame(
-	deps: Pick<IngestDeps, "games" | "projections" | "gameStates" | "schedules" | "edgePurge" | "dayHubs"> & { mlb?: ExtraAsker & VenueFieldAsk["mlb"] } & Pick<VenueFieldAsk, "venueFields">,
+	deps: Pick<IngestDeps, "games" | "projections" | "gameStates" | "schedules" | "edgePurge" | "dayHubs"> & { mlb?: LateAsker & VenueFieldAsk["mlb"] } & Pick<VenueFieldAsk, "venueFields">,
 	fetched: Unversioned<GameSnapshot>,
 	feedTime?: string,
-): Promise<StoredGame & { changed: boolean }>
+	playerOfTheGameDue = false,
+	held?: GameSnapshot | null,
+): Promise<StoredGame & { changed: boolean;
+	before: GameSnapshot | null; }>
 {
-	const before = await deps.games.getByPk(fetched.gamePk);
-	const asked = deps.mlb ? await withAskedExtras(deps.mlb, fetched, before) : fetched;
-	const stored = await storeGame(deps, asked, feedTime, before);
+	const before = held === undefined ? await deps.games.getByPk(fetched.gamePk) : held;
+	const mlb = deps.mlb;
+	const stored = await storeGame(deps, fetched, feedTime, before, mlb && ((written, after) => storeExtrasAfterWrite(deps, mlb, written, before, {
+		playerOfTheGameDue,
+		extras: true,
+	}, after)));
 	return {
 		...stored,
 		changed: before?.version !== stored.snapshot.version,
+		before,
+	};
+}
+
+/** The client methods an after-write or after-response ask goes through (S260): the extras kept whole, the pick, the play metrics. */
+export type LateAsker = ExtraAsker & Pick<MlbStatsClient, "fetchPlayerOfTheGame" | "fetchPlayMetrics">;
+
+/**
+ * S260 AC 1 (B720): asks MLB, after `written` is stored, for the extras it is owed (`lateAsksOwed` over it and `before`, the
+ * snapshot the write began with: the uniforms and rule settings when `asks.extras`, the pick when `asks.playerOfTheGameDue`),
+ * all at once, each within {@link LATE_ASK_LIMIT_MS} (`askAfterResponse`), and stores what came as the game's next version
+ * (`storeLateAnswers`). Returns what is stored then: `written` when nothing was owed, nothing came or the write was refused.
+ *
+ * Why after the write, and that limit: an ask made before it was given `PLAY_METRICS_LIMIT_MS` counted from when it was
+ * made, while it could wait for one of the Worker's six connections behind the cron's other jobs (a month refresh's five
+ * range requests, each seconds long), so it ran out before it was sent and the extra was silently dropped. The Worker's
+ * queue is the runtime's: no code sees when a request leaves it (B577), so a gate of BT's own would count only BT's own MLB
+ * requests, never the database sockets and purge requests that share the six. So these paths ask as the digest has since
+ * B577: after their write, which nothing a reader waits on holds, with the late limit that covers a queue's wait.
+ *
+ * `after`, when given, is the write's own after-work, still to run: the late write's purge joins it and the first write's
+ * projection leaves it (the late write wrote its own), so the game gets one purge. Without it (the ingest object, whose
+ * first write's after-work has run), the late write's past, finished game is purged here.
+ */
+export async function storeExtrasAfterWrite(
+	deps: Pick<IngestDeps, "games" | "projections" | "gameStates" | "schedules" | "edgePurge">,
+	mlb: LateAsker,
+	written: StoredGame,
+	before: GameSnapshot | null,
+	asks: { playerOfTheGameDue: boolean;
+		extras: boolean; },
+	after?: AfterWrites,
+): Promise<StoredGame>
+{
+	const judged = lateAsksOwed(written.snapshot, before, asks.playerOfTheGameDue, false);
+	const owed: LateAsks = asks.extras ? judged : {
+		...judged,
+		uniforms: false,
+		ruleSettings: false,
+	};
+	if (!owesLateAsk(owed)) return written;
+	const at = new Date(written.snapshot.fetchedAt);
+	const { game } = await askAfterResponse(mlb, written.snapshot, before, owed);
+	const purge: GameSnapshot[] = [];
+	const outcome = await storeLateAnswers(deps, written.snapshot, written.ours, written.state, Promise.resolve(game), at, purge);
+	if (outcome.kind !== "stored") return written;
+	if (after)
+	{
+		const first = after.projections.findIndex((projection) => projection.header.gamePk === outcome.snapshot.gamePk);
+		if (first >= 0) after.projections.splice(first, 1);
+		for (const game of purge) after.purgeGames.set(game.gamePk, game);
+	}
+	else if (purge.length > 0) await purgeGameAndDayEdge(deps, purge, at);
+	return {
+		...written,
+		snapshot: outcome.snapshot,
+		state: outcome.row,
+		ours: true,
 	};
 }
 
@@ -737,8 +818,9 @@ async function refreshScheduleDay(deps: IngestDeps, date: string, now: Date, exi
 
 /**
  * A day's schedule, fetched and stored ({@link storeSchedule}), and then each of its games in their window or finished,
- * fetched and stored one by one (`ingestGame`, each game waited for whole, its playMetrics however late): the seed
- * paths' fill (`seed.ts`, `dev-seed.ts`), which want the games stored too. The day read doesn't use it (#419).
+ * fetched and stored one by one (`ingestGame`, each game waited for whole, its playMetrics however late, its extras and
+ * pick asked after its write, S260): the seed paths' fill (`seed.ts`, `dev-seed.ts`), which want the games stored too.
+ * The day read doesn't use it (#419).
  */
 export async function ingestScheduleDay(
 	deps: IngestDeps,
@@ -763,13 +845,15 @@ export async function ingestScheduleDay(
 		}
 		try
 		{
-			// S99: one bounded ask for a due game's pick (the seed paths, rarely run, read the stored game only after).
-			const { game, feedTime } = await withAskedPlayerOfTheGame(deps.mlb, await wholeFetchedGame(await deps.mlb.fetchGame(summary.gamePk)), undefined);
+			// S99: a due game's pick is asked after its write, with its extras (`ingestGame`, S260).
+			const {
+				game, feedTime, playerOfTheGameDue,
+			} = await wholeFetchedGame(await deps.mlb.fetchGame(summary.gamePk));
 			await ingestGame(deps, {
 				...game,
 				fetchedAt: now.toISOString(),
 				windowMode: day.windowMode,
-			}, feedTime);
+			}, feedTime, playerOfTheGameDue);
 		}
 		catch
 		{
@@ -981,10 +1065,16 @@ export async function readDayAndGames(deps: IngestDeps, date: string): Promise<S
  * the answer, its feed first, and keeps its stored playMetrics meanwhile; its playMetrics, uniforms, rule settings and
  * player of the game are asked after the response, each within `LATE_ASK_LIMIT_MS`, by the request that ran its fetch
  * alone, and written as its next version (`askAfterResponse`, `storeLateAnswers`). Without it (the game read) the game
- * is answered with them, as S99, S100, S101 and S216 shipped it. Not repaired here: when the after-response work is cut
- * off (the Worker evicted before it ends), a past, finished game stays stored without what it hadn't stored yet, since
- * such a game is served from the store and never asked again; telling that apart from a game MLB has no playMetrics
- * for needs a stored mark, so it is left to its own change (#577's review).
+ * is answered with them, as S99, S100, S101 and S216 shipped it.
+ *
+ * S260 AC 2 (#719): when the after-response work is cut off (the Worker's 30 s `waitUntil` cap, a database error before the
+ * late write, or every late ask running out its limit), a past, finished game would stay stored without what it hadn't
+ * stored yet, since such a game is served from the store and never asked again. So each such game that owes late asks
+ * (`lateAsksOwed`, judged once after the batch's write) is marked on its stored row (`markLateAsksOwed`, one statement,
+ * before the response), and the follow-up clears the marks of the games whose late step ended cleanly (no ask ran out its
+ * limit, and the late write landed or had nothing to store). A game still marked is asked once more by the extras repair
+ * pass (`repairStoredExtras`), never by a read. A live or upcoming game is never marked: the next read that finds it stale
+ * asks again.
  */
 async function readGames(
 	deps: IngestDeps,
@@ -1112,7 +1202,11 @@ async function readGames(
 		});
 	}
 	const written = await storeBatchOrEach(deps, writes, at, after, rows);
-	const lates: ((purge: GameSnapshot[]) => Promise<void>)[] = [];
+	// Each late step says whether it ended cleanly (S260 AC 2): no ask ran out its limit, and its write landed or had
+	// nothing to store. S216's playMetrics-only step is never marked, so its answer is ignored.
+	const lates: { gamePk: number;
+		run: (purge: GameSnapshot[]) => Promise<boolean>; }[] = [];
+	const owing: number[] = [];
 	for (const write of writes)
 	{
 		const result = written.get(write.fetched.gamePk);
@@ -1122,33 +1216,88 @@ async function readGames(
 			answers.set(write.fetched.gamePk, write.stored ? servedGame(write.stored, rows.get(write.fetched.gamePk) ?? null, now) : null);
 			continue;
 		}
-		answers.set(write.fetched.gamePk, servedGame(result.snapshot, result.state, now));
+		const served = servedGame(result.snapshot, result.state, now);
+		answers.set(write.fetched.gamePk, served);
 		if (!ran.has(write.fetched.gamePk)) continue;
 		const {
 			snapshot, state, ours,
 		} = result;
 		const late = write.late;
-		if (late) lates.push((purge) => storeLateAnswers(deps, snapshot, ours, state, late, at, purge));
-		// B577: asked only now, inside the follow-up, so after the response. The playMetrics are asked unless another
-		// writer's newer version, which this read answered, already has its own (review).
-		else if (askAfter) lates.push((purge) => storeLateAnswers(deps, snapshot, ours, state, askAfterResponse(deps.mlb, snapshot, write.stored, {
-			playerOfTheGameDue: write.playerOfTheGameDue ?? false,
-			playMetrics: (write.needsPlayMetrics ?? false) && (ours || !snapshot.playMetrics),
-		}), at, purge));
+		if (late)
+		{
+			lates.push({
+				gamePk: snapshot.gamePk,
+				run: async (purge) => (await storeLateAnswers(deps, snapshot, ours, state, late, at, purge)).kind !== "refused",
+			});
+			continue;
+		}
+		if (!askAfter) continue;
+		// B577: asked only now, inside the follow-up, so after the response. S260 AC 2: what the game owes is judged once,
+		// here, after the batch's write landed (`lateAsksOwed`): the playMetrics unless another writer's newer version, which
+		// this read answered, already has its own (review). A game owing nothing asks nothing late.
+		const owed = lateAsksOwed(snapshot, write.stored, write.playerOfTheGameDue ?? false, (write.needsPlayMetrics ?? false) && (ours || !snapshot.playMetrics));
+		if (!owesLateAsk(owed)) continue;
+		// A past, finished game is never asked on read again (S212), so it is marked before the response; any other game
+		// is asked again by the next read that finds it stale.
+		if (isPastFinishedGame(servedGame(snapshot, state, at), at)) owing.push(snapshot.gamePk);
+		lates.push({
+			gamePk: snapshot.gamePk,
+			run: async (purge) =>
+			{
+				const { game, timedOut } = await askAfterResponse(deps.mlb, snapshot, write.stored, owed);
+				const outcome = await storeLateAnswers(deps, snapshot, ours, state, Promise.resolve(game), at, purge);
+				return !timedOut && outcome.kind !== "refused";
+			},
+		});
 	}
-	// Every game's late write at once (B577: a day's asks run together, not one game after another), then one edge purge
-	// for every past, finished game they stored (B577 review), sent before any failure is reported, each failure kept.
+	// S260 AC 2: one statement marks every past, finished game that owes late asks, before the response and never in the
+	// follow-up (the work that can be cut off), so a cut-off game is asked once more by the extras repair pass. A failed
+	// mark is logged and the read still answers: those games go unmarked, as every game was before S260.
+	let marked: number[] = [];
+	if (owing.length > 0)
+	{
+		try
+		{
+			await deps.games.markLateAsksOwed(owing, at.toISOString());
+			marked = owing;
+		}
+		catch (error)
+		{
+			console.warn(`late answers: marking games ${owing.join(", ")} as owing late asks failed; left unmarked`, error);
+		}
+	}
+	// Every game's late write at once (B577: a day's asks run together, not one game after another), then one statement
+	// clearing the marks of the games whose late step ended cleanly (S260 AC 2), then one edge purge for every past, finished
+	// game they stored (B577 review), sent before any failure is reported, each failure kept.
 	if (lates.length > 0) after.followUps.push(async () =>
 	{
 		const purge: GameSnapshot[] = [];
-		const failed = (await Promise.allSettled(lates.map((late) => late(purge)))).filter((result) => result.status === "rejected").map((result) => result.reason as unknown);
+		const settled = await Promise.allSettled(lates.map((late) => late.run(purge)));
+		const failed = settled.filter((result) => result.status === "rejected").map((result) => result.reason as unknown);
+		const markedSet = new Set(marked);
+		const clean = lates.filter((late, i) =>
+		{
+			const result = settled[i]!;
+			return markedSet.has(late.gamePk) && result.status === "fulfilled" && result.value;
+		}).map((late) => late.gamePk);
+		if (clean.length > 0)
+		{
+			try
+			{
+				await deps.games.clearLateAsksOwed(clean);
+			}
+			catch (error)
+			{
+				failed.push(error);
+			}
+		}
 		if (purge.length > 0) await purgeGameAndDayEdge(deps, purge, at);
 		if (failed.length > 0) throw new AggregateError(failed, `late writes of ${failed.length} games failed`);
 	});
 	return gamePks.map((gamePk) => answers.get(gamePk) ?? null);
 }
 
-/** The after-response asks' limit and log name (B577). */
+/** The after-response asks' limit and log name (B577); each `askAfterResponse` call adds its own `onLimit` (S260). */
 const LATE_ASK: AskLimit = {
 	ms: LATE_ASK_LIMIT_MS,
 	name: "late answers",
@@ -1157,35 +1306,82 @@ const LATE_ASK: AskLimit = {
 /**
  * B577: what a digest's batch left off a game's answer, asked of MLB after the response, all at once, each within
  * {@link LATE_ASK_LIMIT_MS} (counted with its wait in the Worker's connection queue; an ask that runs out is logged and
- * left out, and a failed one too, never costing the game's other answers): its playMetrics when `asks.playMetrics` (its
- * fetch got none of its own; stored ones carried over are replaced), the uniforms and rule settings it is due
- * (`askDueExtras`, judged against `stored`, the snapshot the read began with, as the game read judges them) and its
- * player of the game when it is due one (`withAskedPlayerOfTheGame`). Returns the answered game with whatever came, or
- * null when nothing did.
+ * left out, and a failed one too, never costing the game's other answers). S260: the cron's ingest, the cron re-check and
+ * the ingest object ask theirs the same way after their write (`storeExtrasAfterWrite`).
+ *
+ * S260 AC 2: it asks exactly what `owed` says (`lateAsksOwed`, judged once by the caller): the playMetrics (stored ones
+ * carried over are replaced), the uniforms and rule settings (`askDueExtras`, judged against `stored`, the snapshot the
+ * read began with, by the same `extraAskDue` `lateAsksOwed` used) and the player of the game (`withAskedPlayerOfTheGame`).
+ * Each ask gets this call's own {@link AskLimit}, whose `onLimit` sets `timedOut`: the one signal that an ask ran out of its
+ * limit, since a timed-out ask answers null as a failed one or MLB's "none" does. Returns the answered game with whatever
+ * came, or null when nothing did, and `timedOut`.
  */
 async function askAfterResponse(
-	mlb: MlbStatsClient,
+	mlb: LateAsker,
 	answered: GameSnapshot,
 	stored: GameSnapshot | null,
-	asks: { playerOfTheGameDue: boolean;
-		playMetrics: boolean; },
-): Promise<Unversioned<GameSnapshot> | null>
+	owed: LateAsks,
+): Promise<{ game: Unversioned<GameSnapshot> | null;
+	timedOut: boolean; }>
 {
+	const timeouts = {
+		count: 0,
+	};
+	const limit: AskLimit = {
+		...LATE_ASK,
+		onLimit: () =>
+		{
+			timeouts.count++;
+		},
+	};
 	const game = unversionedGame(answered);
-	const [playMetrics, extras, picked] = await Promise.all([
-		asks.playMetrics ? askPlayMetrics(mlb, game.gamePk, LATE_ASK) : null,
-		askDueExtras(mlb, game, stored, undefined, LATE_ASK),
+	const [picked, playMetrics, extras] = await Promise.all([
 		withAskedPlayerOfTheGame(mlb, {
 			game,
-			playerOfTheGameDue: asks.playerOfTheGameDue,
-		}, answered.playerOfTheGame, undefined, LATE_ASK),
+			playerOfTheGameDue: owed.playerOfTheGame,
+		}, answered.playerOfTheGame, undefined, limit),
+		owed.playMetrics ? askPlayMetrics(mlb, game.gamePk, limit) : null,
+		owed.uniforms || owed.ruleSettings ? askDueExtras(mlb, game, stored, undefined, limit, {
+			uniforms: owed.uniforms,
+			ruleSettings: owed.ruleSettings,
+		}) : {},
 	]);
-	if (!playMetrics && Object.keys(extras).length === 0 && picked.game === game) return null;
+	const timedOut = timeouts.count > 0;
+	if (!playMetrics && Object.keys(extras).length === 0 && picked.game === game) return {
+		game: null,
+		timedOut,
+	};
 	const whole = {
 		...picked.game,
 		...extras,
 	};
-	return playMetrics ? withLatePlayMetrics(whole, playMetrics) : whole;
+	return {
+		game: playMetrics ? withLatePlayMetrics(whole, playMetrics) : whole,
+		timedOut,
+	};
+}
+
+/**
+ * S260 AC 2 and AC 4: the extras repair pass's ask and write for one stored game: asks MLB what `owed` says
+ * (`askAfterResponse`, each within {@link LATE_ASK_LIMIT_MS}), stores what came as the game's next version through the
+ * same late write a digest uses (`storeLateAnswers`: its extras kept, a write that changes nothing stamping no version),
+ * and purges a changed past, finished game's game, day and digest URLs (`purgeGameAndDayEdge`, owed on failure). `row` is
+ * the game's state row, which it is served over. Returns the game with what came (null when nothing did).
+ */
+export async function askAndStoreOwed(
+	deps: Pick<IngestDeps, "games" | "projections" | "gameStates" | "schedules" | "edgePurge">,
+	mlb: LateAsker,
+	snapshot: GameSnapshot,
+	row: GameStateRow | null,
+	owed: LateAsks,
+	at: Date,
+): Promise<Unversioned<GameSnapshot> | null>
+{
+	const { game } = await askAfterResponse(mlb, snapshot, snapshot, owed);
+	const purge: GameSnapshot[] = [];
+	await storeLateAnswers(deps, snapshot, true, row, Promise.resolve(game), at, purge);
+	if (purge.length > 0) await purgeGameAndDayEdge(deps, purge, at);
+	return game;
 }
 
 /**
@@ -1227,7 +1423,8 @@ async function storeBatchOrEach(
 
 /**
  * Stores what a read's game got after its response, once it arrives: its late playMetrics (S216 AC 5), and for a
- * digest's batch (B577, `askAfterResponse`) its uniforms, rule settings and player of the game too. `late` is the game
+ * digest's batch (B577, `askAfterResponse`) its uniforms, rule settings and player of the game too; S260: also what the
+ * ingest paths ask after their write (`storeExtrasAfterWrite`) and the extras repair pass asks (`askAndStoreOwed`). `late` is the game
  * with them (null: nothing came). When the game as answered (`answered`) is this read's own content (`ours`), it becomes
  * that game, its extras kept (`keepStoredExtras`), as its next version (ADR-022), and its projection with it; when it is
  * another writer's newer version (B577 review), or a newer stored version refuses the first write (one retry, over the
@@ -1238,7 +1435,7 @@ async function storeBatchOrEach(
  * schedule and digest URLs for every late write, `purgeGameAndDayEdge`), since the answer without them may hold S212's
  * long edge lifetime; it is added once the snapshot is stored, even when the projection or line write after it fails.
  * Past and finished is judged of the game as served, over the state row the line write stored, else `row`, the one its
- * read stored.
+ * read stored. Says what it did ({@link LateOutcome}, S260 AC 2).
  */
 async function storeLateAnswers(
 	deps: Pick<IngestDeps, "games" | "projections" | "gameStates">,
@@ -1248,10 +1445,12 @@ async function storeLateAnswers(
 	late: Promise<Unversioned<GameSnapshot> | null>,
 	at: Date,
 	purge: GameSnapshot[],
-): Promise<void>
+): Promise<LateOutcome>
 {
 	const whole = await late;
-	if (!whole) return;
+	if (!whole) return {
+		kind: "nothing",
+	};
 	let base = answered;
 	for (let attempt = 0; attempt < 2; attempt++)
 	{
@@ -1268,7 +1467,9 @@ async function storeLateAnswers(
 			: lateAdditions(base, whole);
 		const next = stampVersion<GameSnapshot>(base, content, at.toISOString());
 		// Nothing `base` lacks: it is left as it is.
-		if (next.version === base.version) return;
+		if (next.version === base.version) return {
+			kind: "nothing",
+		};
 		if ((await deps.games.upsertMany([next])).includes(next.gamePk))
 		{
 			let lined = row;
@@ -1288,18 +1489,38 @@ async function storeLateAnswers(
 				// Judged as served, its status from the game's stored state row (S150), as every other purge is.
 				if (isPastFinishedGame(servedGame(next, lined, at), at)) purge.push(next);
 			}
-			return;
+			return {
+				kind: "stored",
+				snapshot: next,
+				row: lined,
+			};
 		}
 		if (attempt === 1)
 		{
 			console.warn(`late answers: game ${next.gamePk} refused twice by newer stored versions; dropped`);
-			return;
+			return {
+				kind: "refused",
+			};
 		}
 		const stored = (await deps.games.getMany([next.gamePk]))[0];
-		if (!stored) return;
+		if (!stored) return {
+			kind: "refused",
+		};
 		base = stored;
 	}
+	return {
+		kind: "refused",
+	};
 }
+
+/**
+ * What {@link storeLateAnswers} did (S260 AC 2): stored the late game (its snapshot and the row it is served over), had
+ * nothing to store (no answer came, or it added nothing), or was refused (twice by newer stored versions, or the game
+ * vanished). A digest's late step clears its game's mark on the first two; S216's `late` caller ignores it.
+ */
+type LateOutcome = { kind: "stored";
+	snapshot: GameSnapshot;
+	row: GameStateRow | null; } | { kind: "nothing" | "refused" };
 
 /**
  * B577 review: what a late game (`whole`) adds over a stored snapshot that isn't the read's own (`base`): the extras
@@ -1428,7 +1649,8 @@ export type TickResult = {
  * Games outside the window are never fetched — that bound is the whole point:
  * MLB egress scales with concurrent game windows, not with viewers or with the
  * size of the day's schedule. Each game is stored whole (`wholeFetchedGame`: its playMetrics waited for however late,
- * S216 AC 5) through `ingestGame`, its projection and purge written before the next game, not deferred.
+ * S216 AC 5) through `ingestGame`, its projection and purge written before the next game, not deferred; its extras and
+ * pick are asked after its write (S260 AC 1, B720), within `LATE_ASK_LIMIT_MS`.
  */
 export async function tickIngest(
 	deps: IngestDeps,
@@ -1446,13 +1668,15 @@ export async function tickIngest(
 	{
 		try
 		{
-			// S99: one bounded ask for a due game's pick; this cron path reads the stored game only after the fetch.
-			const { game, feedTime } = await withAskedPlayerOfTheGame(deps.mlb, await wholeFetchedGame(await deps.mlb.fetchGame(summary.gamePk)), undefined);
+			// S99: a due game's pick is asked after its write, with its extras (`ingestGame`; S260 AC 1, B720).
+			const {
+				game, feedTime, playerOfTheGameDue,
+			} = await wholeFetchedGame(await deps.mlb.fetchGame(summary.gamePk));
 			await ingestGame(deps, {
 				...game,
 				fetchedAt,
 				windowMode: "active",
-			}, feedTime);
+			}, feedTime, playerOfTheGameDue);
 			ingested.push(summary.gamePk);
 		}
 		catch

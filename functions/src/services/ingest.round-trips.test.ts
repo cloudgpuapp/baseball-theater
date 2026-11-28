@@ -53,17 +53,51 @@ afterEach(() =>
 
 describe("S216 AC 4: the round-trip bound", () =>
 {
-	it("S216 AC 4 cold digest: at most 7 round trips before its answer and 9 in all", async () =>
+	it("S260 AC 2 cold past digest with marked games: S216 AC 4's 7 round trips before its answer and 9 in all move by exactly the mark's statement before the answer and the clear's after it (8 and 11)", async () =>
 	{
 		const {
 			deps, log, background,
 		} = cold();
 		await getDayDigest(deps, FIFTEEN_GAME_DATE);
 		const before = log.count;
-		expect(before).toBeLessThanOrEqual(7);
+		expect(before, log.names().join(", ")).toBeLessThanOrEqual(8);
+		expect(callsOf(log.names(), "games.markLateAsksOwed")).toBe(1);
 		await background.flush();
 		const total = log.count;
-		expect(total).toBeLessThanOrEqual(9);
+		expect(total, log.names().join(", ")).toBeLessThanOrEqual(11);
+		expect(callsOf(log.names(), "games.clearLateAsksOwed")).toBe(1);
+	});
+
+	it("S260 AC 2 cold digest where no game owes an ask: S216 AC 4's bound holds, 7 round trips before its answer and 9 in all at most", async () =>
+	{
+		const mlb = fifteenGameMlb();
+		const whole = Object.assign(Object.create(mlb) as typeof mlb, {
+			fetchGame: async (gamePk: number) =>
+			{
+				const fetched = await mlb.fetchGame(gamePk);
+				return {
+					...fetched,
+					game: {
+						...fetched.game,
+						uniforms: {
+							home: [],
+						},
+						ruleSettings: [],
+						playMetrics: fetched.game.playMetrics ?? {
+							atBats: [],
+						},
+					},
+				};
+			},
+		});
+		const {
+			deps, log, background,
+		} = cold(whole);
+		await getDayDigest(deps, FIFTEEN_GAME_DATE);
+		expect(log.count, log.names().join(", ")).toBeLessThanOrEqual(7);
+		await background.flush();
+		expect(log.count, log.names().join(", ")).toBeLessThanOrEqual(9);
+		expect(callsOf(log.names(), "games.markLateAsksOwed") + callsOf(log.names(), "games.clearLateAsksOwed")).toBe(0);
 	});
 
 	it("S216 AC 4 cold game: at most 4 round trips before its answer and 6 in all", async () =>

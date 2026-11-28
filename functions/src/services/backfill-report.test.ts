@@ -43,8 +43,8 @@ describe("gameTableSizes (S122 AC 9)", () =>
 
 		const lines = formatSizeReport(sizes);
 		expect(lines).toHaveLength(5);
-		expect(lines[2]).toMatch(/^games: 1 rows, [\d.]+ kB$/);
-		expect(lines[4]).toMatch(/^total: [\d.]+ kB \(pg_total_relation_size/);
+		expect(lines[2]).toMatch(/^games: 1 rows, [\d.]+ (kB|MB)$/);
+		expect(lines[4]).toMatch(/^total: [\d.]+ (kB|MB) \(pg_total_relation_size/);
 	});
 
 	it("formats bytes for people", () =>

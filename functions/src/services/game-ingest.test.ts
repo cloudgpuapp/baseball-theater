@@ -19,6 +19,7 @@ import {
 } from "../adapters/memory/repos.js";
 import { FakeDurableStorage } from "./fake-durable-storage.js";
 import { PLAY_METRICS_LIMIT_MS } from "../adapters/http/mlb.js";
+import { LATE_ASK_LIMIT_MS } from "./player-of-the-game.js";
 import {
 	ensureIngestRunning, GameIngest, gameIngestName,
 } from "./game-ingest.js";
@@ -560,7 +561,7 @@ describe("GameIngest player of the game (S99 review)", () =>
 		};
 	}
 
-	it("S99 review poll: a pick asked between the fetch and the write is in that poll's one write and one publish; once both sides are stored, later polls ask no more", async () =>
+	it("S260 AC 1 poll (S99 review): the pick is asked after the poll's write and publish, and its answer is the poll's next write and publish; once both sides are stored, later polls ask no more", async () =>
 	{
 		const {
 			ingest, order, published, storage, fetchPlayerOfTheGame,
@@ -572,13 +573,16 @@ describe("GameIngest player of the game (S99 review)", () =>
 		await ingest.ensureRunning(823823, IN);
 		await ingest.alarm(IN);
 		expect(isGameInActiveWindow(published[0]!.snapshot, IN)).toBe(true);
-		expect(order).toEqual(["write", "projection", "publish"].filter((step) => order.includes(step)));
-		expect(order.filter((step) => step === "write")).toHaveLength(1);
-		expect(order.filter((step) => step === "publish")).toHaveLength(1);
-		expect(published[0]!.snapshot.playerOfTheGame).toEqual({
+		expect(order.filter((step) => step === "write")).toHaveLength(2);
+		expect(order.filter((step) => step === "publish")).toHaveLength(2);
+		// The first write is published before the pick is asked; the pick's write is published after it.
+		expect(order.indexOf("publish")).toBeGreaterThan(order.indexOf("write"));
+		expect(published[0]!.snapshot).not.toHaveProperty("playerOfTheGame");
+		expect(published[1]!.snapshot.playerOfTheGame).toEqual({
 			media: MEDIA,
 			fan: FAN,
 		});
+		expect(published[1]!.snapshot.version).toBeGreaterThan(published[0]!.snapshot.version);
 		expect(await storage.get("potgComplete")).toBe(true);
 		await ingest.alarm(new Date(IN.getTime() + DEFAULT_CADENCE.intervalMs));
 		expect(fetchPlayerOfTheGame).toHaveBeenCalledTimes(1);
@@ -635,11 +639,12 @@ describe("GameIngest player of the game (S99 review)", () =>
 		});
 	});
 
-	it("S99 review poll hung: a pick that never answers doesn't stall the alarm: the game is written without it within PLAY_METRICS_LIMIT_MS and the next alarm armed", async () =>
+	it("S260 AC 1 poll hung (S99 review): a pick that never answers holds neither the poll's write nor its next alarm, and is left out at LATE_ASK_LIMIT_MS", async () =>
 	{
 		vi.useFakeTimers({
 			toFake: ["setTimeout", "clearTimeout"],
 		});
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
 		try
 		{
 			let asked!: () => void;
@@ -660,14 +665,18 @@ describe("GameIngest player of the game (S99 review)", () =>
 			{
 				done = true;
 			});
-			// The fixture reads are real file I/O, so the limit's clock starts once the pick is asked.
+			// The pick is asked only once the poll has written and armed its next alarm.
 			await askedNow;
-			await vi.advanceTimersByTimeAsync(PLAY_METRICS_LIMIT_MS);
-			expect(done).toBe(true);
 			const stored = await games.getByPk(823823);
 			expect(stored).not.toBeNull();
 			expect(stored).not.toHaveProperty("playerOfTheGame");
 			expect(storage.alarmAt).toBe(IN.getTime() + DEFAULT_CADENCE.intervalMs);
+			await vi.advanceTimersByTimeAsync(PLAY_METRICS_LIMIT_MS);
+			expect(done).toBe(false);
+			await vi.advanceTimersByTimeAsync(LATE_ASK_LIMIT_MS);
+			expect(done).toBe(true);
+			expect(warn.mock.calls.some(([line]) => String(line).includes("player of the game of game 823823 had no answer"))).toBe(true);
+			expect(await games.getByPk(823823)).not.toHaveProperty("playerOfTheGame");
 		}
 		finally
 		{
