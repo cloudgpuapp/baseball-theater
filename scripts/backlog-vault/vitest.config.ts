@@ -4,13 +4,14 @@ import { coverageConfigDefaults, defineConfig } from "vitest/config";
 export default defineConfig({
 	test: {
 		coverage: {
-			// The unit's root is backlog-vault/, so the two entry-point modules beside it (the local check's
-			// narrowing and its ledger record, ADR-030 rules 7 and 9) are named here to fall under the floors.
+			// The unit's root is backlog-vault/, so the entry-point modules beside it (the local check's
+			// narrowing and its ledger record, ADR-030 rules 7 and 9, and the finishing gate's stamp, S222)
+			// are named here to fall under the floors.
 			// With allowExternal, files are matched by absolute path, so each pattern is absolute, and the
 			// default exclude's dot-folder pattern is dropped: a worktree lives under .claude/worktrees/, so
 			// it would exclude every file and report 0/0, which passes any floor.
 			allowExternal: true,
-			include: [`${import.meta.dirname}/**/*.ts`, resolve(import.meta.dirname, "../verify-plan.ts"), resolve(import.meta.dirname, "../verify-record.ts")],
+			include: [`${import.meta.dirname}/**/*.ts`, resolve(import.meta.dirname, "../verify-plan.ts"), resolve(import.meta.dirname, "../verify-record.ts"), resolve(import.meta.dirname, "../verify-stamp.ts")],
 			exclude: coverageConfigDefaults.exclude.filter((p) => p !== "**/[.]**"),
 			// Floors (law L6; S168 made this a unit): the measured value rounded down, ratchet only.
 			// Measured 2026-11-26: lines 76.53, branches 89.57, functions 88, statements 76.53; with verify-plan.ts

@@ -26,11 +26,23 @@
  * - It tests the working tree, so unstaged edits to a staged file are tested too.
  *
  * `BT_SKIP_PRECOMMIT_TESTS=1` skips it (for a commit that must land red on purpose, say so in it).
+ *
+ * It also skips, printing one line naming the stamp, when the working tree is the one a passing finishing
+ * gate just checked (S222): `pnpm verify --all` or `--full` leaves a stamp in the worktree's own git
+ * directory, a manifest of every tracked and untracked, not ignored, file's path, mode and content hash
+ * (scripts/verify-stamp.ts, the one function that takes it, here and in the gate). The only difference
+ * allowed is files added since under docs/v3/audit/ that are the own ledger fragments of the item the
+ * branch is named for (`story/S<N>`, `bug/B<N>`; isOwnRecord), which `scripts/audit.sh story` writes after
+ * its gate. It is safe because the full graph the gate ran holds every test this hook would select, on the
+ * same files; any other difference (an edit, an added or deleted file, a changed fragment, a frame note the
+ * notes step rewrote, lint-staged's fixes) runs the tests below as before. Only this test step skips:
+ * lint-staged and the notes step in .husky/pre-commit run first on every commit.
  */
 
 import { execFileSync, spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { stampSkip } from "./verify-stamp.ts";
 
 const repoRoot = resolve(import.meta.dirname, "..");
 
@@ -49,10 +61,12 @@ const toolingSuites = [
 		// fragments, the changelog fragments a finished story needs (records.ts), everything under .github/ (laws P11 and
 		// L12) and what else its tests run or read since S156: plan-review.py and its tests, worktree-for.sh, the review
 		// gate, turbo.json (L12) and the three configs reading a worktree's ports (worktree-ports.test.ts); since S168 the
-		// local check's narrowing and ledger record (verify-plan.ts, verify-record.ts), whose tests live here.
+		// local check's narrowing and ledger record (verify-plan.ts, verify-record.ts), whose tests live here; since
+		// S222 the finishing gate's stamp, verify.sh around it and this hook (verify-stamp.test.ts runs all three).
 		triggers: [
 			/^scripts\/(backlog-vault\/|audit\.sh$|review-debt\.sh$|parity-debt\.sh$|goal\.sh$|worktree-for\.sh$|review-gate\.sh$|lib\/|claude-review\/)/,
-			/^scripts\/(verify-plan|verify-record)\.ts$/,
+			/^scripts\/(verify-plan|verify-record|verify-stamp|pre-commit-tests)\.ts$/,
+			/^scripts\/verify\.sh$/,
 			/^docs\/v3\/(backlog\/|audit\/|AUDIT\.md$|FEATURES\.md$|INTENT\.md$|LAWS\.md$)/,
 			/^changelog\.d\//,
 			/^\.github\//,
@@ -137,6 +151,13 @@ function main(): number
 	if (process.env.BT_SKIP_PRECOMMIT_TESTS === "1")
 	{
 		console.log("pre-commit tests: skipped (BT_SKIP_PRECOMMIT_TESTS=1)");
+		return 0;
+	}
+
+	const stamped = stampSkip(repoRoot);
+	if (stamped.skip)
+	{
+		console.log(stamped.line);
 		return 0;
 	}
 
