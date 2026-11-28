@@ -290,10 +290,10 @@ for (const width of [390, 375, 360, 320])
 		const bar = await page.getByTestId("game-topbar").evaluate((header) =>
 		{
 			// The marker on its own line, right-aligned under the teams; the date is beside Back, at the
-			// bar's left, since the date and matchup swapped (B530), so it is the back group's last child
-			// rather than the bar's (B614, #614: the bar's last child is now a phone's tab line).
+			// bar's left, since the date and matchup swapped (B530), so it is the back group's text, not the
+			// bar's last child (B614, #614: that is now a phone's tab line); a missing date throws.
 			const line = header.querySelector("[data-testid=status-line] [data-testid=status-marker]")!.getBoundingClientRect();
-			const date = header.querySelector("[data-testid=topbar-back]")!.lastElementChild as HTMLElement;
+			const date = header.querySelector<HTMLElement>("[data-testid=topbar-back] > p")!;
 			return {
 				overflow: Math.max(0, header.scrollWidth - header.clientWidth),
 				intoDate: Math.max(0, Math.round(date.getBoundingClientRect().right - line.left)),
