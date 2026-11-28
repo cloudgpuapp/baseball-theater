@@ -17,6 +17,7 @@ import { recordedClient } from "../../test/recorded-mlb.js";
 import {
 	finalStandingsUrl, gameRuleSettingsUrl, gameUniformsUrl, HttpMlbStatsClient, PLAY_METRICS_LIMIT_MS, playerOfTheGameUrl, springStandingsUrl,
 } from "./mlb.js";
+import { BT_USER_AGENT } from "./user-agent.js";
 
 const RAW = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../../fixtures/raw");
 
@@ -685,5 +686,178 @@ describe("HttpMlbStatsClient game rule settings (S100)", () =>
 		expect(answered?.game).not.toHaveProperty("ruleSettings");
 		expect(answered?.game.playMetrics?.atBats).toHaveLength(85);
 		expect(hungAsks).toBe(0);
+	});
+});
+
+/** One request as the fake fetch saw it: its URL and headers. */
+type SentRequest = { url: string;
+	headers: Headers };
+
+/** A fake fetch answering `status` (an empty JSON body) to every request and keeping what each one sent. */
+function sentBy(status: number): { fetchImpl: typeof fetch;
+	sent: SentRequest[] }
+{
+	const sent: SentRequest[] = [];
+	return {
+		sent,
+		fetchImpl: async (input, init) =>
+		{
+			sent.push({
+				url: String(input),
+				headers: new Headers(init?.headers),
+			});
+			return new Response("{}", {
+				status,
+			});
+		},
+	};
+}
+
+/**
+ * S254 AC 2: every request-making method of the client, with arguments that make it send at least one request. The
+ * guard below fails when a method is in neither this table nor {@link NOT_REQUEST_METHODS}, so a method added later must
+ * be placed.
+ */
+const REQUEST_METHODS: Record<string, (mlb: HttpMlbStatsClient) => Promise<unknown>> = {
+	fetchSchedule: (mlb) => mlb.fetchSchedule("2026-09-05"),
+	fetchScheduleRange: (mlb) => mlb.fetchScheduleRange("2026-09-01", "2026-09-10"),
+	fetchGame: (mlb) => mlb.fetchGame(823823),
+	fetchGameFeed: (mlb) => mlb.fetchGameFeed(823823),
+	fetchGameEditorial: (mlb) => mlb.fetchGameEditorial(823823),
+	fetchStandings: (mlb) => mlb.fetchStandings("2026-09-05"),
+	fetchFinalStandings: (mlb) => mlb.fetchFinalStandings(2025),
+	fetchSpringStandings: (mlb) => mlb.fetchSpringStandings(2026, "2026-03-15"),
+	fetchPlayers: (mlb) => mlb.fetchPlayers([660271, 592450]),
+	fetchPlayerXrefs: (mlb) => mlb.fetchPlayerXrefs([660271]),
+	searchHighlights: (mlb) => mlb.searchHighlights("walk-off", {
+		teamId: 147,
+	}),
+	fetchGameTimestamps: (mlb) => mlb.fetchGameTimestamps(823823),
+	fetchGameDiffPatch: (mlb) => mlb.fetchGameDiffPatch(823823, "20260905_230000", "20260905_231000"),
+	fetchGameContent: (mlb) => mlb.fetchGameContent(823823),
+	fetchGameGraphContent: (mlb) => mlb.fetchGameGraphContent(823823),
+	fetchPlayMetrics: (mlb) => mlb.fetchPlayMetrics(823823),
+	fetchPlayerOfTheGame: (mlb) => mlb.fetchPlayerOfTheGame(823823),
+	fetchGameUniforms: (mlb) => mlb.fetchGameUniforms(823823),
+	fetchGameRuleSettings: (mlb) => mlb.fetchGameRuleSettings(823823),
+	fetchSavantGameFeed: (mlb) => mlb.fetchSavantGameFeed(823823),
+	fetchVenueField: (mlb) => mlb.fetchVenueField(4169),
+	fetchSeasonCalendar: (mlb) => mlb.fetchSeasonCalendar(2026),
+};
+
+/** The prototype's members that are not request-making methods of their own, each with why. */
+const NOT_REQUEST_METHODS: Record<string, string> = {
+	constructor: "builds the client; sends nothing",
+	standingsAt: "private helper: the three standings methods' one request, covered through them",
+	fetchContent: "private helper: the content request fetchGame, fetchGameEditorial and fetchGameContent send, covered through them",
+	getJson: "private helper: the one JSON sender every method above goes through",
+};
+
+/** Runs one table row, tolerating a rejection: the fake's empty body is refused by most parsers. */
+async function sendRow(row: (mlb: HttpMlbStatsClient) => Promise<unknown>, mlb: HttpMlbStatsClient): Promise<void>
+{
+	await row(mlb).catch(() => undefined);
+}
+
+describe("HttpMlbStatsClient names BT on every request (S254)", () =>
+{
+	afterEach(() =>
+	{
+		vi.unstubAllGlobals();
+		vi.restoreAllMocks();
+	});
+
+	it("S254 AC 2: every method on the prototype is in the request table or the exclusion list", () =>
+	{
+		const methods = Object.getOwnPropertyNames(HttpMlbStatsClient.prototype);
+		const unplaced = methods.filter((name) => !(name in REQUEST_METHODS) && !(name in NOT_REQUEST_METHODS));
+		expect(unplaced).toEqual([]);
+		// And the table names no method the client doesn't have.
+		for (const name of [...Object.keys(REQUEST_METHODS), ...Object.keys(NOT_REQUEST_METHODS)]) expect(methods).toContain(name);
+	});
+
+	it.each(Object.entries(REQUEST_METHODS))("S254 AC 2: %s sends BT_USER_AGENT on every request, through a given fetchImpl", async (_name, row) =>
+	{
+		const { fetchImpl, sent } = sentBy(200);
+		await sendRow(row, new HttpMlbStatsClient({
+			fetchImpl,
+		}));
+		expect(sent.length).toBeGreaterThan(0);
+		for (const request of sent) expect(request.headers.get("user-agent")).toBe(BT_USER_AGENT);
+	});
+
+	it.each(Object.entries(REQUEST_METHODS))("S254 AC 2: %s sends BT_USER_AGENT on every request, through the runtime's fetch (stubbed)", async (_name, row) =>
+	{
+		const { fetchImpl, sent } = sentBy(200);
+		vi.stubGlobal("fetch", fetchImpl);
+		await sendRow(row, new HttpMlbStatsClient());
+		expect(sent.length).toBeGreaterThan(0);
+		for (const request of sent) expect(request.headers.get("user-agent")).toBe(BT_USER_AGENT);
+	});
+
+	it("S254 AC 2: the caller's own headers (accept, the GraphQL headers, the field drawing's accept) arrive unchanged beside it", async () =>
+	{
+		const { fetchImpl, sent } = sentBy(200);
+		const mlb = new HttpMlbStatsClient({
+			fetchImpl,
+		});
+		await sendRow((m) => m.fetchSchedule("2026-09-05"), mlb);
+		await sendRow((m) => m.fetchGameGraphContent(823823), mlb);
+		await sendRow((m) => m.fetchVenueField(4169), mlb);
+		expect(sent).toHaveLength(3);
+		const [schedule, graph, field] = sent as [SentRequest, SentRequest, SentRequest];
+		expect(schedule.headers.get("accept")).toBe("application/json");
+		expect(graph.headers.get("accept")).toBe("application/json");
+		expect(graph.headers.get("x-client-name")).toBe("mlb");
+		expect(graph.headers.get("content-type")).toBe("application/json");
+		expect(field.headers.get("accept")).toBe("image/svg+xml");
+		for (const request of sent) expect(request.headers.get("user-agent")).toBe(BT_USER_AGENT);
+	});
+
+	it.each([401, 403, 451])("S254 AC 3: a %i is never asked again, with other headers, another host or another path", async (status) =>
+	{
+		vi.spyOn(console, "warn").mockImplementation(() => undefined);
+		for (const [name, row] of Object.entries(REQUEST_METHODS))
+		{
+			// The same method answered a plain error (404) asks exactly the same requests: a refusal adds none.
+			const plain = sentBy(404);
+			await sendRow(row, new HttpMlbStatsClient({
+				fetchImpl: plain.fetchImpl,
+			}));
+			const refused = sentBy(status);
+			await sendRow(row, new HttpMlbStatsClient({
+				fetchImpl: refused.fetchImpl,
+			}));
+			const asked = refused.sent.map((s) => s.url);
+			expect(asked, name).toEqual(plain.sent.map((s) => s.url));
+			expect(new Set(asked).size, name).toBe(asked.length);
+			for (const request of refused.sent) expect(request.headers.get("user-agent"), name).toBe(BT_USER_AGENT);
+		}
+	});
+
+	it("S254 AC 3: one client logs one upstream-refused line per refusing host, however often it is refused", async () =>
+	{
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+		const mlb = new HttpMlbStatsClient({
+			fetchImpl: sentBy(403).fetchImpl,
+		});
+		await sendRow((m) => m.fetchSchedule("2026-09-05"), mlb);
+		await sendRow((m) => m.fetchStandings("2026-09-05"), mlb);
+		// fetchVenueField swallows a non-OK answer, so the wrapper is where its refusal is logged.
+		expect(await mlb.fetchVenueField(4169)).toBeNull();
+		expect(warn.mock.calls.map(([line]) => line)).toEqual([
+			{
+				event: "upstream-refused",
+				host: "statsapi.mlb.com",
+				status: 403,
+				path: "/api/v1/schedule",
+			},
+			{
+				event: "upstream-refused",
+				host: "baseballsavant.mlb.com",
+				status: 403,
+				path: "/site-core/images/fields/4169.svg",
+			},
+		]);
 	});
 });
