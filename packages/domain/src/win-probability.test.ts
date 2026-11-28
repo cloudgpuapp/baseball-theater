@@ -5,7 +5,9 @@ import {
 } from "vitest";
 import type { AtBat } from "./plays.js";
 import type { AtBatMetrics, GamePlayMetrics } from "./types.js";
-import { scoreboardWinProbability, winProbabilitySeries } from "./win-probability.js";
+import {
+	hasWinProbabilityLine, scoreboardWinProbability, slotWinProbability, winProbabilitySeries,
+} from "./win-probability.js";
 
 const fixture = (name: string) => JSON.parse(readFileSync(fileURLToPath(new URL(`../../../fixtures/${name}`, import.meta.url)), "utf8"));
 const game823823 = {
@@ -120,5 +122,62 @@ describe("scoreboardWinProbability (S161)", () =>
 				atBats: [metric(0, null)],
 			},
 		})).toBeNull();
+	});
+});
+
+describe("slotWinProbability (S108)", () =>
+{
+	it("S108 AC 3 absent: no line (null, or a row cached before S161 with no key) gives null, so the slot shows Status", () =>
+	{
+		expect(slotWinProbability(undefined)).toBeNull();
+		expect(slotWinProbability(null)).toBeNull();
+		expect(hasWinProbabilityLine(undefined)).toBe(false);
+		expect(hasWinProbabilityLine(null)).toBe(false);
+		// An empty line (never written, but not trusted) has nothing to draw either.
+		expect(hasWinProbabilityLine({
+			points: [],
+			current: 50,
+		})).toBe(false);
+		expect(slotWinProbability({
+			points: [],
+			current: 50,
+		})).toBeNull();
+		expect(hasWinProbabilityLine({
+			points: [50],
+			current: 50,
+		})).toBe(true);
+	});
+
+	it("S108 AC 3 823823: the final game's line flipped to the away team's chance, labels adding to 100", () =>
+	{
+		const line = scoreboardWinProbability(game823823)!;
+		const slot = slotWinProbability(line)!;
+		expect(slot.points).toEqual(line.points.map((home) => 100 - home));
+		expect(slot.home).toBe(Math.round(line.current));
+		expect(slot.away).toBe(100 - slot.home);
+		expect(slot.away + slot.home).toBe(100);
+	});
+
+	it("S108 AC 3 49.5: a home chance of 49.5 reads 50 and 50, never 51 and 50", () =>
+	{
+		const slot = slotWinProbability({
+			points: [60, 49.5],
+			current: 49.5,
+		})!;
+		expect(slot.home).toBe(50);
+		expect(slot.away).toBe(50);
+		expect(slot.points).toEqual([40, 50.5]);
+	});
+
+	it("S108 AC 3 one point: a line of one at-bat is still a line", () =>
+	{
+		expect(slotWinProbability({
+			points: [22],
+			current: 22,
+		})).toEqual({
+			points: [78],
+			away: 78,
+			home: 22,
+		});
 	});
 });

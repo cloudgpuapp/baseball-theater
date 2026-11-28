@@ -2,6 +2,7 @@ import {
 	Anchor, Box, Group, Stack, Text,
 } from "@mantine/core";
 import type { ReactNode } from "react";
+import { lazy, Suspense } from "react";
 import { Link } from "react-router-dom";
 import {
 	countShorthand, gamePhase, roomsForPhase, slotOccupant,
@@ -75,6 +76,16 @@ function RoomMenu({ game }: { game: ScoreboardGame })
 	);
 }
 
+/**
+ * The Win Probability occupant (`SlotWinProbability.tsx`), loaded only when a row first shows
+ * it: it and the shared line it draws stay out of the entry bundle every visitor loads, so the
+ * scoreboard keeps within ADR-026's entry-JavaScript budget. Until it arrives the box is drawn
+ * empty at its size.
+ */
+const SlotWinProbability = lazy(() => import("./SlotWinProbability.js").then((m) => ({
+	default: m.SlotWinProbability,
+})));
+
 /** The slot box's width; a scheduled row with no box keeps this much space empty (A16). */
 export const SLOT_WIDTH = 104;
 
@@ -84,17 +95,18 @@ export const SLOT_WIDTH = 104;
  * setting and the game's phase. Status (the default) is pitchers of record on a final
  * and the count on a live game; before first pitch it is no box at all, and this renders
  * nothing (S171; A7, A16), since the row's body carries the probables. Room Menu links
- * into the game's rooms in every phase. Win probability is left out at launch (owner,
- * 2026-10-19).
+ * into the game's rooms in every phase. Win Probability draws the game's line on a live or
+ * final row (S108, A7), falls back to Status for a game with no line, and is no box before
+ * first pitch.
  */
 export function GameRowSlot({
 	game, setting, scoresHidden = false,
 }: { game: ScoreboardGame;
 	setting: GameRowSlotSetting;
-	/** Hide Scores (S68): masks the pitchers of record; the count and AB / P stay (A3). */
+	/** Hide Scores (S68): masks the pitchers of record and the win-probability line and chances; the count and AB / P stay (A3, A7). */
 	scoresHidden?: boolean; })
 {
-	const occupant = slotOccupant(setting, gamePhase(game.status.codedGameState));
+	const occupant = slotOccupant(setting, gamePhase(game.status.codedGameState), game.winProbability);
 	if (occupant === null) return null;
 	return (
 		<Box
@@ -113,6 +125,7 @@ export function GameRowSlot({
 			{occupant === "pitchersOfRecord" ? <PitchersOfRecord game={game} hidden={scoresHidden} /> : null}
 			{occupant === "count" ? <Count game={game} /> : null}
 			{occupant === "roomMenu" ? <RoomMenu game={game} /> : null}
+			{occupant === "winProbability" ? <Suspense fallback={null}><SlotWinProbability game={game} hidden={scoresHidden} /></Suspense> : null}
 		</Box>
 	);
 }

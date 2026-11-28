@@ -20,7 +20,7 @@ check 3 "AC 3: slotWinProbability in packages/domain/src/win-probability.ts (awa
 check 4 "AC 4: files S108 adds or edits under web/src have no team logo and don't call useMediaQuery, hiddenFrom or visibleFrom outside web/src/layout/"
 check 5 "AC 5: e2e/design/S108.spec.ts picks rows by gamePk and captures A7's four frames into docs/v3/design-checks/S108/ at their pairing widths (390 / 768 / 1200)"
 check 6 "AC 6: S108's Status is done: its snapshot fragment records done"
-check 7 "S108 changed no file outside its fence (plus creating scripts/verify-S108.sh and its own records; .size-limit.json and ADR-026's number in docs/v3/ARCHITECTURE.md by the owner's 2026-11-28 answer)"
+check 7 "S108 changed no file outside its fence (plus creating scripts/verify-S108.sh and its own records; .size-limit.json and ADR-026's number in docs/v3/ARCHITECTURE.md, L5's number in docs/v3/LAWS.md and tools/size-limit/size-limit.test.js by the owner's 2026-11-28 answers)"
 
 # The commit S108's own changes start from: `git merge-base origin/stage HEAD` when this grader was written.
 BASE=ebd1706dfb08b9454ee09d26feeccb7b7c833040
@@ -154,7 +154,7 @@ done
 [ "$(story_snapshot_status S108)" = "done" ] || bad 6 "S108's snapshot does not record Status done"
 
 # --- Check 7: fence ---
-fence='^(web/src/|web/vitest\.config\.ts$|packages/domain/|functions/src/|functions/vitest\.config\.ts$|openapi/|docs/v3/backlog/|docs/v3/audit/|changelog\.d/S108\.md$|e2e/design/|docs/v3/design-checks/|\.size-limit\.json$|docs/v3/ARCHITECTURE\.md$|scripts/verify-S108\.sh$)'
+fence='^(web/src/|web/vitest\.config\.ts$|packages/domain/|functions/src/|functions/vitest\.config\.ts$|openapi/|docs/v3/backlog/|docs/v3/audit/|changelog\.d/S108\.md$|e2e/design/|docs/v3/design-checks/|\.size-limit\.json$|docs/v3/ARCHITECTURE\.md$|docs/v3/LAWS\.md$|tools/size-limit/size-limit\.test\.js$|scripts/verify-S108\.sh$)'
 while IFS= read -r f; do
 	[ -z "$f" ] && continue
 	grep -qE "$fence" <<<"$f" || bad 7 "outside the fence: $f"
@@ -167,6 +167,10 @@ node -e '
 ' "$PWD/.size-limit.json" || bad 7 ".size-limit.json's first limit is not 210 KB (or hls.js's second is not 120 KB)"
 story_own_diff S108 "$BASE" -U0 -- docs/v3/ARCHITECTURE.md | grep -E '^[-+][^-+]' | grep -vE 'KB' >"$TMP/arch.txt"
 [ -s "$TMP/arch.txt" ] && bad 7 "docs/v3/ARCHITECTURE.md changes more than ADR-026's budget number: $(head -c 200 "$TMP/arch.txt")"
+# The owner's second answer: LAWS.md only for L5's number.
+story_own_diff S108 "$BASE" -U0 -- docs/v3/LAWS.md | grep -E '^[-+][^-+]' | grep -vE '^[-+]\| L5 \|' >"$TMP/laws.txt"
+[ -s "$TMP/laws.txt" ] && bad 7 "docs/v3/LAWS.md changes more than L5: $(head -c 200 "$TMP/laws.txt")"
+grep -qE '^\| L5 \| The entry JavaScript stays within 210 KB gzipped' docs/v3/LAWS.md || bad 7 "law L5 does not say 210 KB"
 own_added="$(story_own_diff S108 "$BASE" --name-status --diff-filter=A -- scripts/verify-S108.sh)"
 [ -n "$own_added" ] || [ -n "$(git ls-files --others --exclude-standard -- scripts/verify-S108.sh)" ] || bad 7 "scripts/verify-S108.sh was not created by S108"
 

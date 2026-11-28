@@ -48,9 +48,9 @@ function sizeLimit(limit)
 
 describe("size-limit budget (.size-limit.json)", () =>
 {
-	it("S251 AC 6: the entry chunk keeps its 200 KB budget first; the hls.js chunk has its own 120 KB after it, and both pass at their own limits", () =>
+	it("S251 AC 6: the entry chunk keeps its budget (210 KB since S108) first; the hls.js chunk has its own 120 KB after it, and both pass at their own limits", () =>
 	{
-		expect(config.map((entry) => entry.limit)).toEqual(["200 KB", "120 KB"]);
+		expect(config.map((entry) => entry.limit)).toEqual(["210 KB", "120 KB"]);
 		expect(config.map((entry) => entry.path)).toEqual(["web/dist/assets/index-*.js", "web/dist/assets/hls.light-*.js"]);
 		const { status, output } = sizeLimit();
 		expect(status).toBe(0);

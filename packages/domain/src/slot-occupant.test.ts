@@ -9,6 +9,12 @@ import {
 	countShorthand, probableLine, slotOccupant,
 } from "./slot-occupant.js";
 
+/** A served line (S161): the home team's chance after two at-bats. */
+const LINE = {
+	points: [50, 41.2],
+	current: 41.2,
+};
+
 describe("slotOccupant (S67)", () =>
 {
 	it.each([
@@ -20,14 +26,44 @@ describe("slotOccupant (S67)", () =>
 		["roomMenu", "pregame", "roomMenu"],
 	] as [GameRowSlot, GamePhase, SlotOccupant | null][])("S171 AC 1: slotOccupant: %s on a %s game → %s", (setting, phase, occupant) =>
 	{
-		expect(slotOccupant(setting, phase)).toBe(occupant);
+		// Status and Room Menu don't read the line: the same answer with and without one.
+		expect(slotOccupant(setting, phase, LINE)).toBe(occupant);
+		expect(slotOccupant(setting, phase, null)).toBe(occupant);
 	});
 
-	it("S171 AC 1: the table covers every setting and phase; only Status before first pitch draws no box", () =>
+	it.each([
+		["status", "final", true, "pitchersOfRecord"],
+		["status", "final", false, "pitchersOfRecord"],
+		["status", "live", true, "count"],
+		["status", "live", false, "count"],
+		["status", "pregame", true, null],
+		["status", "pregame", false, null],
+		["roomMenu", "final", true, "roomMenu"],
+		["roomMenu", "final", false, "roomMenu"],
+		["roomMenu", "live", true, "roomMenu"],
+		["roomMenu", "live", false, "roomMenu"],
+		["roomMenu", "pregame", true, "roomMenu"],
+		["roomMenu", "pregame", false, "roomMenu"],
+		["winProbability", "final", true, "winProbability"],
+		["winProbability", "final", false, "pitchersOfRecord"],
+		["winProbability", "live", true, "winProbability"],
+		["winProbability", "live", false, "count"],
+		["winProbability", "pregame", true, null],
+		["winProbability", "pregame", false, null],
+	] as [GameRowSlot, GamePhase, boolean, SlotOccupant | null][])("S108 AC 2: slotOccupant: %s on a %s game, line %s → %s", (setting, phase, hasLine, occupant) =>
+	{
+		expect(slotOccupant(setting, phase, hasLine ? LINE : null)).toBe(occupant);
+		// No line at all (a row cached before S161 has no key) is the same as a null one.
+		if (!hasLine) expect(slotOccupant(setting, phase, undefined)).toBe(occupant);
+	});
+
+	it("S108 AC 2: the table covers every setting, phase and line; only Status and Win Probability before first pitch draw no box", () =>
 	{
 		const phases: GamePhase[] = ["pregame", "live", "final"];
-		const empty = GAME_ROW_SLOTS.flatMap((setting) => phases.filter((phase) => slotOccupant(setting, phase) === null).map((phase) => `${setting}/${phase}`));
-		expect(empty).toEqual(["status/pregame"]);
+		const empty = GAME_ROW_SLOTS.flatMap((setting) => phases.flatMap((phase) => [true, false]
+			.filter((hasLine) => slotOccupant(setting, phase, hasLine ? LINE : null) === null)
+			.map((hasLine) => `${setting}/${phase}/${hasLine}`)));
+		expect(empty).toEqual(["status/pregame/true", "status/pregame/false", "winProbability/pregame/true", "winProbability/pregame/false"]);
 	});
 });
 

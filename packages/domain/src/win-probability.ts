@@ -74,3 +74,47 @@ export function scoreboardWinProbability(game: Parameters<typeof winProbabilityS
 		current: series.current,
 	};
 }
+
+/**
+ * The scoreboard's Win Probability slot as A7 draws it (S108): the away team sits at the top
+ * and the home team at the bottom, so the line is the **away** team's chance (A7: "the line is
+ * the away team's chance"), each point 100 minus the home chance; the Live room's card keeps
+ * the home team's line. `away` and `home` are the whole-percent labels a live row shows
+ * (`LAD 78%`, `SD 22%`).
+ */
+export type SlotWinProbability = {
+	/** The away team's chance (percent, 0–100) after each measured at-bat, in game order. */
+	points: number[];
+	away: number;
+	home: number;
+};
+
+/**
+ * Whether a schedule row's line (S161's {@link ScoreboardWinProbability}) has anything to draw:
+ * not `null` (no measured at-bat), not absent (a past day the edge cached before S161 shipped
+ * has no such key), and not empty (which `scoreboardWinProbability` never writes). The one test
+ * `slotWinProbability` and `slotOccupant` both use (ADR-025), kept apart so the scoreboard's
+ * entry bundle needn't carry the line's arithmetic (ADR-026).
+ */
+export function hasWinProbabilityLine(line: ScoreboardWinProbability | null | undefined): line is ScoreboardWinProbability
+{
+	return line != null && line.points.length > 0;
+}
+
+/**
+ * The Win Probability slot's line and labels from a schedule row's line (S161's
+ * {@link ScoreboardWinProbability}). The home label is the current home chance rounded and the
+ * away label 100 minus it, so the two always add to 100 (49.5 reads 50 and 50, never 51 and
+ * 50). `null` when the row has no line ({@link hasWinProbabilityLine}), so the slot falls back
+ * to Status.
+ */
+export function slotWinProbability(line: ScoreboardWinProbability | null | undefined): SlotWinProbability | null
+{
+	if (!hasWinProbabilityLine(line)) return null;
+	const home = Math.round(line.current);
+	return {
+		points: line.points.map((point) => 100 - point),
+		away: 100 - home,
+		home,
+	};
+}

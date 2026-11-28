@@ -1,7 +1,7 @@
 /**
  * The live stream itself (S19): see `live.ts` for what it does and why. Kept in its own
  * module so the browser loads it only when a game (or, S149, a scoreboard day) in its window
- * is open — it stays out of the entry bundle (ADR-026's 200 KB budget).
+ * is open — it stays out of the entry bundle (ADR-026's entry budget).
  *
  * One stream for both resources (S149, generalized rather than copied): `LiveStream` owns the
  * socket, the reconnect with backoff and `?since=`, the polling fallback and the open state;
