@@ -31,9 +31,9 @@
  * gate just checked (S222): `pnpm verify --all` or `--full` leaves a stamp in the worktree's own git
  * directory, a manifest of every tracked and untracked, not ignored, file's path, mode and content hash
  * (scripts/verify-stamp.ts, the one function that takes it, here and in the gate). The only difference
- * allowed is files added since under docs/v3/audit/ that are the own ledger fragments of the item the
- * branch is named for (`story/S<N>`, `bug/B<N>`; isOwnRecord), which `scripts/audit.sh story` writes after
- * its gate. It is safe because the full graph the gate ran holds every test this hook would select, on the
+ * allowed is the completion fragment of the item the branch is named for (`story/S<N>`, `bug/B<N>`), added
+ * since under docs/v3/audit/ (an own record, isOwnRecord, named `<stamp>-<ID>-completed.md`), the one
+ * fragment `scripts/audit.sh story` writes after its gate. It is safe because the full graph the gate ran holds every test this hook would select, on the
  * same files; any other difference (an edit, an added or deleted file, a changed fragment, a frame note the
  * notes step rewrote, lint-staged's fixes) runs the tests below as before. Only this test step skips:
  * lint-staged and the notes step in .husky/pre-commit run first on every commit.

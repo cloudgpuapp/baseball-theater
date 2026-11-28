@@ -204,9 +204,11 @@ describe("S222 AC 1: the finishing gate's stamp", () =>
 		expect(existsSync(stampPath(root))).toBe(false);
 
 		expect(runVerify(root, ["--all"]).status).toBe(0);
-		expect(runVerify(root, ["--all"], {
+		const planFailed = runVerify(root, ["--all"], {
 			FAKE_PLAN_FAIL: "1",
-		}).status, "a plan that fails is a failed full run").toBe(2);
+		});
+		expect(planFailed.status, "a plan that fails is a failed full run").toBe(2);
+		expect(planFailed.stdout).toContain("no stamp: the run failed");
 		expect(existsSync(stampPath(root))).toBe(false);
 
 		expect(runVerify(root, ["--full"]).status).toBe(0);
@@ -234,6 +236,11 @@ describe("S222 AC 1: the finishing gate's stamp", () =>
 		expect(touched.status).toBe(0);
 		expect(touched.stdout).toContain("no stamp: a file changed while the run ran");
 		expect(existsSync(stampPath(root))).toBe(false);
+		const touchedFull = runVerify(root, ["--full"], {
+			FAKE_TOUCH: join(root, "a.txt"),
+		});
+		expect(touchedFull.stdout).toContain("no stamp: a file changed while the run ran");
+		expect(existsSync(stampPath(root)), "a --full run with a file changed under it writes none").toBe(false);
 		expect(runVerify(root, [], {
 			BT_VERIFY_ONLY: "@t/x",
 		}).status).toBe(0);
@@ -297,7 +304,7 @@ describe("S222 AC 2: the commit hook skips only on the stamped tree", () =>
 		write(root, own, "completed\n");
 		const r = stampSkip(root);
 		expect(r.skip).toBe(true);
-		expect(r.skip && r.line).toContain("plus 1 own ledger fragment(s) added after it");
+		expect(r.skip && r.line).toContain("plus 1 own completion fragment(s) added after it");
 
 		write(root, "docs/v3/audit/2026-11-28/20261128-120000-S10-completed.md", "another item's\n");
 		expect(stampSkip(root)).toEqual({
@@ -323,6 +330,25 @@ describe("S222 AC 2: the commit hook skips only on the stamped tree", () =>
 		expect(itemOfBranch("bug/B42")).toBe("B42");
 		expect(itemOfBranch("story/B42")).toBeUndefined();
 		expect(itemOfBranch("story/S9-wip")).toBeUndefined();
+	});
+
+	it("S222 AC 2: an own text record or other ledger kind added after the gate runs", () =>
+	{
+		// audit.sh story writes only the completion fragment after its gate; an edit or create record added
+		// later was never seen by the gate's backlog:check or text-record chain tests, so it runs them.
+		const root = repo();
+		stamp(root);
+		for (const kind of ["edit", "create", "snapshot", "design"])
+		{
+			const path = `docs/v3/audit/2026-11-28/20261128-130000-S9-${kind}.md`;
+			write(root, path, `${kind}\n`);
+			expect(stampSkip(root), kind).toEqual({
+				skip: false,
+				reason: `${path} was added`,
+			});
+			unlinkSync(join(root, path));
+		}
+		expect(stampSkip(root).skip).toBe(true);
 	});
 
 	it("S222 AC 2: a changed own fragment runs", () =>
@@ -352,6 +378,24 @@ describe("S222 AC 2: the commit hook skips only on the stamped tree", () =>
 		expect(stampSkip(root).skip).toBe(false);
 		writeFileSync(stampPath(root), "not json");
 		expect(stampSkip(root).skip).toBe(false);
+		stamp(root);
+		writeFileSync(stampPath(root), JSON.stringify({
+			...(JSON.parse(readFileSync(stampPath(root), "utf8")) as object),
+			mode: "partial",
+		}));
+		expect(readStamp(root), "a mode that is neither all nor full is no stamp").toBeUndefined();
+		expect(stampSkip(root).skip).toBe(false);
+	});
+
+	it("S222 AC 2: a --full stamp names --full in the skip line", () =>
+	{
+		const root = repo();
+		const start = join(root, "..", `${root.split("/").pop()}.start`);
+		temps.push(start);
+		beginGate(root, start);
+		endGate(root, start, "full", 0);
+		const r = stampSkip(root);
+		expect(r.skip && r.line).toContain("(pnpm verify --full, ");
 	});
 
 	it("S222 AC 2: a narrowed run writes no stamp, so it runs", () =>
@@ -408,6 +452,25 @@ describe("S222 AC 2: the commit hook skips only on the stamped tree", () =>
 			}),
 		});
 		expect(off.stderr).toContain("pre-commit tests: skipped (BT_SKIP_PRECOMMIT_TESTS=1)");
+	});
+});
+
+describe("endGate", () =>
+{
+	it("removes a stamp already there when the run failed, without beginGate", () =>
+	{
+		const root = repo();
+		stamp(root);
+		expect(existsSync(stampPath(root))).toBe(true);
+		expect(endGate(root, join(root, "..", "no-such-start"), "all", 1)).toBe("no stamp: the run failed");
+		expect(existsSync(stampPath(root))).toBe(false);
+	});
+
+	it("writes none when the start manifest is missing", () =>
+	{
+		const root = repo();
+		expect(endGate(root, join(root, "..", "no-such-start"), "all", 0)).toBe("no stamp: the start manifest is missing");
+		expect(existsSync(stampPath(root))).toBe(false);
 	});
 });
 

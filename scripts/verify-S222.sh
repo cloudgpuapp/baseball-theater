@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Grader for story S222 — a commit made right after a passing finishing gate skips the commit hook's test rerun: the
 # full `pnpm verify` stamps the working tree it checked (scripts/verify-stamp.ts) and scripts/pre-commit-tests.ts skips
-# its tests only on that same tree, plus the item's own ledger fragments audit.sh added after the gate. A commit-time
+# its tests only on that same tree, plus the item's own completion fragment audit.sh story adds after the gate. A commit-time
 # proof of this story (S84). Contract: frame note 00, "Verify-script contract" (docs/v3/backlog/frame/).
 # No network. No writes outside /tmp. Does its own checking (never `pnpm verify`); runs only the story-scoped Vitest
 # file named below (its tests tagged "S222 AC <n>").
@@ -13,7 +13,7 @@ cd "$(dirname "$0")/.."
 source "$(dirname "$0")/lib/checks.sh"
 
 check 1 "AC 1: a passing full pnpm verify (--all, or --full / BT_VERIFY_FULL=1) writes a stamp (manifest of path, mode and content hash of every tracked and untracked, not ignored, file; one hash over it; the mode; the time) in the worktree's own git directory, only when the manifests taken at the gate's start and end match; a narrowed run never writes or removes one; a failed full run writes none and removes any there: scripts/verify-stamp.ts, scripts/verify.sh calling it in both full branches, and the 'S222 AC 1' tests in scripts/backlog-vault/verify-stamp.test.ts pass"
-check 2 "AC 2: scripts/pre-commit-tests.ts skips its test run, printing one line naming the stamp it matched, only when the working tree matches the stamp (the same manifest function), allowing only the branch's item's own added ledger fragments under docs/v3/audit/ (isOwnRecord); BT_SKIP_PRECOMMIT_TESTS kept; the 'S222 AC 2' tests (same tree, changed byte, added file, deleted file, own added fragment, changed own fragment, no stamp, narrowed run) pass"
+check 2 "AC 2: scripts/pre-commit-tests.ts skips its test run, printing one line naming the stamp it matched, only when the working tree matches the stamp (the same manifest function), allowing only the branch's item's own added completion fragment under docs/v3/audit/ (isOwnRecord, kind completed); BT_SKIP_PRECOMMIT_TESTS kept; the 'S222 AC 2' tests (same tree, changed byte, added file, deleted file, own added fragment, other own record kinds, changed own fragment, no stamp, narrowed run) pass"
 check 3 "AC 3: the bug-worker brief in .claude/skills/run-backlog/SKILL.md and .claude/agents/bug-worker.md put changelog.d/B<N>.md before pnpm verify --all"
 check 4 "AC 4: .husky/pre-commit still runs lint-staged and cli.ts pre-commit on every commit, before the test step, with no early exit added"
 check 5 "AC 5: S222's newest text record has a **Measured:** note with a finished item's commit time before and after"
@@ -83,12 +83,14 @@ done
 grep -qE 'from "\./verify-stamp\.ts"' "$HOOK" || bad 2 "$HOOK does not use scripts/verify-stamp.ts (one manifest function, ADR-025)"
 grep -qF 'BT_SKIP_PRECOMMIT_TESTS' "$HOOK" || bad 2 "$HOOK lost BT_SKIP_PRECOMMIT_TESTS"
 [ -f "$STAMP" ] && { grep -qE 'import \{[^}]*isOwnRecord[^}]*\} from "\./backlog-vault/claims\.ts"' "$STAMP" || bad 2 "$STAMP does not take the allowed fragments from isOwnRecord (scripts/backlog-vault/claims.ts)"; }
+[ -f "$STAMP" ] && { grep -qF -- '-completed.md' "$STAMP" || bad 2 "$STAMP does not limit the allowance to the item's completion fragment (-<ID>-completed.md)"; }
 for t in \
 	"S222 AC 2: the same tree skips" \
 	"S222 AC 2: one changed byte in a tracked file runs" \
 	"S222 AC 2: an added untracked file runs" \
 	"S222 AC 2: a deleted file runs" \
 	"S222 AC 2: only the item's own added ledger fragment skips" \
+	"S222 AC 2: an own text record or other ledger kind added after the gate runs" \
 	"S222 AC 2: a changed own fragment runs" \
 	"S222 AC 2: no stamp runs" \
 	"S222 AC 2: a narrowed run writes no stamp, so it runs" \

@@ -18,16 +18,19 @@
  * `.git/worktrees/<name>/` in a worktree), never a tracked or shared file, so one worktree's stamp never
  * reaches another.
  *
- * What difference the hook allows ({@link compareToStamp}): none, except files added after the gate under
- * docs/v3/audit/ that `isOwnRecord` (scripts/backlog-vault/claims.ts) names as the own records of the item
- * the branch is named for (`story/S<N>`, `bug/B<N>`): the ledger fragments `scripts/audit.sh story` writes
- * after its gate. Added only, never changed or deleted, and on any other branch nothing.
+ * What difference the hook allows ({@link compareToStamp}): none, except the completion fragment of the item
+ * the branch is named for (`story/S<N>`, `bug/B<N>`), added after the gate: a file under docs/v3/audit/ that
+ * `isOwnRecord` (scripts/backlog-vault/claims.ts) names as the item's own record and whose kind is
+ * `completed` (`<stamp>-<ID>-completed.md`), the one ledger fragment `scripts/audit.sh story` writes after its
+ * gate (its snapshot comes before the gate, so it is in the stamp). Any other own record added later (an
+ * edit or create text record, a design entry) was never read by the gate's backlog:check and text-record
+ * tests, so it runs them. Added only, never changed or deleted, and on any other branch nothing.
  *
  * Why the skip is safe: the full graph the gate has just run holds every test the hook would select, run on
  * these same file contents. The one allowance is the completion fragment audit.sh writes from the gate's own
  * result, a new file of the item's own beside the entries the gate's backlog:check and ledger tests read;
  * the stamp itself can only match a tree identical to the one it checked, in its own worktree. CI still runs
- * the change, those fragments included, on its pull request, and every task fresh on `stage` (ADR-030).
+ * the change, that fragment included, on its pull request, and every task fresh on `stage` (ADR-030).
  */
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
@@ -192,8 +195,9 @@ export function itemOfBranch(branch: string): string | undefined
 }
 
 /**
- * Whether `current` is the stamped tree, allowing only files added since under docs/v3/audit/ that are
- * `item`'s own records (isOwnRecord). Returns the first difference that rules a skip out, or the files allowed.
+ * Whether `current` is the stamped tree, allowing only `item`'s completion fragment added since under
+ * docs/v3/audit/ (an own record, isOwnRecord, of kind `completed`). Returns the first difference that rules a
+ * skip out, or the files allowed.
  */
 export function compareToStamp(stamp: Stamp, current: ManifestEntry[], item: string | undefined): { match: true;
 	allowed: string[] } | { match: false;
@@ -217,7 +221,7 @@ export function compareToStamp(stamp: Stamp, current: ManifestEntry[], item: str
 	for (const path of now.keys())
 	{
 		if (before.has(path)) continue;
-		if (item && path.startsWith("docs/v3/audit/") && isOwnRecord(item, path))
+		if (item && path.startsWith("docs/v3/audit/") && isOwnRecord(item, path) && path.endsWith(`-${item}-completed.md`))
 		{
 			allowed.push(path);
 			continue;
@@ -268,7 +272,7 @@ export function stampSkip(root: string): { skip: true;
 		skip: false,
 		reason: result.reason,
 	};
-	const extra = result.allowed.length > 0 ? `, plus ${result.allowed.length} own ledger fragment(s) added after it` : "";
+	const extra = result.allowed.length > 0 ? `, plus ${result.allowed.length} own completion fragment(s) added after it` : "";
 	return {
 		skip: true,
 		line: `pre-commit tests: skipped, the working tree matches the passing finishing gate's stamp ${stamp.hash.slice(0, 12)} (pnpm verify ${stamp.mode === "full" ? "--full" : "--all"}, ${stamp.time})${extra}`,
