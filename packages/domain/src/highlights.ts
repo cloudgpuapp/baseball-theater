@@ -244,9 +244,10 @@ export function groupHighlightsByTeam(highlights: readonly MediaHighlight[], gam
 
 /**
  * Whole seconds as a clip clock: `0:12`, `3:06`, `1:02:05` past an hour. The video badge
- * (`clipDuration`) and the player's elapsed / total time (S70) both print through it, so
- * they read alike. Fractions are dropped (a playing video reports 12.7s as `0:12`);
- * anything not a finite, non-negative number reads `0:00`.
+ * (`clipDuration`) prints through it; the player shows the browser's own time since #579, so this
+ * is its only caller. It stays exported because its own tests pin the cases `clipDuration` can't
+ * reach: fractions are dropped (12.7s reads `0:12`), and anything not a finite, non-negative
+ * number reads `0:00`.
  */
 export function clipClock(seconds: number): string
 {

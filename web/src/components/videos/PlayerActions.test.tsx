@@ -9,14 +9,10 @@ import {
 	act, cleanup, fireEvent, render, screen, within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { StrictMode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import {
 	afterEach, beforeEach, describe, expect, it, vi,
 } from "vitest";
-import {
-	answerDownloadPing, DOWNLOAD_PING_TIMEOUT_MS, DOWNLOAD_READY, downloadHref,
-} from "../../pwa/download.js";
 import { setVideoQuality } from "../../settings/store.js";
 import type { Video } from "./VideoCard.js";
 import { loadHls } from "./hls-loader.js";
@@ -43,6 +39,11 @@ const hls = vi.hoisted(() =>
 			ERROR: "hlsError",
 		};
 
+		static ErrorTypes = {
+			MEDIA_ERROR: "mediaError",
+			NETWORK_ERROR: "networkError",
+		};
+
 		media: HTMLMediaElement | null = null;
 		loadSource = vi.fn();
 		attachMedia = vi.fn((media: HTMLMediaElement) =>
@@ -56,14 +57,18 @@ const hls = vi.hoisted(() =>
 			this.media = null;
 		});
 
-		onError?: (event: string, data: { fatal: boolean }) => void;
+		onError?: (event: string, data: { fatal: boolean;
+			type?: string; }) => void;
+
+		recoverMediaError = vi.fn();
 
 		constructor()
 		{
 			players.push(this);
 		}
 
-		on(event: string, handler: (event: string, data: { fatal: boolean }) => void)
+		on(event: string, handler: (event: string, data: { fatal: boolean;
+			type?: string; }) => void)
 		{
 			if (event === "hlsError") this.onError = handler;
 		}
@@ -150,58 +155,35 @@ function renderPlayer(video: Video = VIDEO, autoPlay = false)
 	return screen.getByTestId("video-player").querySelector("video")!;
 }
 
-/** A worker in control that answers the download route's ping (S151's worker). */
+/**
+ * A worker in control that answers S151's download ping, as S151's worker did (by the ping's and the
+ * answer's literal types, since S251 removed them): the case where the player used to show Download.
+ */
 function answeringWorker(): ServiceWorker
 {
 	return {
-		postMessage: (message: unknown, transfer: MessagePort[]) => answerDownloadPing(message, transfer, () => true),
-	} as unknown as ServiceWorker;
-}
-
-/** A worker in control from before S151: it ignores the ping. */
-function silentWorker(): ServiceWorker
-{
-	return {
-		postMessage: vi.fn(),
-	} as unknown as ServiceWorker;
-}
-
-/** A worker in control that holds each ping's port in `pending` and answers only when the test posts on it. */
-function deferredWorker(pending: MessagePort[]): ServiceWorker
-{
-	return {
-		postMessage: (_message: unknown, transfer: MessagePort[]) =>
+		postMessage: (message: unknown, transfer: MessagePort[]) =>
 		{
-			pending.push(transfer[0]!);
+			if ((message as { type?: unknown } | null)?.type === "BT_DOWNLOAD_PING") transfer[0]?.postMessage({
+				type: "BT_DOWNLOAD_READY",
+			});
 		},
 	} as unknown as ServiceWorker;
 }
 
-/** A worker in control that answers the ping at once with something other than ready: the page hears no. */
-function refusingWorker(): ServiceWorker
+/** Gives the page a service worker container whose controller is `controller` (plus any other navigator stubs). */
+function stubWorkers(controller: ServiceWorker | null, extra: Record<string, unknown> = {}): void
 {
-	return {
-		postMessage: (_message: unknown, transfer: MessagePort[]) => transfer[0]!.postMessage({
-			type: "BT_NOT_READY",
-		}),
-	} as unknown as ServiceWorker;
-}
-
-/** Gives the page a service worker container whose controller is `controller` (plus any other navigator stubs); returns it so a test can swap the controller. */
-function stubWorkers(controller: ServiceWorker | null, extra: Record<string, unknown> = {}): EventTarget & { controller: ServiceWorker | null }
-{
-	const container = Object.assign(new EventTarget(), {
-		controller,
-	});
 	vi.stubGlobal("navigator", {
 		...navigator,
 		...extra,
-		serviceWorker: container,
+		serviceWorker: Object.assign(new EventTarget(), {
+			controller,
+		}),
 	});
-	return container;
 }
 
-/** Lets the ping's answer (a message on a channel) arrive. */
+/** Lets anything asked of the worker on a channel arrive. */
 async function settle(): Promise<void>
 {
 	await act(async () =>
@@ -455,7 +437,7 @@ describe("quality picker", () =>
 		expect(video.autoplay).toBe(false);
 	});
 
-	it("a stream-only clip hls.js fails on waits for no reload (#415)", async () =>
+	it("a stream-only clip hls.js fails on twice (its one more try spent, #501) waits for no reload (#415)", async () =>
 	{
 		hlsSupport(false);
 		mseSupport();
@@ -471,6 +453,12 @@ describe("quality picker", () =>
 		fireEvent(video, new Event("play"));
 		video.currentTime = 9;
 		act(() => hlsPlayers[0]!.onError!("hlsError", {
+			fatal: true,
+		}));
+		await vi.waitFor(() => expect(hlsPlayers).toHaveLength(2));
+		fireEvent(video, new Event("loadedmetadata"));
+		video.currentTime = 9;
+		act(() => hlsPlayers[1]!.onError!("hlsError", {
 			fatal: true,
 		}));
 		// No resume is pending, so a later load doesn't seek.
@@ -745,7 +733,7 @@ describe("action palette", () =>
 		})).toBeInTheDocument();
 	});
 
-	it("Direct link opens the file in a new tab; with no service worker in control there is no Download (S151 AC 4)", () =>
+	it("Direct link opens the file in a new tab", () =>
 	{
 		renderPlayer();
 		const palette = within(screen.getByRole("toolbar", {
@@ -757,45 +745,44 @@ describe("action palette", () =>
 		expect(direct).toHaveAttribute("href", MP4);
 		expect(direct).toHaveAttribute("target", "_blank");
 		expect(direct).toHaveAttribute("rel", "noopener noreferrer");
-		expect(palette.queryByRole("link", {
-			name: "Download",
-		})).toBeNull();
-		expect(palette.queryByRole("button", {
-			name: "Download",
-		})).toBeNull();
 	});
 
-	it("S151 AC 4: with a worker in control that answers the download route, Download links to it for the clip's MP4, beside Copy link, Direct link and Share", async () =>
+	it("S251 AC 1: a short highlight with an MP4 on MLB's clip hosts, under a worker that would have answered S151's ping, shows Copy link, Direct link and Share and no Download", async () =>
 	{
 		const share = vi.fn(() => Promise.resolve());
 		stubWorkers(answeringWorker(), {
 			share,
 		});
 		renderPlayer();
+		await settle();
 		const palette = within(screen.getByRole("toolbar", {
 			name: "Video actions",
 		}));
-		const download = await palette.findByRole("link", {
-			name: "Download",
-		});
-		expect(download).toHaveAttribute("href", downloadHref(MP4, VIDEO.title));
-		expect(download).toHaveAttribute("download");
-		expect(download).not.toHaveAttribute("target");
-		expect(palette.getByRole("link", {
-			name: "Direct link",
-		})).toHaveAttribute("href", MP4);
 		expect(palette.getByRole("button", {
 			name: "Copy link",
 		})).toBeInTheDocument();
+		const direct = palette.getByRole("link", {
+			name: "Direct link",
+		});
+		expect(direct).toHaveAttribute("href", MP4);
+		expect(direct).toHaveAttribute("target", "_blank");
 		expect(palette.getByRole("button", {
 			name: "Share",
 		})).toBeInTheDocument();
+		expect(palette.queryByRole("link", {
+			name: /download/i,
+		})).toBeNull();
+		expect(palette.queryByRole("button", {
+			name: /download/i,
+		})).toBeNull();
+		expect(screen.queryByText(/download/i)).toBeNull();
+		// Nothing links to S151's old route, and nothing carries `download`.
+		expect(document.querySelector("a[download], a[href*='/download/clip']")).toBeNull();
 	});
 
-	it("S151 AC 4: playing the HLS stream, Download saves the same cut's MP4; a stream-only clip or an MP4 off MLB's clip hosts has none", async () =>
+	it("S251 AC 1: the same under no worker at all, and playing the stream: Direct link opens the same cut's MP4 and there is no Download", async () =>
 	{
 		hlsSupport(true);
-		stubWorkers(answeringWorker());
 		renderPlayer({
 			...VIDEO,
 			playbackUrl: HLS,
@@ -807,145 +794,11 @@ describe("action palette", () =>
 				url: MP4,
 			}],
 		});
-		expect(await screen.findByRole("link", {
-			name: "Download",
-		})).toHaveAttribute("href", downloadHref(MP4, VIDEO.title));
-		cleanup();
-		renderPlayer({
-			...VIDEO,
-			playbackUrl: HLS,
-			renditions: [{
-				name: "hlsCloud",
-				url: HLS,
-			}],
-		});
 		await settle();
-		expect(screen.queryByRole("link", {
-			name: "Download",
-		})).toBeNull();
-		cleanup();
-		const elsewhere = "https://fastball-clips.mlb.com/849838/network/4f687124-5ec9-337b-a32b-2dedc930bcee.mp4";
-		renderPlayer({
-			...VIDEO,
-			playbackUrl: elsewhere,
-			renditions: [],
-		});
-		await settle();
-		expect(screen.getByRole("link", {
-			name: "Direct link",
-		})).toHaveAttribute("href", elsewhere);
-		expect(screen.queryByRole("link", {
-			name: "Download",
-		})).toBeNull();
-	});
-
-	it("S151 AC 4: no worker in control (a first visit, a private window) shows no Download", async () =>
-	{
-		stubWorkers(null);
-		renderPlayer();
-		await settle();
-		expect(screen.queryByRole("link", {
-			name: "Download",
-		})).toBeNull();
 		expect(screen.getByRole("link", {
 			name: "Direct link",
 		})).toHaveAttribute("href", MP4);
-	});
-
-	it("S151 AC 4: an older worker that never answers shows no Download; once the new one takes control (controllerchange) it is asked again and Download appears", async () =>
-	{
-		const container = stubWorkers(silentWorker());
-		vi.useFakeTimers();
-		renderPlayer();
-		await act(async () =>
-		{
-			vi.advanceTimersByTime(DOWNLOAD_PING_TIMEOUT_MS);
-		});
-		expect(screen.queryByRole("link", {
-			name: "Download",
-		})).toBeNull();
-		vi.useRealTimers();
-		container.controller = answeringWorker();
-		act(() =>
-		{
-			container.dispatchEvent(new Event("controllerchange"));
-		});
-		expect(await screen.findByRole("link", {
-			name: "Download",
-		})).toHaveAttribute("href", downloadHref(MP4, VIDEO.title));
-		// And back: an older worker in control again (another tab rolled back) hides it.
-		container.controller = silentWorker();
-		vi.useFakeTimers();
-		await act(async () =>
-		{
-			container.dispatchEvent(new Event("controllerchange"));
-			vi.advanceTimersByTime(DOWNLOAD_PING_TIMEOUT_MS);
-		});
-		expect(screen.queryByRole("link", {
-			name: "Download",
-		})).toBeNull();
-	});
-
-	it("S151 AC 4: an answer that comes after the player is gone changes nothing", async () =>
-	{
-		stubWorkers(answeringWorker());
-		renderPlayer();
-		cleanup();
-		await settle();
-		expect(screen.queryByRole("link", {
-			name: "Download",
-		})).toBeNull();
-	});
-
-	it("S151 AC 4: a slow yes to an older question can't show Download after a newer question was answered no", async () =>
-	{
-		const pending: MessagePort[] = [];
-		const container = stubWorkers(deferredWorker(pending));
-		renderPlayer();
-		await settle();
-		expect(pending).toHaveLength(1);
-		container.controller = refusingWorker();
-		act(() =>
-		{
-			container.dispatchEvent(new Event("controllerchange"));
-		});
-		await settle();
-		// The first worker answers yes only now, after the newer worker's no.
-		pending[0]!.postMessage(DOWNLOAD_READY);
-		await settle();
-		expect(screen.queryByRole("link", {
-			name: "Download",
-		})).toBeNull();
-	});
-
-	it("S151 AC 4: under StrictMode (main.tsx) the first mount's late yes changes nothing once its effect is cleaned up and the newer question was answered no", async () =>
-	{
-		const pending: MessagePort[] = [];
-		const container = stubWorkers(deferredWorker(pending));
-		// StrictMode mounts, cleans up and mounts again: two questions, the first from an effect that is gone.
-		render(
-			<StrictMode>
-				<MantineProvider>
-					<MemoryRouter>
-						<VideoPlayer video={VIDEO} autoPlay={false} />
-					</MemoryRouter>
-				</MantineProvider>
-			</StrictMode>,
-		);
-		await settle();
-		expect(pending).toHaveLength(2);
-		container.controller = refusingWorker();
-		act(() =>
-		{
-			container.dispatchEvent(new Event("controllerchange"));
-		});
-		await settle();
-		// The cleaned-up effect's question is answered yes only now.
-		pending[0]!.postMessage(DOWNLOAD_READY);
-		await settle();
-		expect(screen.queryByRole("link", {
-			name: "Download",
-		})).toBeNull();
+		expect(screen.queryByText(/download/i)).toBeNull();
 	});
 
 	it("playing the HLS stream, Direct link opens the MP4 MLB also gives; a stream-only clip opens the stream", () =>
