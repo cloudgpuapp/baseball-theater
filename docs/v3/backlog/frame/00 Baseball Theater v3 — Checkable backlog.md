@@ -90,9 +90,13 @@
     from ratified designs and amendments, through a backlog review, and cite them. A UI story that
     finds its surface needs a screen or state the ratified design doesn't show stops and reports
     rather than designing it in code. Non-UI stories (API, ingest, cache, tooling) carry no
-    `**Design:**` line and are not gated. One exception: **S151** restores the video player's Download
-    button with no design story, as PR #58 built the owner's 2026-11-12 polish list (#38) without stories or
-    designs (owner, 2026-11-12, asked whether S151 needs a design first: *"Same exception applies"*).
+    `**Design:**` line and are not gated. Two exceptions, each on the owner's word: **S151** restored the
+    video player's Download button with no design story, as PR #58 built the owner's 2026-11-12 polish list
+    (#38) without stories or designs (owner, 2026-11-12, asked whether S151 needs a design first: *"Same
+    exception applies"*), and S251 later removed Download (owner, 2026-11-28: *"Let's ditch the download
+    option. We already have the direct link"*); **S253** credits MLB in the footer and on each clip with no
+    design story (owner, 2026-11-28: *"S252 needs no design"*, S252 being the design story S253 waited on,
+    closed as superseded on those words).
     **Waiting on the owner does not stall the loop** (added by the 2026-09-14 review; extended to the
     Figma-revision stories S35–S38 on 2026-10-08): a design or Figma-revision story waiting on the
     owner is *parked* — `status: blocked`, `pnpm backlog:build`, and a checkpoint commit of the
