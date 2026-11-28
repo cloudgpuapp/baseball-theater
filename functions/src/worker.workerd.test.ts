@@ -510,6 +510,8 @@ describe("the cron's round-trip lines (S220)", () =>
 			}
 			// Starting ingest reads the in-window games from Postgres.
 			expect(lines.find((line) => line.job === "ingest-start")!.roundTrips).toBeGreaterThan(0);
+			// S260 review: the pass reaches Postgres (its marked-game lookup at least), so the Worker composes its cursor.
+			expect(lines.find((line) => line.job === "extras-repair")!.roundTrips).toBeGreaterThanOrEqual(1);
 		}
 		finally
 		{

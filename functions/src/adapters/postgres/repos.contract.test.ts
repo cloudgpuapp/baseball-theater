@@ -463,6 +463,7 @@ describeExtrasRepairContract("PostgresExtrasRepairRepository", () =>
 	const ready = emptied();
 	return {
 		games: gated(new PostgresGameRepository(db), ready),
+		gameStates: gated(new PostgresGameStateRepository(db), ready),
 		repair: gated(new PostgresExtrasRepairRepository(db), ready),
 	};
 }, contractGame);

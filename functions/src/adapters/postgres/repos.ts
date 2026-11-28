@@ -568,13 +568,13 @@ export class PostgresGameRepository implements GameRepository
 		}).where(inArray(games.gamePk, [...new Set(gamePks)]));
 	}
 
-	/** One statement over the keys (S260 AC 2): clears `late_asks_owed_at` of the marked ones alone. */
-	async clearLateAsksOwed(gamePks: readonly number[]): Promise<void>
+	/** One statement over the keys (S260 AC 2): clears `late_asks_owed_at` of the ones still marked at `at` alone. */
+	async clearLateAsksOwed(gamePks: readonly number[], at: string): Promise<void>
 	{
 		if (gamePks.length === 0) return;
 		await this.db.update(games).set({
 			lateAsksOwedAt: null,
-		}).where(and(inArray(games.gamePk, [...new Set(gamePks)]), sql`${games.lateAsksOwedAt} IS NOT NULL`));
+		}).where(and(inArray(games.gamePk, [...new Set(gamePks)]), eq(games.lateAsksOwedAt, at)));
 	}
 
 	/**
@@ -624,7 +624,11 @@ type ExtrasRepairScanRow = {
  * no lease holds at `now`), and a lateral read of the games before it, newest first, over the `games_official_date` index
  * (its condition bounds the date first, so the index scan starts at the cursor's day), returns each game's key, date,
  * served status (its `game_states` row's, else its snapshot's, as the re-check's read takes it) and which extras it holds,
- * never the document. No rows at all: the walk is done or held; one row with a null game:
+ * never the document. The `limit` games are picked first, their documents carried unread (a stored document is a
+ * pointer to its compressed value until something looks inside), and only then is each picked game's document read,
+ * once, through `jsonb_each` (S260 review: Postgres keeps no decompressed copy, so each `document` mention read it again,
+ * six times a row, and for every game of the days the index read, not only the `limit` it returned). No rows at all: the
+ * walk is done or held; one row with a null game:
  * no game is left before the cursor.
  */
 export function extrasRepairScan(now: string, until: string, cutoff: string, limit: number): SQL
@@ -637,15 +641,24 @@ export function extrasRepairScan(now: string, until: string, cutoff: string, lim
 	)
 	SELECT c.before_date, c.before_game_pk, c.state, g.game_pk, g.official_date, g.coded, g.uniforms, g.rule_settings, g.pick_media, g.pick_fan, g.play_metrics
 	FROM claim c LEFT JOIN LATERAL (
-		SELECT g.game_pk, g.official_date, COALESCE(s.document->'status'->>'codedGameState', g.document->'status'->>'codedGameState') AS coded,
-			g.document ? 'uniforms' AS uniforms, g.document ? 'ruleSettings' AS rule_settings,
-			COALESCE(g.document->'playerOfTheGame' ? 'media', false) AS pick_media, COALESCE(g.document->'playerOfTheGame' ? 'fan', false) AS pick_fan,
-			g.document ? 'playMetrics' AS play_metrics
-		FROM games g LEFT JOIN game_states s ON s.game_pk = g.game_pk
-		WHERE g.official_date <= COALESCE(c.before_date, ${cutoff})
-			AND (c.before_date IS NULL OR g.official_date < c.before_date OR g.game_pk < c.before_game_pk)
-		ORDER BY g.official_date DESC, g.game_pk DESC
-		LIMIT ${limit}
+		SELECT k.game_pk, k.official_date, COALESCE(s.document->'status'->>'codedGameState', x.coded) AS coded,
+			x.uniforms, x.rule_settings, x.pick_media, x.pick_fan, x.play_metrics
+		FROM (
+			SELECT game_pk, official_date, document FROM games
+			WHERE official_date <= COALESCE(c.before_date, ${cutoff})
+				AND (c.before_date IS NULL OR official_date < c.before_date OR game_pk < c.before_game_pk)
+			ORDER BY official_date DESC, game_pk DESC
+			LIMIT ${limit}
+		) k
+		LEFT JOIN game_states s ON s.game_pk = k.game_pk
+		CROSS JOIN LATERAL (
+			SELECT COALESCE(bool_or(e.key = 'uniforms'), false) AS uniforms, COALESCE(bool_or(e.key = 'ruleSettings'), false) AS rule_settings,
+				COALESCE(bool_or(e.key = 'playerOfTheGame' AND e.value ? 'media'), false) AS pick_media,
+				COALESCE(bool_or(e.key = 'playerOfTheGame' AND e.value ? 'fan'), false) AS pick_fan,
+				COALESCE(bool_or(e.key = 'playMetrics'), false) AS play_metrics,
+				max(e.value->>'codedGameState') FILTER (WHERE e.key = 'status') AS coded
+			FROM jsonb_each(k.document) e
+		) x
 	) g ON true
 	ORDER BY g.official_date DESC, g.game_pk DESC`;
 }

@@ -208,7 +208,8 @@ async function fetchGame(deps: BackfillDeps, gamePk: number, asking: Record<Extr
 		ask<GameRuleSetting[]>(askRuleSettings, () => askGameRuleSettings(deps.mlb, gamePk)),
 	]);
 	// S99: a game due a player of the game (the feed says so) is asked once, bounded. There is no stored pick to keep:
-	// only a game not already stored as final is fetched here (a final one stored before S99 is #619's).
+	// only a game not already stored as final is fetched here (a final one stored before S99 gets its pick from the extras
+	// repair pass, `repairStoredExtras`, S260).
 	const { game: picked } = await withAskedPlayerOfTheGame(deps.mlb, {
 		game: withGameRuleSettings(withGameUniforms(assembleGame(feed.game, editorial, playMetrics, graph), uniforms), ruleSettings),
 		...feed.playerOfTheGameDue && {

@@ -112,7 +112,7 @@ export const DATA_CLASSIFICATION = {
 		},
 		PostgresGameRepository: {
 			kind: "none",
-			why: "MLB game snapshots; no user data",
+			why: "MLB game snapshots, and per game (late_asks_owed_at) when a digest marked it as owing its after-response asks, S260; no user data",
 		},
 		PostgresExtrasRepairRepository: {
 			kind: "none",

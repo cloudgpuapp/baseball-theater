@@ -134,4 +134,29 @@ describe("the walk's give-up state (S260 AC 4)", () =>
 		}, "2023-04-01")).toBe(false);
 		expect(extrasRepairExhausted(state, "2024-04-01")).toBe(false);
 	});
+
+	it("S260 AC 4 the walk's exhaustion turns at the pick's first season: 2023-12-31 is below it, 2024-01-01 is not", () =>
+	{
+		// Every give-up source given up for both dates, so only the season decides.
+		const givenUp = {
+			stretches: [{
+				newest: "2024-02-01",
+				oldest: "2024-01-02",
+				streak: 14,
+				newestStreak: 14,
+				allFailed: true,
+				givenUp: true,
+			}],
+		};
+		const state: ExtrasRepairState = {
+			sources: {
+				uniforms: givenUp,
+				ruleSettings: givenUp,
+				playMetrics: givenUp,
+			},
+		};
+		expect(extrasRepairGivenUp(state, "uniforms", "2024-01-01")).toBe(true);
+		expect(extrasRepairExhausted(state, "2023-12-31")).toBe(true);
+		expect(extrasRepairExhausted(state, "2024-01-01")).toBe(false);
+	});
 });

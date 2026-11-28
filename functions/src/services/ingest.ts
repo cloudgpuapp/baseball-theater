@@ -92,8 +92,8 @@ export type IngestDeps = {
 	playerRegister?: PlayerRegister;
 	playerXrefs?: PlayerXrefSource;
 	/**
-	 * The extras repair pass's cursor (S260 AC 4, `repairStoredExtras`): composed in the Worker and the Node server; absent
-	 * (most tests), the pass does nothing.
+	 * The extras repair pass's cursor (S260 AC 4, `repairStoredExtras`): composed by `createWorkerApp`, which the Worker and
+	 * the Node server (`local-server.ts`) both run; absent (most tests), the pass does nothing.
 	 */
 	extrasRepair?: ExtrasRepairRepository;
 };
@@ -123,8 +123,9 @@ export function runRefresh<T>(
 /**
  * What a request's writes leave to do once the writes that carry its answer's version are stored (S216 AC 3): the
  * projections, the edge-purge judgement with its one purge request, and the late answers' writes. An on-read refresh
- * hands them to `BackgroundWork` after the response (`handOff`); every other writer runs them at once after its writes
- * (`runAfterWrites`), so its purge still follows its write as S212 shipped it.
+ * hands them to `BackgroundWork` after the response (`handOff`); every other writer runs them after its writes, awaited
+ * (`runAfterWrites`), so its purge still follows its write as S212 shipped it; a one-game writer's after-write asks run
+ * first (S260, `storeGame`), so there they wait up to `LATE_ASK_LIMIT_MS`.
  *
  * The purge judgement (`isPastFinishedGame` / `isPastFinishedDay` alone, ADR-025) reads the snapshots and rows the
  * request already holds (`held`) and reads only what it doesn't: at most one `games.getMany` for the games whose state a
@@ -468,13 +469,20 @@ async function storeGames(
 }
 
 /**
- * One fetched game through {@link storeGames} with its projection and purge written at once after it
+ * One fetched game through {@link storeGames} with its projection and purge written after it, awaited
  * (`runAfterWrites`): every writer but an on-read refresh (game ingest, the recent-game re-check, the cron's tick, the
  * seed paths), so the purge stays awaited after its write. With `venueFields` composed, a game stored for the first
  * time also asks for its venue's field drawing, last among those steps (S105, `keepVenueFields`), awaited too: a new
  * venue can hold the write (and a game's ingest object, its poll's publish) up to `VENUE_FIELD_LIMIT_MS` (3 s). `stored`
- * is what the caller read (S216: never read again). `then` (S260: `ingestGame`'s after-write asks) runs between the write
- * and its after-work, given both, and returns what is stored then.
+ * is what the caller read (S216: never read again).
+ *
+ * `then` (S260: `ingestGame`'s after-write asks, `storeExtrasAfterWrite`) runs between the write and its after-work,
+ * given both, and returns what is stored then: so the projection, the purge and the venue drawing wait for its asks, up
+ * to `LATE_ASK_LIMIT_MS` (15 s) when MLB is slow, and a game they change gets one projection and one purge, not two.
+ * These paths are the cron's and the seed's, which no request waits on (the ingest object asks after its publish
+ * instead). When `then` rejects, the after-work still runs (S260 review: else a database error in the late write would
+ * leave the first write's projection and purge undone for good, since a retry finds the content unchanged),
+ * and then the game rejects with `then`'s error (beside any after-step's).
  */
 async function storeGame(
 	deps: Pick<IngestDeps, "games" | "projections" | "gameStates" | "schedules" | "edgePurge" | "dayHubs"> & VenueFieldAsk,
@@ -493,8 +501,29 @@ async function storeGame(
 			feedTime,
 		},
 	}], at, after)).get(fetched.gamePk)!;
-	const result = then ? await then(written, after) : written;
-	await runAfterWrites(deps, after);
+	let result = written;
+	const failures: unknown[] = [];
+	if (then)
+	{
+		try
+		{
+			result = await then(written, after);
+		}
+		catch (error)
+		{
+			failures.push(error);
+		}
+	}
+	try
+	{
+		await runAfterWrites(deps, after);
+	}
+	catch (error)
+	{
+		failures.push(error);
+	}
+	if (failures.length === 1) throw failures[0];
+	if (failures.length > 1) throw new AggregateError(failures, `game ${fetched.gamePk}'s after-write asks and after-write steps failed: ${failures.map(String).join("; ")}`);
 	return result;
 }
 
@@ -669,9 +698,9 @@ async function joinedBefore(deps: Pick<IngestDeps, "games" | "gameStates">, stor
  * only when its content changed, ADR-022, its state handed to the switch with the feed's
  * `feedTime`, S150) and says whether the snapshot changed — the per-game ingest object (S48)
  * publishes only then, as the served game (`servedGame` of the snapshot and the returned row).
- * It reads the stored snapshot once, unless the caller hands it over as `held` (the re-check, which reads it before its
- * fetch), and hands it to `storeGame` (S216: not read again there), and returns it as `before` (S260: the ingest object
- * judges its own after-write asks against it).
+ * It reads the stored snapshot once, unless the caller hands it over as `options.held` (the re-check, which reads it
+ * before its fetch), and hands it to `storeGame` (S216: not read again there), and returns it as `before` (S260: the
+ * ingest object judges its own after-write asks against it).
  *
  * A poll that changes only the row (it mends a row the migration or the baseball-data copy
  * wrote, or one the schedule wrote while the game was live) keeps the snapshot's version and
@@ -682,28 +711,30 @@ async function joinedBefore(deps: Pick<IngestDeps, "games" | "gameStates">, stor
  * first (`storeGame`), a poll never leaves a row behind its own snapshot.
  *
  * S101, S100, S99: with `mlb`, the game's uniforms and rule settings, and its player of the game when the feed says it is
- * due one (`playerOfTheGameDue`), are asked after the write ({@link storeExtrasAfterWrite}, S260 / B720): each extra only
- * while none is stored, and then when the game is new to the store, its status changed, or it is final (`askedExtraDue`),
- * the pick while a side is missing. So every path that writes one game this way (the cron tick, the day seed, the
- * re-check) asks them; a live poll at an unchanged status never asks again, and a final game still lacking one is asked
- * it once per write (a re-check fills one stored before its story). The backfill asks them itself, as extra sources it
- * can give up (`EXTRA_SOURCES` in `backfill.ts`), and writes without `mlb`; a stored final past its re-check window is
- * filled in by the extras repair pass (`repairStoredExtras`, S260 AC 4). Without `mlb` (the backfill, the ingest object,
- * which asks after its publish, tests) nothing is asked.
+ * due one (`options.playerOfTheGameDue`), are asked after the write ({@link storeExtrasAfterWrite}, S260 / B720): each
+ * extra only while none is stored, and then when the game is new to the store, its status changed, or it is final
+ * (`askedExtraDue`), the pick while a side is missing. So every path that writes one game this way (the cron tick, the
+ * day seed, the re-check) asks them; a live poll at an unchanged status never asks again, and a final game still lacking
+ * one is asked it once per write (a re-check fills one stored before its story). The backfill asks them itself, as extra
+ * sources it can give up (`EXTRA_SOURCES` in `backfill.ts`), and writes without `mlb`; a stored final past its re-check
+ * window is filled in by the extras repair pass (`repairStoredExtras`, S260 AC 4). Without `mlb` (the backfill, tests)
+ * nothing is asked. With `options.askExtras` false (the ingest object, which asks its own after its publish) the
+ * after-write asks are skipped, but `mlb` still asks a first-stored game's venue drawing (S105, `runAfterWrites`).
  */
 export async function ingestGame(
 	deps: Pick<IngestDeps, "games" | "projections" | "gameStates" | "schedules" | "edgePurge" | "dayHubs"> & { mlb?: LateAsker & VenueFieldAsk["mlb"] } & Pick<VenueFieldAsk, "venueFields">,
 	fetched: Unversioned<GameSnapshot>,
 	feedTime?: string,
-	playerOfTheGameDue = false,
-	held?: GameSnapshot | null,
+	options: { playerOfTheGameDue?: boolean;
+		held?: GameSnapshot | null;
+		askExtras?: boolean; } = {},
 ): Promise<StoredGame & { changed: boolean;
 	before: GameSnapshot | null; }>
 {
-	const before = held === undefined ? await deps.games.getByPk(fetched.gamePk) : held;
-	const mlb = deps.mlb;
+	const before = options.held === undefined ? await deps.games.getByPk(fetched.gamePk) : options.held;
+	const mlb = options.askExtras === false ? undefined : deps.mlb;
 	const stored = await storeGame(deps, fetched, feedTime, before, mlb && ((written, after) => storeExtrasAfterWrite(deps, mlb, written, before, {
-		playerOfTheGameDue,
+		playerOfTheGameDue: options.playerOfTheGameDue ?? false,
 		extras: true,
 	}, after)));
 	return {
@@ -727,11 +758,16 @@ export type LateAsker = ExtraAsker & Pick<MlbStatsClient, "fetchPlayerOfTheGame"
  * range requests, each seconds long), so it ran out before it was sent and the extra was silently dropped. The Worker's
  * queue is the runtime's: no code sees when a request leaves it (B577), so a gate of BT's own would count only BT's own MLB
  * requests, never the database sockets and purge requests that share the six. So these paths ask as the digest has since
- * B577: after their write, which nothing a reader waits on holds, with the late limit that covers a queue's wait.
+ * B577: after their write, with the late limit that covers a queue's wait. No request waits on them (the cron's and the
+ * seed's paths, and the ingest object, which asks after its publish), but the first write's projection, purge and venue
+ * drawing do, when `after` is given: up to `LATE_ASK_LIMIT_MS` when MLB is slow (`storeGame`).
  *
  * `after`, when given, is the write's own after-work, still to run: the late write's purge joins it and the first write's
  * projection leaves it (the late write wrote its own), so the game gets one purge. Without it (the ingest object, whose
- * first write's after-work has run), the late write's past, finished game is purged here.
+ * first write's after-work has run), the late write's past, finished game is purged here. Either way the late write's
+ * purge is handed over even when its projection or line write throws after its snapshot was stored (S260 review); and
+ * when that projection write throws, `after` writes the late snapshot's projection in place of the first write's, so
+ * the stored projection is never an older version than its stored snapshot.
  */
 export async function storeExtrasAfterWrite(
 	deps: Pick<IngestDeps, "games" | "projections" | "gameStates" | "schedules" | "edgePurge">,
@@ -753,19 +789,40 @@ export async function storeExtrasAfterWrite(
 	const at = new Date(written.snapshot.fetchedAt);
 	const { game } = await askAfterResponse(mlb, written.snapshot, before, owed);
 	const purge: GameSnapshot[] = [];
-	const outcome = await storeLateAnswers(deps, written.snapshot, written.ours, written.state, Promise.resolve(game), at, purge);
-	if (outcome.kind !== "stored") return written;
-	if (after)
+	let outcome: LateOutcome | null = null;
+	// The late snapshot once `upsertMany` took it, whether or not the projection and line writes after it succeed.
+	let lateStored = null as GameSnapshot | null;
+	try
 	{
-		const first = after.projections.findIndex((projection) => projection.header.gamePk === outcome.snapshot.gamePk);
-		if (first >= 0) after.projections.splice(first, 1);
-		for (const game of purge) after.purgeGames.set(game.gamePk, game);
+		outcome = await storeLateAnswers(deps, written.snapshot, written.ours, written.state, Promise.resolve(game), at, purge, (next) =>
+		{
+			lateStored = next;
+		});
 	}
-	else if (purge.length > 0) await purgeGameAndDayEdge(deps, purge, at);
+	finally
+	{
+		if (after)
+		{
+			for (const stored of purge) after.purgeGames.set(stored.gamePk, stored);
+			if (lateStored)
+			{
+				// The first write's projection is older than what is stored now: it leaves the after-work, and when the late
+				// write threw (its projection write among what may have failed) the late snapshot's projection takes its place.
+				const late = lateStored;
+				const first = after.projections.findIndex((projection) => projection.header.gamePk === late.gamePk);
+				if (first >= 0) after.projections.splice(first, 1);
+				if (outcome === null) after.projections.push(projectGame(late));
+			}
+		}
+		else if (purge.length > 0) await purgeGameAndDayEdge(deps, purge, at);
+	}
+	// Reached only when the late write returned (a throw left above), so `outcome` is set.
+	const done = outcome as LateOutcome;
+	if (done.kind !== "stored") return written;
 	return {
 		...written,
-		snapshot: outcome.snapshot,
-		state: outcome.row,
+		snapshot: done.snapshot,
+		state: done.row,
 		ours: true,
 	};
 }
@@ -853,7 +910,9 @@ export async function ingestScheduleDay(
 				...game,
 				fetchedAt: now.toISOString(),
 				windowMode: day.windowMode,
-			}, feedTime, playerOfTheGameDue);
+			}, feedTime, {
+				playerOfTheGameDue,
+			});
 		}
 		catch
 		{
@@ -1284,7 +1343,7 @@ async function readGames(
 		{
 			try
 			{
-				await deps.games.clearLateAsksOwed(clean);
+				await deps.games.clearLateAsksOwed(clean, at.toISOString());
 			}
 			catch (error)
 			{
@@ -1377,7 +1436,10 @@ export async function askAndStoreOwed(
 	at: Date,
 ): Promise<Unversioned<GameSnapshot> | null>
 {
-	const { game } = await askAfterResponse(mlb, snapshot, snapshot, owed);
+	// No stored game to judge against (S260 review): the pass judged `owed` on the game as served, its status from `row`
+	// (`extrasToAsk`), so the extras are asked exactly as it says. Judged again against the document's own status (live,
+	// say, while the row is final), `askDueExtras` would leave them out while the pass counted them as unanswered.
+	const { game } = await askAfterResponse(mlb, snapshot, null, owed);
 	const purge: GameSnapshot[] = [];
 	await storeLateAnswers(deps, snapshot, true, row, Promise.resolve(game), at, purge);
 	if (purge.length > 0) await purgeGameAndDayEdge(deps, purge, at);
@@ -1435,7 +1497,8 @@ async function storeBatchOrEach(
  * schedule and digest URLs for every late write, `purgeGameAndDayEdge`), since the answer without them may hold S212's
  * long edge lifetime; it is added once the snapshot is stored, even when the projection or line write after it fails.
  * Past and finished is judged of the game as served, over the state row the line write stored, else `row`, the one its
- * read stored. Says what it did ({@link LateOutcome}, S260 AC 2).
+ * read stored. Says what it did ({@link LateOutcome}, S260 AC 2); `onStored`, when given, hears of the late snapshot as
+ * soon as it is stored, before the projection and line writes that may still throw (`storeExtrasAfterWrite`).
  */
 async function storeLateAnswers(
 	deps: Pick<IngestDeps, "games" | "projections" | "gameStates">,
@@ -1445,6 +1508,7 @@ async function storeLateAnswers(
 	late: Promise<Unversioned<GameSnapshot> | null>,
 	at: Date,
 	purge: GameSnapshot[],
+	onStored?: (next: GameSnapshot) => void,
 ): Promise<LateOutcome>
 {
 	const whole = await late;
@@ -1472,6 +1536,7 @@ async function storeLateAnswers(
 		};
 		if ((await deps.games.upsertMany([next])).includes(next.gamePk))
 		{
+			onStored?.(next);
 			let lined = row;
 			try
 			{
@@ -1676,7 +1741,9 @@ export async function tickIngest(
 				...game,
 				fetchedAt,
 				windowMode: "active",
-			}, feedTime, playerOfTheGameDue);
+			}, feedTime, {
+				playerOfTheGameDue,
+			});
 			ingested.push(summary.gamePk);
 		}
 		catch

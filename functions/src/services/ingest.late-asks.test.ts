@@ -263,6 +263,30 @@ describe("S260 AC 2: a cut-off game is marked and asked once more", () =>
 		expect(t.asks).toEqual([]);
 	});
 
+	it("S260 AC 2 final today owing asks: never marked, since the next read that finds it stale asks again (not past, so not isPastFinishedGame)", async () =>
+	{
+		const t = setup({
+			date: "2026-11-15",
+		});
+		await getDayDigest(t.deps, "2026-11-15");
+		expect(t.marks()).toEqual([]);
+		expect(t.count("games.markLateAsksOwed")).toBe(0);
+		await t.background.flush();
+		expect(t.asks).toEqual([`uniforms ${t.pks[0]}`]);
+	});
+
+	it("S260 AC 2 past-date live game owing asks: never marked, since it isn't finished (not isPastFinishedGame)", async () =>
+	{
+		const t = setup({
+			status: LIVE,
+		});
+		await getDayDigest(t.deps, DATE);
+		expect(t.marks()).toEqual([]);
+		expect(t.count("games.markLateAsksOwed")).toBe(0);
+		await t.background.flush();
+		expect(t.asks).toEqual([`uniforms ${t.pks[0]}`]);
+	});
+
 	it("S260 AC 2 live day's digest: no mark or clear statement, so its statement count doesn't move", async () =>
 	{
 		const t = setup({
@@ -441,7 +465,8 @@ describe("S260 AC 2: a cut-off game is marked and asked once more", () =>
 		const before = await readServedGame(t.stores, t.pks[0]!, NOW);
 		await t.games.markLateAsksOwed(t.pks, NOW.toISOString());
 		const marked = await readServedGame(t.stores, t.pks[0]!, NOW);
-		await t.games.clearLateAsksOwed(t.pks);
+		await t.games.clearLateAsksOwed(t.pks, NOW.toISOString());
+		expect(t.marks()).toEqual([]);
 		expect(marked).toEqual(before);
 		expect(await readServedGame(t.stores, t.pks[0]!, NOW)).toEqual(before);
 		expect(t.stores.purger.calls).toEqual([]);

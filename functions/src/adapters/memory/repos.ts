@@ -440,9 +440,13 @@ export class InMemoryGameRepository implements GameRepository
 		}
 	}
 
-	async clearLateAsksOwed(gamePks: readonly number[]): Promise<void>
+	/** Clears the marks of `gamePks` still at `at` (the Postgres adapter's rule). */
+	async clearLateAsksOwed(gamePks: readonly number[], at: string): Promise<void>
 	{
-		for (const gamePk of gamePks) this.marks.delete(gamePk);
+		for (const gamePk of gamePks)
+		{
+			if (this.marks.get(gamePk) === at) this.marks.delete(gamePk);
+		}
 	}
 
 	/** The oldest mark at least `LATE_ASKS_CLAIM_LEASE_MS` older than `at`, moved to `at` (the Postgres adapter's rule). */

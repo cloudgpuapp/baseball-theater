@@ -82,9 +82,10 @@ afterEach(() =>
 	vi.restoreAllMocks();
 });
 
-/** One stored game: on `date`, final, holding `extras`, regular season on its stored day. */
+/** One stored game: on `date`, final unless `status` says otherwise, holding `extras`, regular season on its stored day. */
 type Stored = { gamePk: number;
 	date: string;
+	status?: typeof FINAL;
 	extras?: Partial<typeof WHOLE>; };
 
 /** The pass's stores with `games` stored (uncounted), counted, and a fake MLB counting every ask; `answer` its answers. */
@@ -137,7 +138,7 @@ async function setup(stored: readonly Stored[], answer: Partial<Record<"uniforms
 			...game.extras,
 			gamePk: game.gamePk,
 			officialDate: game.date,
-			status: FINAL,
+			status: game.status ?? FINAL,
 			fetchedAt: "2026-11-01T00:00:00.000Z",
 			windowMode: "cache",
 		});
@@ -169,10 +170,12 @@ async function setup(stored: readonly Stored[], answer: Partial<Record<"uniforms
 
 describe("S260 AC 4: the extras repair pass, its cost counted", () =>
 {
-	it("S260 AC 4 constants: at most 20 games read and 1 asked a tick", () =>
+	it("S260 AC 4 constants: at most 20 games read, 1 asked and 10 statements a tick", () =>
 	{
 		expect(EXTRAS_REPAIR_SCAN_PER_TICK).toBeLessThanOrEqual(20);
 		expect(EXTRAS_REPAIR_ASKS_PER_TICK).toBe(1);
+		// S260 review: the ceiling the cost tests hold a tick to, stated.
+		expect(EXTRAS_REPAIR_STATEMENTS_PER_TICK).toBe(10);
 	});
 
 	it("S260 AC 4 game missing everything: one tick asks its 4 extras (at most 4 MLB requests) within EXTRAS_REPAIR_STATEMENTS_PER_TICK statements, and stores them (#619: a game stored before S99 gets its pick)", async () =>
@@ -244,6 +247,34 @@ describe("S260 AC 4: the extras repair pass, its cost counted", () =>
 			expect(idle.statements, t.log.names().join(", ")).toBeLessThanOrEqual(2);
 		}
 		expect(t.asks.filter((ask) => ask.endsWith(" 3"))).toHaveLength(4);
+	});
+
+	it("S260 AC 4 a game whose stored document still says live but whose state row says final is asked the uniforms and rule settings the pass judged it missing, and stores them", async () =>
+	{
+		const t = await setup([{
+			gamePk: 8,
+			date: "2025-06-01",
+			status: {
+				abstractGameState: "Live",
+				codedGameState: "I",
+				detailedState: "In Progress",
+			},
+		}]);
+		// The game is served final: its state row moved on, its document didn't.
+		const row = (await t.stores.gameStates.getByPk(8))!;
+		await t.stores.gameStates.write([{
+			...row,
+			state: {
+				...row.state,
+				status: FINAL,
+				version: row.state.version + 1,
+			},
+		}]);
+		expect((await t.tick()).asked).toBe(8);
+		expect(t.asks).toEqual(expect.arrayContaining(["uniforms 8", "ruleSettings 8"]));
+		const stored = await t.games.getByPk(8);
+		expect(stored?.uniforms).toEqual(UNIFORMS);
+		expect(stored?.ruleSettings).toEqual([]);
 	});
 
 	it("S260 AC 4 a game holding every extra is never asked", async () =>
@@ -346,7 +377,10 @@ describe("S260 AC 4: the scan's plan on PGlite", () =>
 
 	type PlanNode = { "Node Type": string;
 		"Index Name"?: string;
+		"Relation Name"?: string;
 		"Actual Rows"?: number;
+		"Actual Loops"?: number;
+		"Function Name"?: string;
 		"Shared Hit Blocks"?: number;
 		"Shared Read Blocks"?: number;
 		Plans?: PlanNode[]; };
@@ -366,13 +400,17 @@ describe("S260 AC 4: the scan's plan on PGlite", () =>
 		const all = nodes(top.Plan);
 		return {
 			indexes: all.filter((node) => node["Index Name"]).map((node) => `${node["Node Type"]} ${node["Index Name"]} rows ${node["Actual Rows"]}`),
+			// Every read of `games` in the plan, by how it reads it.
+			gamesReads: all.filter((node) => node["Relation Name"] === "games").map((node) => `${node["Node Type"]} ${node["Index Name"] ?? ""}`.trim()),
 			rows: all.filter((node) => node["Index Name"] === "games_official_date").reduce((sum, node) => sum + (node["Actual Rows"] ?? 0), 0),
+			// How many documents the statement unpacked: one `jsonb_each` call per game it read a document of.
+			documents: all.filter((node) => node["Function Name"] === "jsonb_each").reduce((sum, node) => sum + (node["Actual Loops"] ?? 0), 0),
 			buffers: top.Plan["Shared Hit Blocks"] ?? 0,
 			ms: top["Execution Time"],
 		};
 	}
 
-	it("S260 AC 4 scan plan: the walk's scan uses games_official_date and reads the same rows at 2,430 and 4,860 games; the marked-game lookup uses its partial index", async () =>
+	it("S260 AC 4 scan plan: the walk's scan uses games_official_date and reads the same rows at 2,430 and 4,860 games, each returned game's document once and no other's; the marked-game lookup uses its partial index", async () =>
 	{
 		const measured: string[] = [];
 		const read: number[] = [];
@@ -382,9 +420,13 @@ describe("S260 AC 4: the scan's plan on PGlite", () =>
 			const scan = await explain(db, extrasRepairScan("2026-11-28T12:00:00.000Z", "2026-11-28T12:05:00.000Z", "2026-11-29", EXTRAS_REPAIR_SCAN_PER_TICK));
 			expect(scan.indexes.join("; ")).toContain("games_official_date");
 			read.push(scan.rows);
+			// S260 review: the documents read are the games returned, once each, though the index reads their whole days.
+			expect(scan.documents).toBe(EXTRAS_REPAIR_SCAN_PER_TICK);
+			// And `games` is read only through that index: no second pass over the table to find the documents.
+			expect(scan.gamesReads).toEqual(["Index Scan games_official_date"]);
 			const lookup = await explain(db, lateAsksClaim("2026-11-28T12:00:00.000Z"));
 			expect(lookup.indexes.join("; ")).toContain("games_late_asks_owed");
-			measured.push(`${count} games: scan ${scan.rows} rows, ${scan.buffers} buffers, ${scan.ms.toFixed(2)} ms (${scan.indexes.join("; ")}); lookup ${lookup.buffers} buffers, ${lookup.ms.toFixed(2)} ms (${lookup.indexes.join("; ")})`);
+			measured.push(`${count} games: scan ${scan.rows} rows, ${scan.documents} documents, ${scan.buffers} buffers, ${scan.ms.toFixed(2)} ms (${scan.indexes.join("; ")}); lookup ${lookup.buffers} buffers, ${lookup.ms.toFixed(2)} ms (${lookup.indexes.join("; ")})`);
 		}
 		expect(read[0]).toBe(read[1]);
 		expect(read[0]).toBeGreaterThanOrEqual(EXTRAS_REPAIR_SCAN_PER_TICK);

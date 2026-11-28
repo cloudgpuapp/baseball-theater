@@ -122,6 +122,27 @@ afterEach(() =>
 	vi.restoreAllMocks();
 });
 
+/**
+ * Records each snapshot write to `games` from now on: when it landed (ms after `start`) and whether it carried uniforms,
+ * so a test can tell the extras-free write landed before any extra was sent (S260 review).
+ */
+function recordWrites(games: IngestDeps["games"], start: number): { at: number;
+	uniforms: boolean; }[]
+{
+	const writes: { at: number;
+		uniforms: boolean; }[] = [];
+	const upsertMany = games.upsertMany.bind(games);
+	games.upsertMany = async (batch) =>
+	{
+		writes.push({
+			at: Date.now() - start,
+			uniforms: batch.some((game) => game.uniforms !== undefined),
+		});
+		return upsertMany(batch);
+	};
+	return writes;
+}
+
 /** Runs `work` on fake timers with the six slots filled for 2 s, advancing until it settles. */
 async function queued<T>(mlb: SlottedMlb, work: () => Promise<T>): Promise<T>
 {
@@ -175,6 +196,7 @@ describe("S260 AC 1: a bounded ask's limit no longer runs out in the Worker's qu
 			games,
 			projections: new InMemoryGameProjectionRepository(),
 		};
+		const writes = recordWrites(games, Date.now());
 		const result = await queued(slots, () => tickIngest(deps, NOW));
 		expect(result.ingested).toEqual([744834]);
 		const stored = await games.getByPk(744834);
@@ -183,6 +205,9 @@ describe("S260 AC 1: a bounded ask's limit no longer runs out in the Worker's qu
 		expect(stored?.playerOfTheGame).toEqual(PICK);
 		// Each was sent only once the slow requests freed their slots, 2 s in: past the old 750 ms limit.
 		expect(slots.sentAt.fetchGameUniforms).toBeGreaterThanOrEqual(2_000);
+		// Asked after the write: the game was stored without them before the first was sent.
+		expect(writes[0]?.uniforms).toBe(false);
+		expect(writes[0]!.at).toBeLessThan(Math.min(...Object.entries(slots.sentAt).filter(([what]) => what !== "slow").map(([, at]) => at)));
 	});
 
 	it("S260 AC 1 cron re-check (recheckDueGame): the uniforms, rule settings and pick queued 2 s behind six slow requests are all stored", async () =>
@@ -201,16 +226,27 @@ describe("S260 AC 1: a bounded ask's limit no longer runs out in the Worker's qu
 			toFake: ["setTimeout", "clearTimeout", "Date"],
 		});
 		const slots = new SlottedMlb(Date.now());
+		// MLB corrected the game since it was stored, so the re-check writes it (the correction it exists to pick up).
 		deps.mlb = slots.client(new FixtureMlbStatsClient(), () => ({
-			game,
+			game: {
+				...game,
+				status: {
+					...game.status,
+					detailedState: "Final (corrected)",
+				},
+			},
 			playerOfTheGameDue: true,
 		}));
+		const writes = recordWrites(deps.games, Date.now());
 		expect(await queued(slots, () => recheckDueGame(deps))).toBe(823823);
 		const stored = await deps.games.getByPk(823823);
 		expect(stored?.uniforms).toEqual(UNIFORMS);
 		expect(stored?.ruleSettings).toEqual(RULES);
 		expect(stored?.playerOfTheGame).toEqual(PICK);
 		expect(slots.sentAt.fetchPlayerOfTheGame).toBeGreaterThanOrEqual(2_000);
+		// Asked after the write: the re-check's write of the correction landed without them before the first was sent.
+		expect(writes[0]?.uniforms).toBe(false);
+		expect(writes[0]!.at).toBeLessThan(Math.min(...Object.entries(slots.sentAt).filter(([what]) => what !== "slow").map(([, at]) => at)));
 	});
 
 	it("S260 AC 1 game ingest object (GameIngest.alarm): the uniforms, rule settings and pick queued 2 s behind six slow requests are all stored and published", async () =>
@@ -245,6 +281,79 @@ describe("S260 AC 1: a bounded ask's limit no longer runs out in the Worker's qu
 		expect(stored?.playerOfTheGame).toEqual(PICK);
 		expect(published.at(-1)?.playerOfTheGame).toEqual(PICK);
 		expect(slots.sentAt.fetchGameRuleSettings).toBeGreaterThanOrEqual(2_000);
+	});
+
+	it("S260 AC 1 late write throwing: the first write's projection and edge purge still run, and the ingest rejects with the late write's error", async () =>
+	{
+		const mlb = Object.assign(Object.create(new FixtureMlbStatsClient()) as MlbStatsClient, {
+			fetchGameUniforms: async () => UNIFORMS,
+			fetchGameRuleSettings: async () => null,
+			fetchPlayerOfTheGame: async () => null,
+			fetchPlayMetrics: async () => null,
+		});
+		const deps = memoryDeps(mlb);
+		const hubCalls: string[][] = [];
+		deps.dayHubs = async (dates) =>
+		{
+			hubCalls.push([...dates]);
+		};
+		const game = bare((await finalGame(823823, "2026-11-12")).game);
+		// The first write lands; the late write (the uniforms' version) hits a database error.
+		const upsertMany = deps.games.upsertMany.bind(deps.games);
+		let calls = 0;
+		deps.games.upsertMany = async (batch) =>
+		{
+			if (++calls === 2) throw new Error("database blip");
+			return upsertMany(batch);
+		};
+		await expect(ingestGame(deps, {
+			...game,
+			fetchedAt: "2026-11-13T06:00:00.000Z",
+			windowMode: "cache",
+		})).rejects.toThrow("database blip");
+		const stored = await deps.games.getByPk(823823);
+		expect(stored).not.toHaveProperty("uniforms");
+		expect((await deps.projections.getByPk(823823))?.header.version).toBe(stored?.version);
+		expect(deps.purger.calls.flat().some((url) => String(url).includes("823823"))).toBe(true);
+		// A one-game write queues no day hub call (only a schedule write does, `addHubChecks`): none is owed, none made.
+		expect(hubCalls).toEqual([]);
+	});
+
+	it("S260 AC 1 late projection write throwing: the late snapshot's projection is written by the after-work in place of the first write's, and its purge is still sent", async () =>
+	{
+		const mlb = Object.assign(Object.create(new FixtureMlbStatsClient()) as MlbStatsClient, {
+			fetchGameUniforms: async () => UNIFORMS,
+			fetchGameRuleSettings: async () => null,
+			fetchPlayerOfTheGame: async () => null,
+			fetchPlayMetrics: async () => null,
+		});
+		const deps = memoryDeps(mlb);
+		const game = bare((await finalGame(823823, "2026-11-12")).game);
+		const fetched = {
+			...game,
+			fetchedAt: "2026-11-13T06:00:00.000Z",
+			windowMode: "cache" as const,
+		};
+		// Stored already as fetched, so this write changes nothing and purges nothing: only the late write's purge, handed
+		// over after it throws, reaches the edge.
+		await ingestGame({
+			...deps,
+			mlb: undefined,
+		}, fetched);
+		deps.purger.calls.length = 0;
+		const upsertMany = deps.projections.upsertMany.bind(deps.projections);
+		let calls = 0;
+		deps.projections.upsertMany = async (batch) =>
+		{
+			if (++calls === 1) throw new Error("projection write failed");
+			return upsertMany(batch);
+		};
+		await expect(ingestGame(deps, fetched)).rejects.toThrow("projection write failed");
+		const stored = await deps.games.getByPk(823823);
+		expect(stored?.uniforms).toEqual(UNIFORMS);
+		expect(stored?.version).toBe(2);
+		expect((await deps.projections.getByPk(823823))?.header.version).toBe(2);
+		expect(deps.purger.calls.flat().some((url) => String(url).includes("823823"))).toBe(true);
 	});
 
 	it("S260 AC 1 still bounded: an ask that never answers is left out at LATE_ASK_LIMIT_MS and logged, the others stored, nothing already stored lost", async () =>

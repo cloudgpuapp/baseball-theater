@@ -126,8 +126,10 @@ describeLateAsksMarkContract("InMemoryGameRepository", () => new InMemoryGameRep
 describeExtrasRepairContract("InMemoryExtrasRepairRepository", () =>
 {
 	const games = new InMemoryGameRepository();
+	const gameStates = new InMemoryGameStateRepository();
 	return {
 		games,
-		repair: new InMemoryExtrasRepairRepository(games),
+		gameStates,
+		repair: new InMemoryExtrasRepairRepository(games, gameStates),
 	};
 }, contractGame);

@@ -72,7 +72,10 @@ export async function recheckDueGame(deps: IngestDeps): Promise<number | null>
 			...fetched.game,
 			fetchedAt: now.toISOString(),
 			windowMode: "cache",
-		}, fetched.feedTime, fetched.playerOfTheGameDue, before);
+		}, fetched.feedTime, {
+			playerOfTheGameDue: fetched.playerOfTheGameDue,
+			held: before,
+		});
 		await deps.games.recordGameRecheck(game.gamePk, now.toISOString());
 		return game.gamePk;
 	}

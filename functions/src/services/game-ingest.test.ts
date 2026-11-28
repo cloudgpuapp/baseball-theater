@@ -15,7 +15,7 @@ import {
 } from "vitest";
 import { FixtureMlbStatsClient } from "../adapters/fixtures/mlb.js";
 import {
-	InMemoryGameProjectionRepository, InMemoryGameRepository, memoryScheduleStores,
+	InMemoryGameProjectionRepository, InMemoryGameRepository, InMemoryVenueFieldRepository, memoryScheduleStores,
 } from "../adapters/memory/repos.js";
 import { FakeDurableStorage } from "./fake-durable-storage.js";
 import { PLAY_METRICS_LIMIT_MS } from "../adapters/http/mlb.js";
@@ -113,6 +113,22 @@ describe("GameIngest", () =>
 		expect(order).toEqual(["write", "publish"]);
 		expect(published.map((p) => [p.hubId, p.snapshot.gamePk, p.snapshot.version])).toEqual([["hub-a", 745001, 1]]);
 		expect(storage.alarmAt).toBe(T0.getTime() + DEFAULT_CADENCE.intervalMs);
+	});
+
+	it("S260 AC 1 poll keeps S105's drawing ask: a game its object stores first, at a venue BT has no drawing for, gets that venue's drawing, asked once", async () =>
+	{
+		const { deps, ingest } = setup();
+		const venueFields = new InMemoryVenueFieldRepository();
+		deps.venueFields = venueFields;
+		const fetchVenueField = vi.fn(async () => "<svg xmlns=\"http://www.w3.org/2000/svg\"><path d=\"M0 0L10 10\"/></svg>");
+		deps.mlb.fetchVenueField = fetchVenueField;
+		await ingest.ensureRunning(745001, T0);
+		await ingest.alarm(T0);
+		await ingest.alarm(new Date(T0.getTime() + DEFAULT_CADENCE.intervalMs));
+		const venueId = (await deps.games.getByPk(745001))?.venue?.id;
+		expect(venueId).toEqual(expect.any(Number));
+		expect(fetchVenueField.mock.calls).toEqual([[venueId]]);
+		expect(await venueFields.get(venueId!)).not.toBeNull();
 	});
 
 	it("S216 AC 3 game ingest writes before it publishes: an active game's writes stay with its ingest object, the projection too, all stored before the hub hears", async () =>

@@ -1327,7 +1327,7 @@ export function describeLateAsksMarkContract(label: string, create: () => GameRe
 				...one,
 				version: one.version + 1,
 			}]);
-			await games.clearLateAsksOwed([22]);
+			await games.clearLateAsksOwed([22], T);
 			expect(await games.getByPk(22)).toEqual(two);
 			expect(await games.claimLateAsksOwed(later(LATE_ASKS_CLAIM_LEASE_MS))).toBe(21);
 			expect(await games.claimLateAsksOwed(later(LATE_ASKS_CLAIM_LEASE_MS))).toBeNull();
@@ -1341,30 +1341,52 @@ export function describeLateAsksMarkContract(label: string, create: () => GameRe
 			await games.markLateAsksOwed([32], T);
 			await games.markLateAsksOwed([31], later(1_000));
 			await games.markLateAsksOwed([33], later(2_000));
-			await games.clearLateAsksOwed([33]);
+			await games.clearLateAsksOwed([33], later(2_000));
 			expect(await games.claimLateAsksOwed(later(LATE_ASKS_CLAIM_LEASE_MS - 1))).toBeNull();
 			const at = later(LATE_ASKS_CLAIM_LEASE_MS + 1_000);
 			expect(await games.claimLateAsksOwed(at)).toBe(32);
 			expect(await games.claimLateAsksOwed(at)).toBe(31);
 			expect(await games.claimLateAsksOwed(at)).toBeNull();
 			// A claim whose clear never came lapses after the lease: the game is asked at most once more.
-			expect(await games.claimLateAsksOwed(new Date(Date.parse(at) + LATE_ASKS_CLAIM_LEASE_MS).toISOString())).toBe(32);
-			await games.clearLateAsksOwed([31, 32]);
+			const again = new Date(Date.parse(at) + LATE_ASKS_CLAIM_LEASE_MS).toISOString();
+			expect(await games.claimLateAsksOwed(again)).toBe(32);
+			await games.clearLateAsksOwed([31], at);
+			await games.clearLateAsksOwed([32], again);
 			expect(await games.claimLateAsksOwed(later(10 * LATE_ASKS_CLAIM_LEASE_MS))).toBeNull();
+		});
+
+		it("S260 AC 2 clear contract: clearLateAsksOwed clears only a mark still at the time given, so a game marked again after a claim keeps its newer mark", async () =>
+		{
+			const games = create();
+			for (const gamePk of [51, 52]) await games.upsert(await make(gamePk, "2026-11-01"));
+			await games.markLateAsksOwed([51], T);
+			await games.markLateAsksOwed([52], later(1));
+			const claimed = later(LATE_ASKS_CLAIM_LEASE_MS);
+			expect(await games.claimLateAsksOwed(claimed)).toBe(51);
+			// A later digest marks 51 again after the claim; the claim's clear leaves that mark, and clears 52's own.
+			await games.markLateAsksOwed([51], later(LATE_ASKS_CLAIM_LEASE_MS + 1_000));
+			await games.clearLateAsksOwed([51], claimed);
+			await games.clearLateAsksOwed([52], later(1));
+			const next = later(3 * LATE_ASKS_CLAIM_LEASE_MS);
+			expect(await games.claimLateAsksOwed(next)).toBe(51);
+			expect(await games.claimLateAsksOwed(next)).toBeNull();
 		});
 	});
 }
 
-/** A game store and the extras repair cursor of its database (S260 AC 4). */
+/** A game store, its state rows and the extras repair cursor of its database (S260 AC 4). */
 export type ExtrasRepairStores = {
 	games: GameRepository;
+	gameStates: GameStateRepository;
 	repair: ExtrasRepairRepository;
 };
 
 /**
  * Case (t): the extras repair cursor (S260 AC 4), for any adapter: the scan claims the walk and returns the games before
- * the cursor, newest first, at or before the cutoff, each's extras held; a second scan while the claim holds gets nothing;
- * the move frees the claim only for the claim's holder, and a done walk scans nothing.
+ * the cursor (an earlier day's, or its own day's with a lower gamePk), newest first, at or before the cutoff (a game on
+ * the cutoff's date included), each's extras held and its status as served (its state row's over its snapshot's); a second
+ * scan while the claim holds gets nothing; the move frees the claim only for the claim's holder, and a done walk scans
+ * nothing.
  */
 export function describeExtrasRepairContract(label: string, create: () => ExtrasRepairStores, make: (gamePk: number, date: string) => Promise<GameSnapshot>): void
 {
@@ -1397,8 +1419,9 @@ export function describeExtrasRepairContract(label: string, create: () => Extras
 			const {
 				uniforms: _u, ruleSettings: _r, playerOfTheGame: _p, playMetrics: _m, ...bare
 			} = await make(42, "2026-11-02");
-			await games.upsertMany([whole, bare as GameSnapshot, await make(43, "2026-11-01"), await make(44, "2026-12-01")]);
-			const first = await repair.claimAndScan(T, until(T), "2026-11-29", 2);
+			// 45 sits on the cutoff's date (scanned), 44 after it (never); 40 shares the cursor's day below its gamePk.
+			await games.upsertMany([whole, bare as GameSnapshot, await make(40, "2026-11-02"), await make(43, "2026-11-01"), await make(44, "2026-12-01"), await make(45, "2026-11-29")]);
+			const first = await repair.claimAndScan(T, until(T), "2026-11-29", 3);
 			expect(first?.cursor).toEqual({
 				beforeDate: null,
 				beforeGamePk: null,
@@ -1406,8 +1429,8 @@ export function describeExtrasRepairContract(label: string, create: () => Extras
 					sources: {},
 				},
 			});
-			expect(first?.games.map((game) => game.gamePk)).toEqual([42, 41]);
-			expect(first?.games[0]).toMatchObject({
+			expect(first?.games.map((game) => game.gamePk)).toEqual([45, 42, 41]);
+			expect(first?.games[1]).toMatchObject({
 				officialDate: "2026-11-02",
 				uniforms: false,
 				ruleSettings: false,
@@ -1415,7 +1438,7 @@ export function describeExtrasRepairContract(label: string, create: () => Extras
 				pickFan: false,
 				playMetrics: false,
 			});
-			expect(first?.games[1]).toMatchObject({
+			expect(first?.games[2]).toMatchObject({
 				uniforms: true,
 				ruleSettings: true,
 				pickMedia: true,
@@ -1447,12 +1470,42 @@ export function describeExtrasRepairContract(label: string, create: () => Extras
 			const second = await repair.claimAndScan(T, until(T), "2026-11-29", 2);
 			expect(second?.cursor.beforeGamePk).toBe(41);
 			expect(second?.cursor.state.day?.answered.uniforms).toBe(true);
-			expect(second?.games.map((game) => game.gamePk)).toEqual([43]);
+			// The rest of the cursor's day (a lower gamePk) comes before the day before it.
+			expect(second?.games.map((game) => game.gamePk)).toEqual([40, 43]);
 			// A claim lapses after the lease: a later tick takes the walk over.
 			const lapsed = until(T);
 			expect(await repair.claimAndScan(lapsed, until(lapsed), "2026-11-29", 2)).not.toBeNull();
 			expect(await repair.move(until(lapsed), second!.cursor, true)).toBe(true);
 			expect(await repair.claimAndScan(until(lapsed), until(until(lapsed)), "2026-11-29", 2)).toBeNull();
+		});
+
+		it("S260 AC 4 cursor contract: each scanned game's status is its state row's, served over its snapshot's, either way round", async () =>
+		{
+			const {
+				games, gameStates, repair,
+			} = create();
+			const final = await make(61, "2026-11-03");
+			const liveSnapshot = {
+				...final,
+				status: {
+					abstractGameState: "Live",
+					codedGameState: "I",
+					detailedState: "In Progress",
+				},
+			};
+			await games.upsertMany([liveSnapshot, await make(62, "2026-11-03"), await make(63, "2026-11-03")]);
+			// 61: snapshot live, row final. 62: snapshot final, row live. 63: no row, served from its snapshot.
+			await gameStates.write([gameStateRow(61, 1, {
+				officialDate: "2026-11-03",
+			}), gameStateRow(62, 1, {
+				officialDate: "2026-11-03",
+				state: {
+					...gameStateRow(62, 1).state,
+					status: liveSnapshot.status,
+				},
+			})]);
+			const scan = await repair.claimAndScan(T, until(T), "2026-11-29", 5);
+			expect(scan?.games.map((game) => [game.gamePk, game.codedGameState])).toEqual([[63, final.status.codedGameState], [62, "I"], [61, "F"]]);
 		});
 	});
 }

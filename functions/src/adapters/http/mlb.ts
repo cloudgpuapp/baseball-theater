@@ -213,7 +213,7 @@ export function venueFieldUrl(venueId: number, baseUrl = SAVANT_BASE_URL): strin
 
 /**
  * The uniforms each team wore in one game (S101), on the Stats API. `fetchGame` never asks it (a value settled before
- * first pitch, asked by ingest off the fetch path: `withAskedExtras`). The recorder (S14) records the same URL.
+ * first pitch, asked by ingest off the fetch path: `askDueExtras`). The recorder (S14) records the same URL.
  */
 export function gameUniformsUrl(gamePk: number, baseUrl = DEFAULT_BASE_URL): string
 {
@@ -223,7 +223,7 @@ export function gameUniformsUrl(gamePk: number, baseUrl = DEFAULT_BASE_URL): str
 /**
  * The rules a game was played under (S100): the live feed filtered to its `ruleSettings` hydrate, a few kilobytes on the
  * Stats API. A request of its own, not a hydrate on `fetchGame`'s live feed: the settings are fixed before first pitch,
- * so ingest asks them off the fetch path while none is stored (`withAskedExtras`), and no live poll carries them again.
+ * so ingest asks them off the fetch path while none is stored (`askDueExtras`), and no live poll carries them again.
  * The recorder (S14) records the same URL.
  */
 export function gameRuleSettingsUrl(gamePk: number, baseUrl = DEFAULT_BASE_URL): string

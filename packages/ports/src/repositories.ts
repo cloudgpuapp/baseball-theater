@@ -159,8 +159,12 @@ export interface GameRepository {
 	 * touches neither `version` nor `document`, and the versioned writes (`upsert`, `upsertMany`) never touch it.
 	 */
 	markLateAsksOwed(gamePks: readonly number[], at: string): Promise<void>;
-	/** Clears the mark of `gamePks` in one statement (S260 AC 2), touching nothing else of their rows. */
-	clearLateAsksOwed(gamePks: readonly number[]): Promise<void>;
+	/**
+	 * Clears the mark of `gamePks` in one statement (S260 AC 2), touching nothing else of their rows, but only where it is
+	 * still `at`, the mark its caller set or claimed (S260 review): a game marked again after that (a later digest's mark,
+	 * whose follow-up may yet be cut off) keeps its newer mark.
+	 */
+	clearLateAsksOwed(gamePks: readonly number[], at: string): Promise<void>;
 	/**
 	 * The marked-game lookup (S260 AC 2), one statement over the marked rows alone, oldest mark first: claims the oldest
 	 * game whose mark is at least `LATE_ASKS_CLAIM_LEASE_MS` older than `at` by moving its mark to `at`, and returns its

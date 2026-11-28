@@ -10,11 +10,11 @@
  * nothing waits on but the background work, is given {@link LATE_ASK_LIMIT_MS} instead ({@link AskLimit}): it may queue
  * behind a day's other asks for one of the Worker's six connections, which 750 ms counted from its start wouldn't cover.
  * S260 (B720): the cron's ingest, the cron re-check and each game's ingest object ask theirs after their write the same
- * way (`askAfterResponse` in ingest), so only a game read's own asks still have the 750 ms.
+ * way (`askAfterResponse` in ingest), so only a game read's own asks and the backfill's still have the 750 ms.
  *
  * S101 asks the uniforms the same way, and S100 the rule settings beside them, through the same bounded ask
  * ({@link askWithinLimit}) and the same keep (`keepStoredExtras`), deciding each with `askedExtraDue` instead
- * ({@link withAskedExtras}).
+ * ({@link askDueExtras}).
  */
 import type {
 	AskedExtra, FetchedGame, GamePlayMetrics, GameRuleSetting, GameSnapshot, GameUniforms, PlayerOfTheGame, StoredExtras, Unversioned,
@@ -164,7 +164,11 @@ export async function askDueExtras(
 	};
 }
 
-/** The game with every extra it is due attached ({@link askDueExtras}); the game as it is when it is due none. */
+/**
+ * The game with every extra it is due attached ({@link askDueExtras}); the game as it is when it is due none. No ingest
+ * path calls it since S260 (each asks through `askDueExtras` after its write or response); S100's and S101's mapper tests
+ * still ask through it.
+ */
 export async function withAskedExtras(
 	mlb: ExtraAsker,
 	game: Unversioned<GameSnapshot>,

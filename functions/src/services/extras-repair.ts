@@ -41,7 +41,10 @@ export const EXTRAS_REPAIR_STATEMENTS_PER_TICK = 10;
  */
 export const EXTRAS_REPAIR_CUTOFF = "2026-11-29";
 
-/** The limit and log name of the pass's asks: as a digest's late asks, since nothing waits on them. */
+/**
+ * The prefix of the pass's failure log lines (`loggingAsker`). Its asks' limit is a digest's late asks' own
+ * (`LATE_ASK_LIMIT_MS`, since nothing waits on them), so an ask that runs out logs as "late answers".
+ */
 const REPAIR_LIMIT_NAME = "extras repair";
 
 /** What one tick did: the game it asked (null: none), whether that was a marked game, and whether the walk has ended. */
@@ -75,20 +78,31 @@ export type ExtrasRepairTick = {
  * the late write a digest uses (`askAndStoreOwed`): a write that changes nothing stamps no version, and a changed past
  * game's game, day and digest URLs are purged (owed on failure). A game is never read whole unless it is the one asked.
  *
+ * A database failure in a game's repair (its read, its late write) rejects the tick (the Worker logs the job's error;
+ * nothing here catches it) and moves nothing: a marked game keeps its claimed mark and the walk its cursor, so the game is tried again once the
+ * claim's lease runs out, and a blip costs minutes, never the owed asks. The risk (S260 review): a game that fails the
+ * same way on every try (a document its projection can't be built from, say) is tried every lease for good, and while
+ * it is the walk's next game the walk goes no further. Its failure line, repeated every few minutes, is the trace.
+ *
  * **Cost.** MLB: at most 4 requests a tick ({@link EXTRAS_REPAIR_ASKS_PER_TICK} game: uniforms, rule settings, pick and
  * play metrics), so at most 5,760 a day by the cron's 1,440 ticks, reached only while the walk runs or games are marked;
  * beside the re-check's at most 7 a tick (10,080 a day, `recheckDueGame`), that is under 1.6 times the re-check's own
  * ceiling, and none once the walk has ended with nothing marked. Database: at most
  * {@link EXTRAS_REPAIR_STATEMENTS_PER_TICK} statements a tick, 2 once the walk has ended (the lookup and the cursor's
  * claim-and-scan, which then claims nothing), 3 for a tick whose games are all complete. No column holds a game's status
- * or extras, so the scan reads each scanned row's `document` inside Postgres (never returning it): the walk reads every
- * stored game's document once, at 20 a tick. Measured with `EXPLAIN (ANALYZE, BUFFERS)` on PGlite (the AC 4 test, 15
- * small stand-in games a day; production's documents are larger, so each row's read costs more, but the rows read stay
- * bounded the same way): the scan is an index scan on `games_official_date` (backward from the cursor's day) that reads
- * 30 rows (its 20 and the rest of their two days, which the sort by gamePk within a day needs), each joined to its
- * `game_states` row by key for its served status, and hits 68 shared buffers, at 2,430 games in 1.43 ms (the first run,
- * cold) and at 4,860 games in 0.70 ms: the same rows and buffers at twice the games. The marked-game lookup is an index
- * scan on `games_late_asks_owed` (1 row) and one on the key, 19 buffers, 0.36 and 0.15 ms; it reads only the marked rows.
+ * or extras, so the scan reads the `document` of each game it returns inside Postgres (never returning it), once each,
+ * and no other game's (`extrasRepairScan`). A tick moves the cursor past the one game it asks and the complete games
+ * before it, so while most games ahead still need asks a game's document is read by up to 20 ticks before the walk
+ * passes it (the 20 the scan returns a tick, its width for runs of complete games); once a game is passed it is never
+ * read again. Measured with `EXPLAIN (ANALYZE, BUFFERS)` on PGlite (the AC 4 test, 15 small stand-in games a day): the
+ * scan is an index scan on `games_official_date` (backward from the cursor's day) that reads 30 rows (its 20 and the rest
+ * of their two days, which the sort by gamePk within a day needs), unpacks 20 documents, each beside its `game_states`
+ * row for its served status, and hits 8 shared buffers, at 2,430 games in 2.29 ms (the first run, cold) and at 4,860
+ * games in 0.69 ms: the same rows and buffers at twice the games. With documents of production's size (400 games of
+ * 205 KB stored, 316 KB as text), the scan hits 579 buffers in about 12.5 ms a tick, where reading the document once
+ * per mention for every row the index read took 5,221 buffers and about 88 ms (S260 review). The marked-game lookup is
+ * an index scan on `games_late_asks_owed` (1 row) and one on the key, 19 buffers, 0.39 and 0.13 ms; it reads only the
+ * marked rows.
  */
 export async function repairStoredExtras(deps: IngestDeps, cutoff: string = EXTRAS_REPAIR_CUTOFF): Promise<ExtrasRepairTick>
 {
@@ -101,11 +115,16 @@ export async function repairStoredExtras(deps: IngestDeps, cutoff: string = EXTR
 	if (!repair) return none;
 	const now = deps.now?.() ?? new Date();
 	const mlb = loggingAsker(deps.mlb);
-	const marked = await deps.games.claimLateAsksOwed(now.toISOString());
+	const claimed = now.toISOString();
+	const marked = await deps.games.claimLateAsksOwed(claimed);
 	if (marked !== null)
 	{
+		// A failure here (the game's read, its late write) rejects the tick and leaves the mark at `claimed`: the game is
+		// claimed again after `LATE_ASKS_CLAIM_LEASE_MS`, so a database blip costs a lease, not the owed asks (the risk of
+		// a game that fails every time is in the comment above).
 		await repairGame(deps, mlb, marked, () => false, now);
-		await deps.games.clearLateAsksOwed([marked]);
+		// Only the mark this tick claimed: a digest that marked the game again since keeps its newer mark (S260 review).
+		await deps.games.clearLateAsksOwed([marked], claimed);
 		return {
 			...none,
 			asked: marked,
@@ -158,6 +177,11 @@ export async function repairStoredExtras(deps: IngestDeps, cutoff: string = EXTR
  * Asks MLB, once, what the stored game `gamePk` is missing and could have (`extrasToAsk` over the game as served, its pick's
  * game type read from its stored schedule day only when the pick may be due), each give-up source `givenUp` names left out,
  * and stores what came (`askAndStoreOwed`). Returns, per give-up source asked, whether MLB answered.
+ *
+ * A marked game is asked what it is missing now, not what its digest owed it: a game marked because the digest owed it
+ * play metrics to replace ones carried over from an older feed (`lateAsksOwed`'s `playMetrics`) holds play metrics, so
+ * none are asked and its mark is cleared without them. The re-check asks such a game again within its first 7 days
+ * (`recheckDueGame`); after that it keeps the carried-over ones (S260 review).
  */
 async function repairGame(
 	deps: IngestDeps,

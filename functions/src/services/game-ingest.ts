@@ -58,7 +58,7 @@ const POTG_COMPLETE_KEY = "potgComplete";
 /**
  * Set once this run has polled the game as final (S101 review), whatever that poll's asks of the extras kept whole (the
  * uniforms, and S100's rule settings) answered: later polls of the final trail ask neither (`askExtras`, S260: every poll
- * writes without asking and asks after), so a final game MLB lists neither for is asked once per run, not on every poll of its trail; the
+ * writes without asking its extras and asks them after), so a final game MLB lists neither for is asked once per run, not on every poll of its trail; the
  * week-long re-check (`recheckDueGame`) covers later tries. Live polls before then ask only on a status change
  * (`askedExtraDue`). Cleared with the game's other keys when the run ends. Its stored name predates S100, kept so an
  * object mid-run across the deploy still finds (and clears) it.
@@ -139,14 +139,16 @@ export class GameIngest
 			...game,
 			suspendedAt,
 		}, now, this.params);
-		// S260 AC 1 (B720): the poll writes and publishes first, asking nothing (`ingestGame` without `mlb`); its extras and
-		// pick are asked after (`askExtras`), once the next alarm is armed, as Savant is.
-		const { mlb: _askedAfter, ...withoutAsk } = this.deps;
-		const written = await ingestGame(withoutAsk, {
+		// S260 AC 1 (B720): the poll writes and publishes first, asking none of the game's extras (`askExtras: false`; a
+		// first-stored game's venue drawing is still asked with the write, S105); its extras and pick are asked after
+		// (`askExtras`), once the next alarm is armed, as Savant is.
+		const written = await ingestGame(this.deps, {
 			...game,
 			fetchedAt: now.toISOString(),
 			windowMode: inWindow ? "active" : "cache",
-		}, feedTime);
+		}, feedTime, {
+			askExtras: false,
+		});
 		const {
 			snapshot, state, changed, stateChanged,
 		} = written;
