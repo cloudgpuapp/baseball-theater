@@ -7,6 +7,10 @@
  *
  * `beforeWrite` runs before every write is passed on, so a test can seed another writer's version between a read and
  * a write (S216 AC 1's refused-write case).
+ *
+ * S260: the games store's mark statements (`markLateAsksOwed`, `clearLateAsksOwed`, AC 2) are writes keyed `mark:<gamePk>`,
+ * so a later read of the game itself is no read-back, and the marked-game lookup (`claimLateAsksOwed`) a keyless write;
+ * the extras repair cursor (`extrasRepair`, AC 4), when composed, is counted too, each of its two statements a round trip.
  */
 import type { IngestDeps } from "../services/ingest.js";
 
@@ -24,6 +28,7 @@ const PREFIX = {
 	games: "game",
 	gameStates: "state",
 	projections: "proj",
+	extrasRepair: "repair",
 } as const;
 
 type Repo = keyof typeof PREFIX;
@@ -60,6 +65,12 @@ function keysOf(repo: Repo, method: string, args: unknown[]): { kind: "read" | "
 			return {
 				kind: "write",
 				keys: [keyOfValue(args[0])],
+			};
+		case "markLateAsksOwed":
+		case "clearLateAsksOwed":
+			return {
+				kind: "write",
+				keys: (args[0] as readonly unknown[]).map((gamePk) => `mark:${String(gamePk)}`),
 			};
 		case "upsertMany":
 		case "write":
@@ -138,10 +149,10 @@ function counted<T extends object>(repo: T, name: Repo, log: RoundTripLog): T
 }
 
 /**
- * `deps` with its four stores counted in a new log: what a test hands the read path. The originals stay unwrapped, so
+ * `deps` with its four stores (and its extras repair cursor, S260) counted in a new log: what a test hands the read path. The originals stay unwrapped, so
  * a test can seed or inspect them without counting.
  */
-export function countingDeps<D extends Pick<IngestDeps, Repo>>(deps: D): { deps: D;
+export function countingDeps<D extends Pick<IngestDeps, Exclude<Repo, "extrasRepair">> & Pick<IngestDeps, "extrasRepair">>(deps: D): { deps: D;
 	log: RoundTripLog; }
 {
 	const log = new RoundTripLog();
@@ -152,6 +163,9 @@ export function countingDeps<D extends Pick<IngestDeps, Repo>>(deps: D): { deps:
 			games: counted(deps.games, "games", log),
 			gameStates: counted(deps.gameStates, "gameStates", log),
 			projections: counted(deps.projections, "projections", log),
+			...deps.extrasRepair && {
+				extrasRepair: counted(deps.extrasRepair, "extrasRepair", log),
+			},
 		},
 		log,
 	};

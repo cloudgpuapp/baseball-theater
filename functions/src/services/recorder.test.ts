@@ -36,9 +36,10 @@ import { FixtureMlbStatsClient } from "../adapters/fixtures/mlb.js";
 import {
 	finalStandingsUrl, graphContentRequest, seasonsUrl, springStandingsUrl, standingsUrl, worldSeriesUrl,
 } from "../adapters/http/mlb.js";
+import { BT_USER_AGENT } from "../adapters/http/user-agent.js";
 import { mapStandings } from "../mappers/standings.js";
 import {
-	rawEndpoints, recordEndpoints, recordNormalized, recordRaw, recordStandingsDay, seasonEndpoints, standingsDayEndpoints,
+	rawEndpoints, recordEndpoints, recordNormalized, recordRaw, recordSearch, recordStandingsDay, seasonEndpoints, standingsDayEndpoints,
 } from "./recorder.js";
 
 const FIXTURES = path.resolve(
@@ -480,5 +481,104 @@ describe("fixture recorder", () =>
 			await readFile(path.join(out, `plays-${GAME_PK}.json`), "utf8"),
 		) as AtBat[];
 		expect(plays.length).toBeGreaterThan(0);
+	});
+});
+
+describe("the recorder names BT on every request (S254)", () =>
+{
+	afterEach(() =>
+	{
+		vi.unstubAllGlobals();
+		vi.restoreAllMocks();
+	});
+
+	/** A fake fetch answering `body` and keeping each request's URL and headers. */
+	function sending(body: string): { fetchImpl: typeof fetch;
+		sent: { url: string;
+			headers: Headers }[] }
+	{
+		const sent: { url: string;
+			headers: Headers }[] = [];
+		return {
+			sent,
+			fetchImpl: (async (input: string | URL | Request, init?: RequestInit) =>
+			{
+				sent.push({
+					url: String(input),
+					headers: new Headers(init?.headers),
+				});
+				return new Response(body);
+			}) as unknown as typeof fetch,
+		};
+	}
+
+	it("S254 AC 2: recordEndpoints sends BT_USER_AGENT beside each endpoint's own headers, through a given fetchImpl and the runtime's", async () =>
+	{
+		const endpoints = [
+			{
+				name: "graphql-content-1",
+				...graphContentRequest(1),
+			},
+			{
+				name: "seasons-2027",
+				url: seasonsUrl(2027),
+			},
+		];
+		const given = sending("{}");
+		await recordEndpoints(endpoints, await mkdtemp(path.join(tmpdir(), "bt-ua-")), {
+			fetchImpl: given.fetchImpl,
+		});
+		const runtime = sending("{}");
+		vi.stubGlobal("fetch", runtime.fetchImpl);
+		await recordEndpoints(endpoints, await mkdtemp(path.join(tmpdir(), "bt-ua-")));
+		for (const { sent } of [given, runtime])
+		{
+			expect(sent.map((s) => s.url)).toEqual(endpoints.map((e) => e.url));
+			for (const request of sent)
+			{
+				expect(request.headers.get("user-agent")).toBe(BT_USER_AGENT);
+				expect(request.headers.get("accept")).toBe("application/json");
+			}
+			expect(sent[0]!.headers.get("x-client-name")).toBe("mlb");
+		}
+	});
+
+	it("S254 AC 2: recordSearch sends BT_USER_AGENT, through a given fetchImpl and the runtime's", async () =>
+	{
+		const body = await readFile(path.join(FIXTURES, "search-walk-off.json"), "utf8");
+		const given = sending(body);
+		await recordSearch("walk-off", await mkdtemp(path.join(tmpdir(), "bt-ua-search-")), {
+			fetchImpl: given.fetchImpl,
+		});
+		const runtime = sending(body);
+		vi.stubGlobal("fetch", runtime.fetchImpl);
+		await recordSearch("walk-off", await mkdtemp(path.join(tmpdir(), "bt-ua-search-")));
+		for (const { sent } of [given, runtime])
+		{
+			expect(sent).toHaveLength(1);
+			expect(sent[0]!.headers.get("user-agent")).toBe(BT_USER_AGENT);
+			expect(sent[0]!.headers.get("accept")).toBe("application/json");
+		}
+	});
+
+	it("S254 AC 3: a refused recording is thrown after one request, never asked again, and logged once", async () =>
+	{
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+		let calls = 0;
+		const fetchImpl = (async () =>
+		{
+			calls += 1;
+			return new Response("", {
+				status: 403,
+			});
+		}) as unknown as typeof fetch;
+		await expect(recordEndpoints([{
+			name: "seasons-2027",
+			url: seasonsUrl(2027),
+		}], await mkdtemp(path.join(tmpdir(), "bt-ua-refused-")), {
+			fetchImpl,
+		})).rejects.toThrow("HTTP 403");
+		expect(calls).toBe(1);
+		expect(warn).toHaveBeenCalledTimes(1);
 	});
 });

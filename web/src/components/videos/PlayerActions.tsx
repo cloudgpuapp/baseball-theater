@@ -2,13 +2,11 @@ import {
 	Button, Group, Menu,
 } from "@mantine/core";
 import {
-	IconCheck, IconCopy, IconDownload, IconExternalLink, IconPictureInPicture, IconSettings, IconShare, IconX,
+	IconCheck, IconCopy, IconExternalLink, IconPictureInPicture, IconSettings, IconShare, IconX,
 } from "@tabler/icons-react";
 import type { VideoQuality } from "@bt/domain";
-import { isMlbClipMp4 } from "@bt/domain";
 import type { ReactNode } from "react";
 import { useEffect, useState } from "react";
-import { askDownloadRoute, downloadHref } from "../../pwa/download.js";
 
 /** How long "Copied" (or "Couldn't copy") stays on the copy button, in ms. */
 const COPIED_MS = 2000;
@@ -22,8 +20,7 @@ function ActionButton({
 	component?: "a";
 	href?: string;
 	target?: string;
-	rel?: string;
-	download?: boolean; })
+	rel?: string; })
 {
 	return (
 		<Button variant="subtle" color="gray" size="compact-sm" c="var(--bt-light)" leftSection={icon} {...rest}>
@@ -72,60 +69,21 @@ export function QualityPicker({
 }
 
 /**
- * Whether the service worker controlling this page answers the download route (S151,
- * `askDownloadRoute` in `pwa/download.ts`), asked once on mount and again each time another worker
- * takes control (`controllerchange`), since an older worker still in control under the update
- * prompt would answer the route with the app's page. False until it answers, and where there are no
- * workers. Only the newest question's answer counts, so a slow "no" from the old worker can't hide
- * Download after the new one said yes, and an effect that has been cleaned up (StrictMode mounts
- * twice, `main.tsx`) drops its late answers.
- */
-function useDownloadRoute(): boolean
-{
-	const [ready, setReady] = useState(false);
-	useEffect(() =>
-	{
-		const container = "serviceWorker" in navigator ? navigator.serviceWorker : undefined;
-		if (!container) return;
-		let live = true;
-		let latest = 0;
-		const ask = () =>
-		{
-			const asked = ++latest;
-			setReady(false);
-			void askDownloadRoute(container).then((answer) =>
-			{
-				if (live && asked === latest) setReady(answer);
-			});
-		};
-		ask();
-		container.addEventListener("controllerchange", ask);
-		return () =>
-		{
-			live = false;
-			container.removeEventListener("controllerchange", ask);
-		};
-	}, []);
-	return ready;
-}
-
-/**
  * The player's palette of clickables (owner, 2026-11-12: "video player needs a palette of
  * helpful clickables (copy link, direct link, download, share)"). BT has no page of its own for a single clip (public playback catalogs
  * are out of scope), so every action works on the clip's own video file: `fileUrl`
  * (`fileQuality`: the MP4 playing, or the same cut's MP4 while an HLS stream plays, since a
- * playlist is not something to save, open or send). Only when MLB gave no MP4 of that cut do
+ * playlist is not something to open or send). Only when MLB gave no MP4 of that cut do
  * Copy link, Direct link and Share fall back to the stream.
+ *
+ * There is no Download (S251): S151's button saved MLB's file to the device, a whole condensed game
+ * included, which a legal research note the owner read ranked the highest risk BT carries, and the
+ * owner chose to drop it (2026-11-28: "Let's ditch the download option. We already have the direct
+ * link"). Direct link still opens MLB's own file, where the browser's own save works.
  *
  * - **Copy link** puts that URL on the clipboard and reads "Copied" for two seconds, or
  *   "Couldn't copy" when the browser has no clipboard or refuses the write.
  * - **Direct link** opens the file in a new tab.
- * - **Download** (S151) saves the MP4: a browser ignores `download` on another site's file and just
- *   opens it, so it links to BT's own download route (`downloadHref`), which the service worker
- *   answers by streaming MLB's file through as an attachment. It is drawn only while the worker in
- *   control answers that route (`useDownloadRoute`) and there is an MP4 on MLB's clip hosts
- *   (`fileUrl`, `isMlbClipMp4`): never for a stream alone, and never with no worker, where Direct
- *   link opens the file and the browser's own save works.
  * - **Share** opens the device's share sheet with the title and URL. It is drawn only where the
  *   browser has one (`navigator.share`) that takes this title and URL (`navigator.canShare`, where
  *   the browser has it); elsewhere Copy link already does what a fallback would (owner, 2026-11-23,
@@ -144,7 +102,6 @@ export function PlayerActions({
 	onMiniPlayer?: () => void; })
 {
 	const link = fileUrl ?? url;
-	const downloadReady = useDownloadRoute();
 	const [copy, setCopy] = useState<"idle" | "copied" | "failed">("idle");
 	useEffect(() =>
 	{
@@ -186,11 +143,6 @@ export function PlayerActions({
 			<ActionButton icon={<IconExternalLink size={14} />} component="a" href={link} target="_blank" rel="noopener noreferrer">
 				Direct link
 			</ActionButton>
-			{downloadReady && fileUrl && isMlbClipMp4(fileUrl) ? (
-				<ActionButton icon={<IconDownload size={14} />} component="a" href={downloadHref(fileUrl, title)} download>
-					Download
-				</ActionButton>
-			) : null}
 			{canShare ? (
 				<ActionButton icon={<IconShare size={14} />} onClick={share}>
 					Share

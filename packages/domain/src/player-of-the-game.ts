@@ -118,6 +118,62 @@ export function askedExtraDue(extra: AskedExtra, stored: (Partial<Pick<GameSnaps
 }
 
 /**
+ * Whether a game being written is due `extra` asked of MLB (S260 AC 2, the rule `askDueExtras` used inline before): the game
+ * in hand lacks it and {@link askedExtraDue} says to ask, judged against `stored`, the stored game the caller read (null
+ * when none). One rule for every path that asks the extras kept whole and for {@link lateAsksOwed} (ADR-025).
+ */
+export function extraAskDue(
+	extra: AskedExtra,
+	game: Partial<Pick<GameSnapshot, AskedExtra>> & { status: { codedGameState: string } },
+	stored: Parameters<typeof askedExtraDue>[1],
+): boolean
+{
+	return game[extra] === undefined && askedExtraDue(extra, stored, game.status.codedGameState);
+}
+
+/**
+ * Whether the player of the game is to be asked (S260 AC 2, the guard `withAskedPlayerOfTheGame` used inline before): the
+ * game is due a pick (the feed's `playerOfTheGameDue`, from {@link playerOfTheGameExpected}) and `stored`, the pick already
+ * held, lacks a side ({@link playerOfTheGameComplete}). One rule for every path that asks it and for {@link lateAsksOwed}.
+ */
+export function playerOfTheGameAskDue(due: boolean, stored: PlayerOfTheGame | null | undefined): boolean
+{
+	return due && !playerOfTheGameComplete(stored);
+}
+
+/** Which after-response asks a digest's game owes MLB (S260 AC 2): each extra kept whole, the pick and the play metrics. */
+export type LateAsks = Record<AskedExtra | "playerOfTheGame" | "playMetrics", boolean>;
+
+/**
+ * The after-response asks a digest's game owes (S260 AC 2; B577 moved them after the response), judged once per game after
+ * its batch's write lands, from what `askAfterResponse` is given: `answered`, the game as the read stored and answered it;
+ * `stored`, the snapshot the read began with (null when none), which the extras are judged against, as the game read judges
+ * them; `playerOfTheGameDue`, the feed's word; and `playMetrics`, whether the read owes the game its play metrics (its fetch
+ * got none of its own, and the answered game is the read's own or has none). Each extra by {@link extraAskDue}, the pick by
+ * {@link playerOfTheGameAskDue} over the answered game's pick, so the mark and the asks agree by construction.
+ */
+export function lateAsksOwed(
+	answered: Pick<GameSnapshot, AskedExtra | "playerOfTheGame" | "status">,
+	stored: Parameters<typeof askedExtraDue>[1],
+	playerOfTheGameDue: boolean,
+	playMetrics: boolean,
+): LateAsks
+{
+	return {
+		uniforms: extraAskDue("uniforms", answered, stored),
+		ruleSettings: extraAskDue("ruleSettings", answered, stored),
+		playerOfTheGame: playerOfTheGameAskDue(playerOfTheGameDue, answered.playerOfTheGame),
+		playMetrics,
+	};
+}
+
+/** Whether `asks` ({@link lateAsksOwed}) holds any ask at all: a game owing none is never marked and asks nothing late. */
+export function owesLateAsk(asks: LateAsks): boolean
+{
+	return asks.uniforms || asks.ruleSettings || asks.playerOfTheGame || asks.playMetrics;
+}
+
+/**
  * The last at-bat a game's play metrics reach (its highest `atBatIndex`; -1 for none), read off the last entry since
  * the mapper sorts them by at-bat (`mapPlayMetrics`). How a late write over another writer's snapshot (B577 review,
  * `lateAdditions` in ingest) tells a fuller set from one carried over an older feed: only a set reaching a later at-bat

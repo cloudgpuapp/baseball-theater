@@ -51,7 +51,11 @@ export const DATA_CLASSIFICATION = {
 		},
 		InMemoryGameRepository: {
 			kind: "none",
-			why: "MLB game snapshots; no user data",
+			why: "MLB game snapshots, and the mark of a game owing its after-response asks (S260); no user data",
+		},
+		InMemoryExtrasRepairRepository: {
+			kind: "none",
+			why: "the extras repair walk's cursor over stored MLB games and its give-up counts (S260); no user data",
 		},
 		InMemoryOwedEdgePurgeRepository: {
 			kind: "none",
@@ -108,7 +112,11 @@ export const DATA_CLASSIFICATION = {
 		},
 		PostgresGameRepository: {
 			kind: "none",
-			why: "MLB game snapshots; no user data",
+			why: "MLB game snapshots, and per game (late_asks_owed_at) when a digest marked it as owing its after-response asks, S260; no user data",
+		},
+		PostgresExtrasRepairRepository: {
+			kind: "none",
+			why: "the extras repair walk's cursor over stored MLB games and its give-up counts (S260); no user data",
 		},
 		PostgresOwedEdgePurgeRepository: {
 			kind: "none",
@@ -178,7 +186,11 @@ export const DATA_CLASSIFICATION = {
 		},
 		games: {
 			kind: "none",
-			why: "MLB game snapshots; no user data",
+			why: "MLB game snapshots, and per game (late_asks_owed_at) when a digest marked it as owing its after-response asks, S260; no user data",
+		},
+		extras_repair: {
+			kind: "none",
+			why: "one row: the extras repair walk's position over stored MLB games (before_date, before_game_pk), whether it ended (done), its give-up counts (state) and until when a tick holds it (lease_until), S260; no user data",
 		},
 		game_projections: {
 			kind: "none",

@@ -41,7 +41,7 @@ export function mapGameRuleSettings(response: GameRuleSettingsResponse): GameRul
 
 /**
  * The game with its rule settings attached (S100), or as it is when there are none: the field is only ever present with
- * a value, so a game with none hashes as before. Ingest attaches an asked answer here (`withAskedExtras`).
+ * a value, so a game with none hashes as before. Ingest asks it with `askDueExtras` (after its write or response, S260) and stores the answer on the game.
  */
 export function withGameRuleSettings(game: Unversioned<GameSnapshot>, ruleSettings: GameRuleSetting[] | null): Unversioned<GameSnapshot>
 {

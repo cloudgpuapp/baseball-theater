@@ -22,7 +22,8 @@ import type { ScheduleRepository } from "@bt/ports";
 import { FixtureMlbStatsClient } from "../fixtures/mlb.js";
 import { memoryScheduleStores } from "../memory/repos.js";
 import {
-	describeClipEngagementContract, describeGameHighlightContract, describeGameRecheckContract, describeGameStateContract, describeOwedEdgePurgeContract,
+	describeClipEngagementContract, describeGameHighlightContract, describeExtrasRepairContract, describeGameRecheckContract, describeGameStateContract,
+	describeLateAsksMarkContract, describeOwedEdgePurgeContract,
 	describePlayerIdContract, describeServedBaseContract,
 } from "../repository-contract.js";
 import { contractGame, describeStorageContract } from "../storage-contract.js";
@@ -30,6 +31,7 @@ import type { PostgresDb } from "./repos.js";
 import {
 	PostgresClipEngagementRepository,
 	PostgresDeletionLog,
+	PostgresExtrasRepairRepository,
 	PostgresOwedEdgePurgeRepository,
 	PostgresGameProjectionRepository,
 	PostgresGameRepository,
@@ -49,7 +51,7 @@ const migrated = migrate(db as Parameters<typeof migrate>[0], {
 });
 
 /** Every table the migrations create, emptied between cases. */
-const TABLES = ["schedule_days", "game_states", "schedule_months", "game_rechecks", "owed_edge_purges", "games", "game_projections", "replay_artifacts", "venue_fields", "identity_links", "entitlements", "users", "account_settings", "deletion_log", "player_ids", "player_register_files", "clip_engagement"];
+const TABLES = ["schedule_days", "game_states", "schedule_months", "game_rechecks", "owed_edge_purges", "games", "game_projections", "replay_artifacts", "venue_fields", "identity_links", "entitlements", "users", "account_settings", "deletion_log", "player_ids", "player_register_files", "clip_engagement", "extras_repair"];
 
 /** Empties every table, after the migrations have run. */
 function emptied(): Promise<unknown>
@@ -453,3 +455,15 @@ describe("rows stored before S209 (PGlite)", () =>
 		expect(columns.rows.map((row) => row.column_name)).not.toContain("stats_provider_choice");
 	});
 });
+
+// S260 AC 2 and AC 4: the late asks mark and the extras repair cursor, on PGlite with the committed migrations.
+describeLateAsksMarkContract("PostgresGameRepository", () => gated(new PostgresGameRepository(db), emptied()), contractGame);
+describeExtrasRepairContract("PostgresExtrasRepairRepository", () =>
+{
+	const ready = emptied();
+	return {
+		games: gated(new PostgresGameRepository(db), ready),
+		gameStates: gated(new PostgresGameStateRepository(db), ready),
+		repair: gated(new PostgresExtrasRepairRepository(db), ready),
+	};
+}, contractGame);

@@ -8,6 +8,7 @@
  * Highlights come from the content endpoint (`/api/v1/game/{gamePk}/content`);
  * the live feed hydrate carries no playback URLs. Beside MLB's hosts it reads
  * Baseball Savant's game feed on Savant's own host (S103, `fetchSavantGameFeed`).
+ * Every request names BT (`BT_USER_AGENT`, S254; `./user-agent.ts`).
  */
 import type {
 	FetchedGame,
@@ -65,6 +66,7 @@ import { mapScheduleRange, mapScheduleResponse } from "../../mappers/schedule.js
 import { mapSeasonCalendar } from "../../mappers/season-calendar.js";
 import { mapGameUniforms } from "../../mappers/uniforms.js";
 import { mapGameRuleSettings } from "../../mappers/rule-settings.js";
+import { withBtUserAgent } from "./user-agent.js";
 
 const DEFAULT_BASE_URL = "https://statsapi.mlb.com";
 
@@ -213,7 +215,7 @@ export function venueFieldUrl(venueId: number, baseUrl = SAVANT_BASE_URL): strin
 
 /**
  * The uniforms each team wore in one game (S101), on the Stats API. `fetchGame` never asks it (a value settled before
- * first pitch, asked by ingest off the fetch path: `withAskedExtras`). The recorder (S14) records the same URL.
+ * first pitch, asked by ingest off the fetch path: `askDueExtras`). The recorder (S14) records the same URL.
  */
 export function gameUniformsUrl(gamePk: number, baseUrl = DEFAULT_BASE_URL): string
 {
@@ -223,7 +225,7 @@ export function gameUniformsUrl(gamePk: number, baseUrl = DEFAULT_BASE_URL): str
 /**
  * The rules a game was played under (S100): the live feed filtered to its `ruleSettings` hydrate, a few kilobytes on the
  * Stats API. A request of its own, not a hydrate on `fetchGame`'s live feed: the settings are fixed before first pitch,
- * so ingest asks them off the fetch path while none is stored (`withAskedExtras`), and no live poll carries them again.
+ * so ingest asks them off the fetch path while none is stored (`askDueExtras`), and no live poll carries them again.
  * The recorder (S14) records the same URL.
  */
 export function gameRuleSettingsUrl(gamePk: number, baseUrl = DEFAULT_BASE_URL): string
@@ -320,19 +322,31 @@ const SCHEDULE_RANGE_CONCURRENCY = 5;
  */
 export const PLAY_METRICS_LIMIT_MS = 750;
 
+/** What an {@link HttpMlbStatsClient} is built with; every part optional. Whatever fetch it is given, BT's User-Agent is added (S254). */
 export interface HttpMlbStatsClientOptions {
 	baseUrl?: string;
 	/** Baseball Savant's host (S103), its own base URL; `SAVANT_BASE_URL` when absent. */
 	savantBaseUrl?: string;
-	/** Injected in tests; defaults to global `fetch`. */
+	/** Injected in tests and by the backfill (`PoliteFetch`); defaults to global `fetch`. Either way BT's User-Agent is added (S254). */
 	fetchImpl?: typeof fetch;
 	now?: () => Date;
 }
 
+/**
+ * BT's one reader of MLB's hosts and Savant's (S12 onward): each method asks one source and maps its answer into BT's
+ * types. Every request it sends names BT (`BT_USER_AGENT`, S254), and a refusal is never retried or rerouted.
+ */
 export class HttpMlbStatsClient implements MlbStatsClient, MlbGameSources, PlayerXrefSource
 {
 	private readonly baseUrl: string;
 	private readonly savantBaseUrl: string;
+	/**
+	 * Every request this client sends, to MLB's hosts and Savant's alike (S254): the given `fetchImpl` (the backfill's
+	 * `PoliteFetch`, a test's fake) or the runtime's `fetch`, built through `withBtUserAgent` once, here, so each one says
+	 * `User-Agent: BT_USER_AGENT` and a refusal (401, 403, 451) is logged once per host for this client. A refusal is
+	 * answered as it is: no method retries it with other headers, another host or another path, because getting around
+	 * a block is what BT's terms rule out (`docs/v3/SAVANT-DATA.md` § Terms of use).
+	 */
 	private readonly fetchImpl: typeof fetch;
 	private readonly now: () => Date;
 
@@ -340,7 +354,7 @@ export class HttpMlbStatsClient implements MlbStatsClient, MlbGameSources, Playe
 	{
 		this.baseUrl = options.baseUrl ?? DEFAULT_BASE_URL;
 		this.savantBaseUrl = options.savantBaseUrl ?? SAVANT_BASE_URL;
-		this.fetchImpl = options.fetchImpl ?? ((input, init) => fetch(input, init));
+		this.fetchImpl = withBtUserAgent(options.fetchImpl ?? ((input, init) => fetch(input, init)));
 		this.now = options.now ?? (() => new Date());
 	}
 

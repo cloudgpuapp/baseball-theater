@@ -72,13 +72,13 @@ export interface MlbStatsClient {
 	fetchPlayerOfTheGame(gamePk: number): Promise<PlayerOfTheGame | null>;
 	/**
 	 * The uniforms each team wore (S101), mapped; null when the call fails or lists none. `fetchGame` never asks it:
-	 * ingest does, off the fetch path, while none is stored (`askedExtraDue`, `withAskedExtras`).
+	 * ingest does, off the fetch path, while none is stored (`askedExtraDue`, `askDueExtras`).
 	 */
 	fetchGameUniforms(gamePk: number): Promise<GameUniforms | null>;
 	/**
 	 * The rules the game was played under (S100), the strike zone its ABS challenges were judged against among them,
 	 * mapped; null when the call fails or lists none. `fetchGame` never asks it: ingest does, off the fetch path, while
-	 * none is stored, as it asks the uniforms (`askedExtraDue`, `withAskedExtras`).
+	 * none is stored, as it asks the uniforms (`askedExtraDue`, `askDueExtras`).
 	 */
 	fetchGameRuleSettings(gamePk: number): Promise<GameRuleSetting[] | null>;
 	/**
@@ -103,8 +103,9 @@ export interface MlbStatsClient {
 	/** A season's spring training standings as of `date` (S128); empty before its first spring game is final. */
 	fetchSpringStandings(season: number, date: string): Promise<StandingsSnapshot>;
 	/**
-	 * One season's calendar — its first spring game and its last postseason game (S111) — or
-	 * null when MLB has not published the season. Rejects when it can't be had (MLB unreachable
+	 * One season's calendar — its first spring game (or, for a season MLB gives no spring dates
+	 * for, its first regular-season day; S155) and its last postseason game (S111) — or null when
+	 * MLB has not published the season. Rejects when it can't be had (MLB unreachable
 	 * or erroring), so a caller can tell unreachable from unpublished (S128 standings); callers
 	 * that treat both alike catch the rejection as null.
 	 */

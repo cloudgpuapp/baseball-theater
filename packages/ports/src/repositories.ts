@@ -7,7 +7,8 @@
  * the stored one is a no-op (ADR-022 apply-if-newer).
  */
 import type {
-	AccountSettings, ClipViewEvent, GameProjection, GameRecheckCandidate, GameSnapshot, GameStateFields, GameStateRow, ScheduleDayTally, ScheduleMonthCheck, StoredScheduleDay,
+	AccountSettings, ClipViewEvent, ExtrasHeld, ExtrasRepairState, GameProjection, GameRecheckCandidate, GameSnapshot, GameStateFields, GameStateRow, ScheduleDayTally,
+	ScheduleMonthCheck, StoredScheduleDay,
 } from "@bt/domain";
 import type { ReplayPatchEntry } from "@bt/mlb-api";
 
@@ -100,6 +101,10 @@ export interface GameStateRepository {
 	write(rows: readonly GameStateRow[]): Promise<number[]>;
 }
 
+/**
+ * Stored game snapshots (`games`), versioned (ADR-022), with the records kept beside each game outside its document: the
+ * recent-game re-check's (S212) and, since S260, the mark of a game owing its after-response asks.
+ */
 export interface GameRepository {
 	getByPk(gamePk: number): Promise<GameSnapshot | null>;
 	/**
@@ -147,6 +152,54 @@ export interface GameRepository {
 	 * holds until `claimedAt` plus the lease (as `holdScheduleMonth`, S194).
 	 */
 	holdGameRecheck(gamePk: number, claimedAt: string): Promise<void>;
+	/**
+	 * Marks `gamePks` as owing their after-response asks at `at` (an ISO instant), in one statement (S260 AC 2): a digest
+	 * sets it before its response for each past, finished game it fetched that owes any, so a game whose follow-up is cut
+	 * off is asked once more by the extras repair pass. The mark lives beside the game's document, never in it: setting it
+	 * touches neither `version` nor `document`, and the versioned writes (`upsert`, `upsertMany`) never touch it.
+	 */
+	markLateAsksOwed(gamePks: readonly number[], at: string): Promise<void>;
+	/**
+	 * Clears the mark of `gamePks` in one statement (S260 AC 2), touching nothing else of their rows, but only where it is
+	 * still `at`, the mark its caller set or claimed (S260 review): a game marked again after that (a later digest's mark,
+	 * whose follow-up may yet be cut off) keeps its newer mark.
+	 */
+	clearLateAsksOwed(gamePks: readonly number[], at: string): Promise<void>;
+	/**
+	 * The marked-game lookup (S260 AC 2), one statement over the marked rows alone, oldest mark first: claims the oldest
+	 * game whose mark is at least `LATE_ASKS_CLAIM_LEASE_MS` older than `at` by moving its mark to `at`, and returns its
+	 * gamePk, or null when none is. So two racing callers never claim one game, a mark a digest set moments ago waits
+	 * for that digest's own after-response work, and a claim whose clear never comes lapses after the lease.
+	 */
+	claimLateAsksOwed(at: string): Promise<number | null>;
+}
+
+/** The extras repair walk's position (S260 AC 4): before which game it goes on, null before it starts, and its state. */
+export type ExtrasRepairCursor = {
+	/** The walk goes on with games before this official date and gamePk (both null: from the cutoff, inclusive). */
+	beforeDate: string | null;
+	beforeGamePk: number | null;
+	state: ExtrasRepairState;
+};
+
+/**
+ * The extras repair pass's cursor (S260 AC 4): one row of its own, read and claimed together with the next games to look
+ * at, then moved, so a tick costs two statements here and two ticks never walk the same games.
+ */
+export interface ExtrasRepairRepository {
+	/**
+	 * One statement: claims the walk until `until` (an ISO instant) when it hasn't ended and no claim holds at `now`, and
+	 * returns its cursor with up to `limit` stored games whose official date is at or before `cutoff` and which come before
+	 * the cursor, newest first (official date, then gamePk, descending), each as `ExtrasHeld` (never its document). Null
+	 * when the walk has ended or another tick holds it.
+	 */
+	claimAndScan(now: string, until: string, cutoff: string, limit: number): Promise<{ cursor: ExtrasRepairCursor;
+		games: ExtrasHeld[]; } | null>;
+	/**
+	 * One statement: moves the cursor to `cursor`, ends the walk when `done`, and frees the claim, only while the claim
+	 * taken until `until` still holds. False when it no longer does (it lapsed and another tick took the walk).
+	 */
+	move(until: string, cursor: ExtrasRepairCursor, done: boolean): Promise<boolean>;
 }
 
 /** The five projected store documents per game; versioned by `header.version`. */

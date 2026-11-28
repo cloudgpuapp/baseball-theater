@@ -39,6 +39,7 @@ import {
 	PostgresPlayerIdRepository,
 	PostgresSettingsRepository,
 	PostgresUserRepository,
+	PostgresExtrasRepairRepository,
 	PostgresVenueFieldRepository,
 } from "./adapters/postgres/repos.js";
 import type { GameIngestNamespace } from "./game-ingest-object.js";
@@ -207,6 +208,8 @@ export function createWorkerApp(env: WorkerEnv, db: PostgresDb, options: WorkerA
 		gameStates,
 		// S105: each venue's field drawing, asked by a game's first write and served by the venue field route.
 		venueFields: new PostgresVenueFieldRepository(db),
+		// S260 AC 4: the extras repair pass's cursor, which the cron's `extras-repair` job walks.
+		extrasRepair: new PostgresExtrasRepairRepository(db),
 		// One coordinator per isolate: stale out-of-window reads refresh single-flighted.
 		refresh: new RefreshCoordinator(),
 		edgePurge: edgePurgeFor(env, options.fetch, new PostgresOwedEdgePurgeRepository(db)),

@@ -12,10 +12,10 @@ import {
 
 describe("Postgres schema (S50)", () =>
 {
-	it("games: a GIN index on the document and a btree on the day (listByDate)", () =>
+	it("games: a GIN index on the document and a btree on the day (listByDate), and (S260) a partial btree on the marked rows", () =>
 	{
 		const indexes = getTableConfig(games).indexes.map((i) => [i.config.name, i.config.method]);
-		expect(indexes).toEqual([["games_official_date", "btree"], ["games_document_gin", "gin"]]);
+		expect(indexes).toEqual([["games_official_date", "btree"], ["games_document_gin", "gin"], ["games_late_asks_owed", "btree"]]);
 	});
 
 	it("identity links: keyed by (provider, subject), looked up by uid", () =>

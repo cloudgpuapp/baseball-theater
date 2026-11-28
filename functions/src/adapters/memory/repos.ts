@@ -1,10 +1,10 @@
 import type {
-	AccountSettings, ClipViewEvent, Entitlements, GameProjection, GameRecheckCandidate, GameSnapshot, GameStateFields, GameStateRow, PatronTier, ScheduleDayTally,
+	AccountSettings, ClipViewEvent, Entitlements, ExtrasHeld, GameProjection, GameRecheckCandidate, GameSnapshot, GameStateFields, GameStateRow, PatronTier, ScheduleDayTally,
 	ScheduleMonthCheck,
 	StoredScheduleDay, UserProfile,
 } from "@bt/domain";
 import {
-	contentHash, downloadExpired, entitlementsForTier, GAME_RECHECK_CLAIM_LEASE_MS, PERSON_ID_MAX,
+	contentHash, downloadExpired, entitlementsForTier, GAME_RECHECK_CLAIM_LEASE_MS, LATE_ASKS_CLAIM_LEASE_MS, PERSON_ID_MAX,
 	SCHEDULE_MONTH_CLAIM_LEASE_MS, SCHEDULE_MONTH_REFRESH_INTERVAL_MS, scheduleDayTally,
 } from "@bt/domain";
 import type {
@@ -12,6 +12,8 @@ import type {
 	ClipEngagementRow,
 	DataDownload,
 	ExportStore,
+	ExtrasRepairCursor,
+	ExtrasRepairRepository,
 	GameProjectionRepository,
 	GameRepository,
 	GameStateRepository,
@@ -309,11 +311,14 @@ export function memoryScheduleStores(): { schedules: InMemoryScheduleRepository;
 
 /**
  * Game snapshots in memory. Given the game-state store beside it (`gameStates`), its re-check read (S212 AC 5) serves
- * each game's status from its row, as the Postgres statement joins `game_states`; without one, from the snapshot.
+ * each game's status from its row, as the Postgres statement joins `game_states`; without one, from the snapshot. Each
+ * game's mark of owed late asks (S260) is kept apart from its snapshot, as the Postgres adapter keeps it beside the document.
  */
 export class InMemoryGameRepository implements GameRepository
 {
 	private readonly store = new VersionedMemoryStore<number, GameSnapshot>((g) => g.version);
+	/** Each game's mark (S260 AC 2), the Postgres adapter's `late_asks_owed_at`. */
+	private readonly marks = new Map<number, string>();
 	/** Each game's re-check record (S212 AC 5), the Postgres adapter's `game_rechecks` rows. */
 	private readonly rechecks = new Map<number, { checkedAt: string | null;
 		claimedAt: string | null; }>();
@@ -426,10 +431,122 @@ export class InMemoryGameRepository implements GameRepository
 		});
 	}
 
+	/** S260 AC 2: the mark beside each game, outside its snapshot (the Postgres adapter's `late_asks_owed_at`). */
+	async markLateAsksOwed(gamePks: readonly number[], at: string): Promise<void>
+	{
+		for (const gamePk of gamePks)
+		{
+			if (this.store.get(gamePk)) this.marks.set(gamePk, at);
+		}
+	}
+
+	/** Clears the marks of `gamePks` still at `at` (the Postgres adapter's rule). */
+	async clearLateAsksOwed(gamePks: readonly number[], at: string): Promise<void>
+	{
+		for (const gamePk of gamePks)
+		{
+			if (this.marks.get(gamePk) === at) this.marks.delete(gamePk);
+		}
+	}
+
+	/** The oldest mark at least `LATE_ASKS_CLAIM_LEASE_MS` older than `at`, moved to `at` (the Postgres adapter's rule). */
+	async claimLateAsksOwed(at: string): Promise<number | null>
+	{
+		const cutoff = new Date(Date.parse(at) - LATE_ASKS_CLAIM_LEASE_MS).toISOString();
+		const oldest = [...this.marks].filter(([, mark]) => mark <= cutoff).sort(([, a], [, b]) => (a < b ? -1 : a > b ? 1 : 0))[0];
+		if (!oldest) return null;
+		this.marks.set(oldest[0], at);
+		return oldest[0];
+	}
+
+	/** The mark of `gamePk`, if any (tests; no port reads it). */
+	lateAsksOwedAt(gamePk: number): string | undefined
+	{
+		return this.marks.get(gamePk);
+	}
+
+	/** Every stored snapshot, for the in-memory extras repair cursor's scan (S260 AC 4). */
+	snapshots(): GameSnapshot[]
+	{
+		return this.store.values();
+	}
+
 	clear(): void
 	{
 		this.store.clear();
 		this.rechecks.clear();
+		this.marks.clear();
+	}
+}
+
+/**
+ * The extras repair cursor in memory (S260 AC 4), under the Postgres adapter's rules (`extras_repair`): its scan reads
+ * `games`' snapshots for what `ExtrasHeld` says of each, as the Postgres statement reads them out of the documents.
+ */
+export class InMemoryExtrasRepairRepository implements ExtrasRepairRepository
+{
+	private cursor: ExtrasRepairCursor & { done: boolean;
+		leaseUntil: string | null; } = {
+		beforeDate: null,
+		beforeGamePk: null,
+		state: {
+			sources: {},
+		},
+		done: false,
+		leaseUntil: null,
+	};
+
+	/** `gameStates`, when given, serves each game's status from its row, as the Postgres scan joins `game_states`. */
+	constructor(private readonly games: InMemoryGameRepository, private readonly gameStates?: InMemoryGameStateRepository) {}
+
+	async claimAndScan(now: string, until: string, cutoff: string, limit: number): Promise<{ cursor: ExtrasRepairCursor;
+		games: ExtrasHeld[]; } | null>
+	{
+		if (this.cursor.done || (this.cursor.leaseUntil !== null && this.cursor.leaseUntil > now)) return null;
+		this.cursor.leaseUntil = until;
+		const { beforeDate, beforeGamePk } = this.cursor;
+		const before = (game: GameSnapshot) => beforeDate === null
+			? game.officialDate <= cutoff
+			: game.officialDate < beforeDate || (game.officialDate === beforeDate && game.gamePk < (beforeGamePk ?? 0));
+		const rows = new Map((this.gameStates ? await this.gameStates.getMany(this.games.snapshots().map((game) => game.gamePk)) : []).map((row) => [row.gamePk, row]));
+		const games = this.games.snapshots().filter(before)
+			.sort((a, b) => (a.officialDate === b.officialDate ? b.gamePk - a.gamePk : a.officialDate < b.officialDate ? 1 : -1))
+			.slice(0, limit)
+			.map((game) => ({
+				gamePk: game.gamePk,
+				officialDate: game.officialDate,
+				codedGameState: rows.get(game.gamePk)?.state.status.codedGameState ?? game.status.codedGameState,
+				uniforms: game.uniforms !== undefined,
+				ruleSettings: game.ruleSettings !== undefined,
+				pickMedia: game.playerOfTheGame?.media !== undefined,
+				pickFan: game.playerOfTheGame?.fan !== undefined,
+				playMetrics: game.playMetrics !== undefined,
+			}));
+		return {
+			cursor: structuredClone({
+				beforeDate,
+				beforeGamePk,
+				state: this.cursor.state,
+			}),
+			games,
+		};
+	}
+
+	async move(until: string, cursor: ExtrasRepairCursor, done: boolean): Promise<boolean>
+	{
+		if (this.cursor.leaseUntil !== until) return false;
+		this.cursor = {
+			...structuredClone(cursor),
+			done,
+			leaseUntil: null,
+		};
+		return true;
+	}
+
+	/** Whether the walk has ended (tests; no port reads it). */
+	get done(): boolean
+	{
+		return this.cursor.done;
 	}
 }
 

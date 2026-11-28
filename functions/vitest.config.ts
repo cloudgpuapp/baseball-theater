@@ -59,6 +59,8 @@ export default defineConfig({
 				// functions 96.43, statements 97.25.
 				// Raised 2026-11-23 by S194 (the schedule month record, refresh and versioned month route, with earlier lag
 				// folded in): lines 98.04, functions 97.09, statements 98.04.
+				// Measured 2026-11-28 by S260 (the extras' after-write asks, the late-asks mark, the extras repair pass): lines
+				// 98.19, functions 97.5, branches 94.74, statements 98.19; no floor rises a whole percent, so all four stay.
 				lines: 98,
 				functions: 97,
 				// Raised 2026-10-29 by S87 (deletion cookie and cookie-law tests): branches 87.18.

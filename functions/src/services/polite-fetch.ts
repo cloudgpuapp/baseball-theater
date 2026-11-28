@@ -9,9 +9,15 @@
  * retried for as long as it takes, so a day is never given up because MLB asked us to slow
  * down; a 5xx or a dropped connection is retried {@link RETRY_ATTEMPTS} times and then
  * answered as it is, so a host that always errors on old games can't stall the walk.
+ * Every other status is answered as it is on the first try, a refusal among them (401, 403,
+ * 451; S254): asking again after MLB has said no would be getting around a block, which BT's
+ * terms rule out (`docs/v3/SAVANT-DATA.md` § Terms of use), and no back-off follows one, so the
+ * walk keeps its normal pace.
  *
  * The backfill hands this to `HttpMlbStatsClient` as its `fetchImpl`, so the adapter's own
- * requests are what is paced. The clock is injected, so the tests run on a fake one.
+ * requests are what is paced; the client adds BT's User-Agent (`withBtUserAgent`) before a
+ * request reaches this, and the headers are passed through unchanged. The clock is injected,
+ * so the tests run on a fake one.
  */
 import { yearsBefore } from "@bt/domain";
 
