@@ -24,8 +24,9 @@ import type { DurableStore } from "./hub-leases.js";
 import { HubLeases } from "./hub-leases.js";
 import type { IngestDeps } from "./ingest.js";
 import { servedGame } from "./game-state.js";
-import { ingestGame, refreshTodaysWindow } from "./ingest.js";
-import { withAskedPlayerOfTheGame } from "./player-of-the-game.js";
+import {
+	ingestGame, refreshTodaysWindow, storeExtrasAfterWrite,
+} from "./ingest.js";
 import { pullSavant, SAVANT_LIMIT_MS } from "./savant-ingest.js";
 
 /** Durable Object storage with its alarm (`state.storage`). */
@@ -56,8 +57,8 @@ const ACTIVE_KEY = "activeAt";
 const POTG_COMPLETE_KEY = "potgComplete";
 /**
  * Set once this run has polled the game as final (S101 review), whatever that poll's asks of the extras kept whole (the
- * uniforms, and S100's rule settings) answered: later polls of the final trail write without asking (`ingestGame`
- * without `mlb`), so a final game MLB lists neither for is asked once per run, not on every poll of its trail; the
+ * uniforms, and S100's rule settings) answered: later polls of the final trail ask neither (`askExtras`, S260: every poll
+ * writes without asking its extras and asks them after), so a final game MLB lists neither for is asked once per run, not on every poll of its trail; the
  * week-long re-check (`recheckDueGame`) covers later tries. Live polls before then ask only on a status change
  * (`askedExtraDue`). Cleared with the game's other keys when the run ends. Its stored name predates S100, kept so an
  * object mid-run across the deploy still finds (and clears) it.
@@ -68,6 +69,10 @@ const SAVANT_AT_KEY = "savantAt";
 /** Set once this run has made its one Savant pull after the final (S103). Cleared when the run ends. */
 const SAVANT_FINAL_KEY = "savantFinal";
 
+/**
+ * One game's ingest object's work (see the module comment): `ensureRunning` from the cron, `alarm` for each poll, which
+ * writes and publishes before it asks the game's extras (S260) or pulls Savant (S103).
+ */
 export class GameIngest
 {
 	readonly hubs: HubLeases;
@@ -120,11 +125,6 @@ export class GameIngest
 		{
 			// The whole game, its playMetrics waited for (S216 AC 5): a poll never stores a game without them for being slow.
 			fetched = await wholeFetchedGame(await this.deps.mlb.fetchGame(gamePk));
-			// S99: a due game's pick, asked between the fetch and the write (bounded by PLAY_METRICS_LIMIT_MS), so a poll
-			// stays one versioned write and one publish; never once both sides are stored. The key needs both, so a game MLB
-			// never gives a fan pick is asked again, one bounded request, on every final-trail poll until its run ends (the
-			// cold read likewise asks again on each refresh of a game whose stored pick has only one side).
-			if (!await this.storage.get<boolean>(POTG_COMPLETE_KEY)) fetched = await withAskedPlayerOfTheGame(this.deps.mlb, fetched, undefined);
 		}
 		catch
 		{
@@ -139,17 +139,19 @@ export class GameIngest
 			...game,
 			suspendedAt,
 		}, now, this.params);
-		// S101 review: once this run has polled the game as final, its writes ask no extras (`EXTRAS_ASKED_KEY`).
-		const { mlb: _noExtrasAsk, ...withoutAsk } = this.deps;
-		const {
-			snapshot, state, changed, stateChanged,
-		} = await ingestGame(await this.storage.get<boolean>(EXTRAS_ASKED_KEY) ? withoutAsk : this.deps, {
+		// S260 AC 1 (B720): the poll writes and publishes first, asking none of the game's extras (`askExtras: false`; a
+		// first-stored game's venue drawing is still asked with the write, S105); its extras and pick are asked after
+		// (`askExtras`), once the next alarm is armed, as Savant is.
+		const written = await ingestGame(this.deps, {
 			...game,
 			fetchedAt: now.toISOString(),
 			windowMode: inWindow ? "active" : "cache",
-		}, feedTime);
-		if (playerOfTheGameComplete(snapshot.playerOfTheGame)) await this.storage.put(POTG_COMPLETE_KEY, true);
-		if (isFinalStatus(game.status.codedGameState)) await this.storage.put(EXTRAS_ASKED_KEY, true);
+		}, feedTime, {
+			askExtras: false,
+		});
+		const {
+			snapshot, state, changed, stateChanged,
+		} = written;
 		// S150 AC 6: the served game (status and linescore from its one stored state), as the HTTP read and the hub's first send serve it.
 		// S149 AC 2: a mend (the row changed under an unchanged snapshot) is published too, so a day hub pushes its day.
 		if (changed || stateChanged || !inWindow) await this.publishToHubs(servedGame(snapshot, state, now), now);
@@ -165,9 +167,11 @@ export class GameIngest
 		if (inWindow)
 		{
 			await this.storage.setAlarm(now.getTime() + this.params.intervalMs);
+			await this.askExtras(written, fetched.playerOfTheGameDue ?? false, now);
 			if (savantDue) await this.pullSavant(gamePk, isFinalStatus(game.status.codedGameState), now);
 			return;
 		}
+		await this.askExtras(written, fetched.playerOfTheGameDue ?? false, now);
 		if (savantDue) await this.pullSavant(gamePk, isFinalStatus(game.status.codedGameState), now);
 		await this.storage.deleteAlarm();
 		await this.storage.delete(GAME_KEY);
@@ -176,6 +180,36 @@ export class GameIngest
 		await this.storage.delete(EXTRAS_ASKED_KEY);
 		await this.storage.delete(SAVANT_AT_KEY);
 		await this.storage.delete(SAVANT_FINAL_KEY);
+	}
+
+	/**
+	 * The poll's after-write asks (S260 AC 1, B720; S99, S101, S100): the game's uniforms and rule settings while this run
+	 * hasn't polled it as final (`EXTRAS_ASKED_KEY`), and its pick while it is due one and this run hasn't stored both
+	 * sides (`POTG_COMPLETE_KEY`), each judged against the stored game the write read (`storeExtrasAfterWrite`, within
+	 * `LATE_ASK_LIMIT_MS`, so an ask queued behind the object's other requests isn't dropped before it is sent). A late
+	 * write is published as the game's next version. Then the keys are set from what is stored. A failure is logged,
+	 * never thrown, so the poll's own work (its alarm, or the end of its run) always happens.
+	 */
+	private async askExtras(written: Awaited<ReturnType<typeof ingestGame>>, playerOfTheGameDue: boolean, now: Date): Promise<void>
+	{
+		const pickComplete = await this.storage.get<boolean>(POTG_COMPLETE_KEY) === true;
+		const extrasAsked = await this.storage.get<boolean>(EXTRAS_ASKED_KEY) === true;
+		let latest: Pick<typeof written, "snapshot" | "state"> = written;
+		try
+		{
+			const asked = await storeExtrasAfterWrite(this.deps, this.deps.mlb, written, written.before, {
+				playerOfTheGameDue: playerOfTheGameDue && !pickComplete,
+				extras: !extrasAsked,
+			});
+			if (asked.snapshot !== written.snapshot) await this.publishToHubs(servedGame(asked.snapshot, asked.state, now), now);
+			latest = asked;
+		}
+		catch (error)
+		{
+			console.warn(`game ingest: game ${written.snapshot.gamePk} extras not stored: ${error instanceof Error ? error.message : String(error)}`);
+		}
+		if (playerOfTheGameComplete(latest.snapshot.playerOfTheGame)) await this.storage.put(POTG_COMPLETE_KEY, true);
+		if (isFinalStatus(latest.snapshot.status.codedGameState)) await this.storage.put(EXTRAS_ASKED_KEY, true);
 	}
 
 	/**

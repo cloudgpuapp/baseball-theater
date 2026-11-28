@@ -11,7 +11,7 @@
  * this file by `drizzle-kit` (`drizzle.config.ts`) and committed under `migrations/`.
  */
 import type {
-	AccountSettings, ClipViewEvent, GameProjection, GameSnapshot, GameState, PatronTier, ScoreboardWinProbability, StoredScheduleDay,
+	AccountSettings, ClipViewEvent, ExtrasRepairState, GameProjection, GameSnapshot, GameState, PatronTier, ScoreboardWinProbability, StoredScheduleDay,
 } from "@bt/domain";
 import type { ReplayArtifact } from "@bt/ports";
 import { sql } from "drizzle-orm";
@@ -106,16 +106,40 @@ export const owedEdgePurges = pgTable("owed_edge_purges", {
 	pathRetryAt: text("path_retry_at"),
 });
 
-/** One game snapshot per game (`GameRepository`): its day for `listByDate`, the document for queries into it. */
+/**
+ * One game snapshot per game (`GameRepository`): its day for `listByDate`, the document for queries into it.
+ *
+ * `late_asks_owed_at` (S260 AC 2; owner, 2026-11-28: "Column on the stored row (Recommended)") is when a digest marked the
+ * game as owing its after-response asks (an ISO instant, compared as text: every writer formats it with `toISOString`, so
+ * text order is time order and the partial index serves the lookup), null when it owes none. It sits outside the document,
+ * so it is never hashed or served, and only its own statements set or clear it: the versioned upsert never names it.
+ */
 export const games = pgTable("games", {
 	gamePk: integer("game_pk").primaryKey(),
 	officialDate: text("official_date").notNull(),
 	version: integer("version").notNull(),
 	document: jsonb("document").$type<GameSnapshot>().notNull(),
+	lateAsksOwedAt: text("late_asks_owed_at"),
 }, (t) => [
 	index("games_official_date").on(t.officialDate),
 	index("games_document_gin").using("gin", t.document),
+	// S260 AC 2: the marked-game lookup reads the marked rows alone, oldest mark first.
+	index("games_late_asks_owed").on(t.lateAsksOwedAt).where(sql`${t.lateAsksOwedAt} IS NOT NULL`),
 ]);
+
+/**
+ * The extras repair walk's cursor (`ExtrasRepairRepository`, S260 AC 4): one row (`id` 1, held to it by a CHECK), made by
+ * the first tick. The walk goes on before `before_date` and `before_game_pk` (null before it starts), `done` once it has
+ * ended, `state` its give-up counts, and `lease_until` (an ISO instant, compared as text) until when a tick holds it.
+ */
+export const extrasRepair = pgTable("extras_repair", {
+	id: integer("id").primaryKey(),
+	beforeDate: text("before_date"),
+	beforeGamePk: integer("before_game_pk"),
+	done: boolean("done").notNull().default(false),
+	state: jsonb("state").$type<ExtrasRepairState>().notNull().default(sql`'{"sources":{}}'::jsonb`),
+	leaseUntil: text("lease_until"),
+}, (t) => [check("extras_repair_one_row", sql`${t.id} = 1`)]);
 
 /**
  * MLB's players and their ids on FanGraphs and Baseball-Reference (`PlayerIdRepository`, S209), keyed by MLB's

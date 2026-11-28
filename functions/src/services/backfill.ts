@@ -30,8 +30,10 @@
  * A fourth ask, MLB's player of the game (S99), is made once per due game (the feed's `playerOfTheGameDue`) that isn't
  * already stored as final, bounded by `PLAY_METRICS_LIMIT_MS` (`withAskedPlayerOfTheGame`). It is not one of the extra
  * sources above: `recordSourceDay` neither counts it nor gives it up, so a feed that keeps failing costs one bounded
- * wait per due game on every backfilled day. A game already stored as final before S99 shipped is skipped as complete,
- * so the backfill never gives it a pick: an accepted gap, tracked by #619.
+ * wait per due game on every backfilled day. A game already stored as final is skipped as complete, so the backfill never
+ * gives a game stored before S99, S100 or S101 shipped its pick, rule settings or uniforms, nor one whose asks were lost its
+ * play metrics: the extras repair pass (`repairStoredExtras` in `extras-repair.ts`, S260 AC 4, the cron's `extras-repair`
+ * job) is the repair for the games it skips as stored finals (#619, #721), walking the stored games once, newest first.
  *
  * A day's games are all fetched first, its source answers counted and saved, and only then
  * are its games written. A stop after the save re-fetches the day's games on resume but can't
@@ -206,7 +208,8 @@ async function fetchGame(deps: BackfillDeps, gamePk: number, asking: Record<Extr
 		ask<GameRuleSetting[]>(askRuleSettings, () => askGameRuleSettings(deps.mlb, gamePk)),
 	]);
 	// S99: a game due a player of the game (the feed says so) is asked once, bounded. There is no stored pick to keep:
-	// only a game not already stored as final is fetched here (a final one stored before S99 is #619's).
+	// only a game not already stored as final is fetched here (a final one stored before S99 gets its pick from the extras
+	// repair pass, `repairStoredExtras`, S260).
 	const { game: picked } = await withAskedPlayerOfTheGame(deps.mlb, {
 		game: withGameRuleSettings(withGameUniforms(assembleGame(feed.game, editorial, playMetrics, graph), uniforms), ruleSettings),
 		...feed.playerOfTheGameDue && {

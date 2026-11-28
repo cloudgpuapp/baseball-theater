@@ -4,7 +4,8 @@ import {
 import type { AtBatMetrics, PlayerOfTheGame } from "./types.js";
 import type { StoredExtras } from "./player-of-the-game.js";
 import {
-	keepPlayerOfTheGame, keepStoredExtras, lastMeasuredAtBat, playerOfTheGameComplete, playerOfTheGameExpected, askedExtraDue,
+	askedExtraDue, extraAskDue, keepPlayerOfTheGame, keepStoredExtras, lastMeasuredAtBat, lateAsksOwed, owesLateAsk, playerOfTheGameAskDue, playerOfTheGameComplete,
+	playerOfTheGameExpected,
 } from "./player-of-the-game.js";
 
 describe("playerOfTheGameExpected (S99)", () =>
@@ -308,5 +309,134 @@ describe("lastMeasuredAtBat (B577 review)", () =>
 		expect(lastMeasuredAtBat({
 			atBats: [],
 		})).toBe(-1);
+	});
+});
+
+describe("lateAsksOwed and its parts (S260 AC 2)", () =>
+{
+	const FINAL = {
+		codedGameState: "F",
+	};
+	const LIVE = {
+		codedGameState: "I",
+	};
+	const UNIFORMS = {
+		home: [],
+		away: [],
+	} as never;
+	const MEDIA = {
+		media: {
+			id: 1,
+			name: "A",
+		},
+	} as never;
+	const BOTH = {
+		media: {
+			id: 1,
+			name: "A",
+		},
+		fan: {
+			id: 2,
+			name: "B",
+		},
+	} as never;
+
+	it.each([
+		["a final game new to the store owes both extras", {
+			status: FINAL,
+		}, null, false, false, {
+			uniforms: true,
+			ruleSettings: true,
+			playerOfTheGame: false,
+			playMetrics: false,
+		}],
+		["a final game holding uniforms owes only the rule settings", {
+			status: FINAL,
+			uniforms: UNIFORMS,
+		}, {
+			status: FINAL,
+			uniforms: UNIFORMS,
+		}, false, false, {
+			uniforms: false,
+			ruleSettings: true,
+			playerOfTheGame: false,
+			playMetrics: false,
+		}],
+		["a live game whose status stayed the same owes no extra", {
+			status: LIVE,
+		}, {
+			status: LIVE,
+		}, false, false, {
+			uniforms: false,
+			ruleSettings: false,
+			playerOfTheGame: false,
+			playMetrics: false,
+		}],
+		["a due pick with one side held is owed", {
+			status: FINAL,
+			uniforms: UNIFORMS,
+			ruleSettings: [],
+			playerOfTheGame: MEDIA,
+		}, {
+			status: FINAL,
+			uniforms: UNIFORMS,
+			ruleSettings: [],
+		}, true, false, {
+			uniforms: false,
+			ruleSettings: false,
+			playerOfTheGame: true,
+			playMetrics: false,
+		}],
+		["a due pick with both sides held is not", {
+			status: FINAL,
+			uniforms: UNIFORMS,
+			ruleSettings: [],
+			playerOfTheGame: BOTH,
+		}, {
+			status: FINAL,
+			uniforms: UNIFORMS,
+			ruleSettings: [],
+		}, true, false, {
+			uniforms: false,
+			ruleSettings: false,
+			playerOfTheGame: false,
+			playMetrics: false,
+		}],
+		["the play metrics follow the read's condition alone", {
+			status: FINAL,
+			uniforms: UNIFORMS,
+			ruleSettings: [],
+		}, {
+			status: FINAL,
+			uniforms: UNIFORMS,
+			ruleSettings: [],
+		}, false, true, {
+			uniforms: false,
+			ruleSettings: false,
+			playerOfTheGame: false,
+			playMetrics: true,
+		}],
+	] as const)("S260 AC 2 lateAsksOwed: %s", (_name, answered, stored, pickDue, playMetrics, owed) =>
+	{
+		expect(lateAsksOwed(answered as never, stored as never, pickDue, playMetrics)).toEqual(owed);
+		expect(owesLateAsk(owed)).toBe(Object.values(owed).some(Boolean));
+	});
+
+	it("S260 AC 2 lateAsksOwed is built from extraAskDue and playerOfTheGameAskDue, the parts askDueExtras and withAskedPlayerOfTheGame call", () =>
+	{
+		expect(extraAskDue("uniforms", {
+			status: FINAL,
+		}, {
+			status: FINAL,
+		})).toBe(askedExtraDue("uniforms", {
+			status: FINAL,
+		}, "F"));
+		expect(extraAskDue("uniforms", {
+			status: FINAL,
+			uniforms: UNIFORMS,
+		}, null)).toBe(false);
+		expect(playerOfTheGameAskDue(true, undefined)).toBe(true);
+		expect(playerOfTheGameAskDue(false, undefined)).toBe(false);
+		expect(playerOfTheGameAskDue(true, BOTH)).toBe(!playerOfTheGameComplete(BOTH));
 	});
 });

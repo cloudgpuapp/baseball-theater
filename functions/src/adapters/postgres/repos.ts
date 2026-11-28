@@ -11,13 +11,14 @@
  * holds aliases the store.
  */
 import type {
-	AccountSettings, ClipViewEvent, Entitlements, GameProjection, GameRecheckCandidate, GameSnapshot, GameStateFields, GameStateRow, GameStateSource, PatronTier, Role,
+	AccountSettings, ClipViewEvent, Entitlements, ExtrasHeld, ExtrasRepairState, GameProjection, GameRecheckCandidate, GameSnapshot, GameStateFields, GameStateRow,
+	GameStateSource, PatronTier, Role,
 	ScheduleDayTally,
 	ScheduleMonthCheck,
 	StoredScheduleDay, UserProfile,
 } from "@bt/domain";
 import {
-	dayRegularSeason, dayRegularSeasonTeamIds, distinctTeamIds, entitlementsForTier, GAME_RECHECK_CLAIM_LEASE_MS, PERSON_ID_MAX,
+	dayRegularSeason, dayRegularSeasonTeamIds, distinctTeamIds, entitlementsForTier, GAME_RECHECK_CLAIM_LEASE_MS, LATE_ASKS_CLAIM_LEASE_MS, PERSON_ID_MAX,
 	SCHEDULE_MONTH_CLAIM_LEASE_MS, SCHEDULE_MONTH_REFRESH_INTERVAL_MS, storedGameType,
 } from "@bt/domain";
 import type {
@@ -25,6 +26,8 @@ import type {
 	ClipEngagementRow,
 	DeletionLog,
 	DeletionLogEntry,
+	ExtrasRepairCursor,
+	ExtrasRepairRepository,
 	GameProjectionRepository,
 	GameRepository,
 	GameStateRepository,
@@ -49,7 +52,8 @@ import {
 import type { SQL } from "drizzle-orm";
 import type { PgDatabase, PgQueryResultHKT } from "drizzle-orm/pg-core";
 import {
-	accountSettings, clipEngagement, deletionLog, entitlements, gameProjections, gameRechecks, games, gameStates, identityLinks, owedEdgePurges, playerIds, playerRegisterFiles,
+	accountSettings, clipEngagement, deletionLog, entitlements, extrasRepair, gameProjections, gameRechecks, games, gameStates, identityLinks, owedEdgePurges, playerIds,
+	playerRegisterFiles,
 	replayArtifacts,
 	scheduleDays, scheduleMonths, tierOverrides, users, venueFields,
 } from "./schema.js";
@@ -356,6 +360,10 @@ export class PostgresGameStateRepository implements GameStateRepository
 	}
 }
 
+/**
+ * `games` (S50), with the re-check records of `game_rechecks` (S212) and the `late_asks_owed_at` mark (S260), each written by
+ * its own statement, never by the versioned snapshot writes.
+ */
 export class PostgresGameRepository implements GameRepository
 {
 	constructor(private readonly db: PostgresDb) {}
@@ -549,6 +557,154 @@ export class PostgresGameRepository implements GameRepository
 			},
 			setWhere: sql`${gameRechecks.claimedAt} IS NULL OR excluded.claimed_at::timestamptz > ${gameRechecks.claimedAt}::timestamptz`,
 		});
+	}
+
+	/** One statement over the keys (S260 AC 2): sets `late_asks_owed_at` alone, never `version` or `document`. */
+	async markLateAsksOwed(gamePks: readonly number[], at: string): Promise<void>
+	{
+		if (gamePks.length === 0) return;
+		await this.db.update(games).set({
+			lateAsksOwedAt: at,
+		}).where(inArray(games.gamePk, [...new Set(gamePks)]));
+	}
+
+	/** One statement over the keys (S260 AC 2): clears `late_asks_owed_at` of the ones still marked at `at` alone. */
+	async clearLateAsksOwed(gamePks: readonly number[], at: string): Promise<void>
+	{
+		if (gamePks.length === 0) return;
+		await this.db.update(games).set({
+			lateAsksOwedAt: null,
+		}).where(and(inArray(games.gamePk, [...new Set(gamePks)]), eq(games.lateAsksOwedAt, at)));
+	}
+
+	/**
+	 * One statement (S260 AC 2): the oldest marked row at least `LATE_ASKS_CLAIM_LEASE_MS` old, found on the partial index
+	 * `games_late_asks_owed` (text order is time order: every mark is a `toISOString`), locked with `SKIP LOCKED` so a racing
+	 * caller passes over it, and its mark moved to `at` so it isn't claimed again before the lease runs out.
+	 */
+	async claimLateAsksOwed(at: string): Promise<number | null>
+	{
+		const result = await this.db.execute(lateAsksClaim(at)) as unknown as { rows: { game_pk: number | string }[] };
+		const row = result.rows[0];
+		return row ? Number(row.game_pk) : null;
+	}
+}
+
+/**
+ * The marked-game lookup's statement (S260 AC 2), exported so its test can `EXPLAIN` it: claims the oldest mark at least
+ * `LATE_ASKS_CLAIM_LEASE_MS` older than `at`.
+ */
+export function lateAsksClaim(at: string): SQL
+{
+	const cutoff = new Date(Date.parse(at) - LATE_ASKS_CLAIM_LEASE_MS).toISOString();
+	return sql`UPDATE games SET late_asks_owed_at = ${at}
+		WHERE game_pk = (SELECT game_pk FROM games WHERE late_asks_owed_at IS NOT NULL AND late_asks_owed_at <= ${cutoff}
+			ORDER BY late_asks_owed_at LIMIT 1 FOR UPDATE SKIP LOCKED)
+		RETURNING game_pk`;
+}
+
+/** One row of the extras repair scan (S260 AC 4): the cursor's columns beside one game's, which are null past the last game. */
+type ExtrasRepairScanRow = {
+	before_date: string | null;
+	before_game_pk: number | string | null;
+	state: ExtrasRepairState;
+	game_pk: number | string | null;
+	official_date: string | null;
+	coded: string | null;
+	uniforms: boolean | null;
+	rule_settings: boolean | null;
+	pick_media: boolean | null;
+	pick_fan: boolean | null;
+	play_metrics: boolean | null;
+};
+
+/**
+ * The extras repair scan (S260 AC 4), one statement, exported so its test can `EXPLAIN` it: a data-modifying CTE claims the
+ * cursor row (made by the first tick: `INSERT … ON CONFLICT DO UPDATE … WHERE`, taken only while the walk hasn't ended and
+ * no lease holds at `now`), and a lateral read of the games before it, newest first, over the `games_official_date` index
+ * (its condition bounds the date first, so the index scan starts at the cursor's day), returns each game's key, date,
+ * served status (its `game_states` row's, else its snapshot's, as the re-check's read takes it) and which extras it holds,
+ * never the document. The `limit` games are picked first, their documents carried unread (a stored document is a
+ * pointer to its compressed value until something looks inside), and only then is each picked game's document read,
+ * once, through `jsonb_each` (S260 review: Postgres keeps no decompressed copy, so each `document` mention read it again,
+ * six times a row, and for every game of the days the index read, not only the `limit` it returned). No rows at all: the
+ * walk is done or held; one row with a null game:
+ * no game is left before the cursor.
+ */
+export function extrasRepairScan(now: string, until: string, cutoff: string, limit: number): SQL
+{
+	return sql`WITH claim AS (
+		INSERT INTO extras_repair (id, lease_until) VALUES (1, ${until})
+		ON CONFLICT (id) DO UPDATE SET lease_until = excluded.lease_until
+		WHERE NOT extras_repair.done AND (extras_repair.lease_until IS NULL OR extras_repair.lease_until <= ${now})
+		RETURNING before_date, before_game_pk, state
+	)
+	SELECT c.before_date, c.before_game_pk, c.state, g.game_pk, g.official_date, g.coded, g.uniforms, g.rule_settings, g.pick_media, g.pick_fan, g.play_metrics
+	FROM claim c LEFT JOIN LATERAL (
+		SELECT k.game_pk, k.official_date, COALESCE(s.document->'status'->>'codedGameState', x.coded) AS coded,
+			x.uniforms, x.rule_settings, x.pick_media, x.pick_fan, x.play_metrics
+		FROM (
+			SELECT game_pk, official_date, document FROM games
+			WHERE official_date <= COALESCE(c.before_date, ${cutoff})
+				AND (c.before_date IS NULL OR official_date < c.before_date OR game_pk < c.before_game_pk)
+			ORDER BY official_date DESC, game_pk DESC
+			LIMIT ${limit}
+		) k
+		LEFT JOIN game_states s ON s.game_pk = k.game_pk
+		CROSS JOIN LATERAL (
+			SELECT COALESCE(bool_or(e.key = 'uniforms'), false) AS uniforms, COALESCE(bool_or(e.key = 'ruleSettings'), false) AS rule_settings,
+				COALESCE(bool_or(e.key = 'playerOfTheGame' AND e.value ? 'media'), false) AS pick_media,
+				COALESCE(bool_or(e.key = 'playerOfTheGame' AND e.value ? 'fan'), false) AS pick_fan,
+				COALESCE(bool_or(e.key = 'playMetrics'), false) AS play_metrics,
+				max(e.value->>'codedGameState') FILTER (WHERE e.key = 'status') AS coded
+			FROM jsonb_each(k.document) e
+		) x
+	) g ON true
+	ORDER BY g.official_date DESC, g.game_pk DESC`;
+}
+
+/** `extras_repair` (S260 AC 4): the walk's cursor, two statements a tick. */
+export class PostgresExtrasRepairRepository implements ExtrasRepairRepository
+{
+	constructor(private readonly db: PostgresDb) {}
+
+	async claimAndScan(now: string, until: string, cutoff: string, limit: number): Promise<{ cursor: ExtrasRepairCursor;
+		games: ExtrasHeld[]; } | null>
+	{
+		const { rows } = await this.db.execute(extrasRepairScan(now, until, cutoff, limit)) as unknown as { rows: ExtrasRepairScanRow[] };
+		const first = rows[0];
+		if (!first) return null;
+		return {
+			cursor: {
+				beforeDate: first.before_date,
+				beforeGamePk: first.before_game_pk === null ? null : Number(first.before_game_pk),
+				state: first.state,
+			},
+			games: rows.filter((row) => row.game_pk !== null).map((row) => ({
+				gamePk: Number(row.game_pk),
+				officialDate: row.official_date!,
+				codedGameState: row.coded ?? "",
+				uniforms: row.uniforms === true,
+				ruleSettings: row.rule_settings === true,
+				pickMedia: row.pick_media === true,
+				pickFan: row.pick_fan === true,
+				playMetrics: row.play_metrics === true,
+			})),
+		};
+	}
+
+	async move(until: string, cursor: ExtrasRepairCursor, done: boolean): Promise<boolean>
+	{
+		const moved = await this.db.update(extrasRepair).set({
+			beforeDate: cursor.beforeDate,
+			beforeGamePk: cursor.beforeGamePk,
+			state: cursor.state,
+			done,
+			leaseUntil: null,
+		}).where(and(eq(extrasRepair.id, 1), eq(extrasRepair.leaseUntil, until))).returning({
+			id: extrasRepair.id,
+		});
+		return moved.length > 0;
 	}
 }
 

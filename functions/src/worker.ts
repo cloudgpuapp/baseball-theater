@@ -7,8 +7,9 @@
  * own the ADR-002 cadence, refreshes at most one due schedule month of the fill window
  * (S194, `refreshDueScheduleMonth`), so every month is checked against MLB about every six
  * hours with no second cron expression, and re-checks at most one recently finished game's full
- * detail (S212, `recheckDueGame`), and syncs at most one Chadwick register file into the players' outside ids
- * (S209, `syncPlayerRegister`). Composition lives in `worker-app.ts`.
+ * detail (S212, `recheckDueGame`), syncs at most one Chadwick register file into the players' outside ids
+ * (S209, `syncPlayerRegister`), and runs one tick of the extras repair pass (S260, `repairStoredExtras`: at most one stored
+ * game asked for the extras it is missing). Composition lives in `worker-app.ts`.
  */
 import { DeferredWorkQueue, withDeferredWork } from "./adapters/background-work.js";
 import { inDatabaseScope } from "./adapters/postgres/connect.js";
@@ -16,6 +17,7 @@ import { ensureGameIngest } from "./game-ingest-object.js";
 import { handleApiRequest } from "./handlers/api.js";
 import { ensureIngestRunning } from "./services/game-ingest.js";
 import { retryOwedEdgePurges } from "./services/edge-purge.js";
+import { repairStoredExtras } from "./services/extras-repair.js";
 import { recheckDueGame } from "./services/game-recheck.js";
 import { syncPlayerRegister } from "./services/player-ids.js";
 import { refreshDueScheduleMonth } from "./services/schedule-refresh.js";
@@ -51,7 +53,8 @@ export default {
 	 * `recheckDueGame`), whose writes purge the edge copy of what they change, and retries the purges a failure left owed
 	 * (S212 review, `retryOwedEdgePurges`; one database read a tick, and only with purge credentials), and runs the
 	 * player-id job (S209, `syncPlayerRegister`: at most one register file a tick, a conditional request on its stored
-	 * ETag, none when no file is due; live MLB data only). Each runs in its own
+	 * ETag, none when no file is due; live MLB data only), and the extras repair pass (S260, `repairStoredExtras`: at most
+	 * one game's 4 MLB requests a tick, a marked game first, 2 statements a tick once its walk has ended). Each runs in its own
 	 * `waitUntil` and its own database scope, so one that rejects (and is logged by the runtime)
 	 * doesn't stop the others. A preview's
 	 * `crons: []` (`wrangler.jsonc`) means previews never run either.
@@ -86,6 +89,11 @@ export default {
 		ctx.waitUntil(inDatabaseScope(env.HYPERDRIVE, () => retryOwedEdgePurges(app.ingest), undefined, undefined, {
 			kind: "cron",
 			job: "edge-purge-retry",
+		}));
+		// S260 AC 4: one tick of the extras repair pass (at most one game asked: a marked one first, else the walk's next).
+		ctx.waitUntil(inDatabaseScope(env.HYPERDRIVE, () => repairStoredExtras(app.ingest), undefined, undefined, {
+			kind: "cron",
+			job: "extras-repair",
 		}));
 		// S209 AC 3: one register file's sync, in a scope of its own so its database waits show in their own round-trip line.
 		const {

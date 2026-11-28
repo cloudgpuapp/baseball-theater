@@ -9,15 +9,17 @@
  * so a hanging mlb.com request can hold neither a read nor a poll. B577: an ask made after a digest's response, which
  * nothing waits on but the background work, is given {@link LATE_ASK_LIMIT_MS} instead ({@link AskLimit}): it may queue
  * behind a day's other asks for one of the Worker's six connections, which 750 ms counted from its start wouldn't cover.
+ * S260 (B720): the cron's ingest, the cron re-check and each game's ingest object ask theirs after their write the same
+ * way (`askAfterResponse` in ingest), so only a game read's own asks and the backfill's still have the 750 ms.
  *
  * S101 asks the uniforms the same way, and S100 the rule settings beside them, through the same bounded ask
  * ({@link askWithinLimit}) and the same keep (`keepStoredExtras`), deciding each with `askedExtraDue` instead
- * ({@link withAskedExtras}).
+ * ({@link askDueExtras}).
  */
 import type {
 	AskedExtra, FetchedGame, GamePlayMetrics, GameRuleSetting, GameSnapshot, GameUniforms, PlayerOfTheGame, StoredExtras, Unversioned,
 } from "@bt/domain";
-import { askedExtraDue, playerOfTheGameComplete } from "@bt/domain";
+import { extraAskDue, playerOfTheGameAskDue } from "@bt/domain";
 import type { MlbStatsClient } from "@bt/ports";
 import { PLAY_METRICS_LIMIT_MS } from "../adapters/http/mlb.js";
 import { withPlayerOfTheGame } from "../mappers/player-of-the-game.js";
@@ -36,13 +38,18 @@ import { withPlayerOfTheGame } from "../mappers/player-of-the-game.js";
  * venue step stays after the late asks rather than beside them, where its 3 s would run while it queued behind them.
  */
 export const LATE_ASK_LIMIT_MS = 15_000;
+// S260 (B720): the same limit bounds the asks the cron's ingest, the cron re-check and the ingest object make after their
+// write, and the extras repair pass's asks; none of them holds an answer a reader waits on.
 
 /**
  * A limit an ask is given in place of {@link PLAY_METRICS_LIMIT_MS} (B577's {@link LATE_ASK_LIMIT_MS}), and the name its
  * log line gives the asking path when an ask runs out of it, so a dropped answer is seen rather than silently absent.
+ * `onLimit` (S260 AC 2) is told too, after the log line, each time the limit is what ends an ask: how a digest's late step
+ * knows one of its asks timed out (a cut-off its game stays marked for), never from the answer, which is null either way.
  */
 export type AskLimit = { ms: number;
-	name: string; };
+	name: string;
+	onLimit?: () => void; };
 
 /**
  * One ask of an extra off the game fetch (S99, generalized for S101): its answer, or null when it fails or once
@@ -65,11 +72,18 @@ export async function askWithinLimit<T>(ask: () => Promise<T | null>, limitMs: n
 	return Promise.race([Promise.resolve().then(ask).catch(() => null), limit]).finally(() => clearTimeout(timer));
 }
 
-/** {@link askWithinLimit} with `limit` when given (warning, by `what` and `gamePk`, when an ask runs out of it), else its default. */
+/**
+ * {@link askWithinLimit} with `limit` when given (warning, by `what` and `gamePk`, when an ask runs out of it, then telling
+ * its `onLimit`, S260), else its default.
+ */
 function askWithin<T>(ask: () => Promise<T | null>, what: string, gamePk: number, limit: AskLimit | undefined): Promise<T | null>
 {
 	if (!limit) return askWithinLimit(ask);
-	return askWithinLimit(ask, limit.ms, () => console.warn(`${limit.name}: ${what} of game ${gamePk} had no answer within ${limit.ms} ms; left out`));
+	return askWithinLimit(ask, limit.ms, () =>
+	{
+		console.warn(`${limit.name}: ${what} of game ${gamePk} had no answer within ${limit.ms} ms; left out`);
+		limit.onLimit?.();
+	});
 }
 
 /** `fetchPlayerOfTheGame` through {@link askWithinLimit}; `limit` in place of its default (B577). */
@@ -119,7 +133,8 @@ export function startExtraAsks(mlb: ExtraAsker, gamePk: number): EarlyExtraAsks
  * bounded limit at most, never one per extra: each only when the game lacks it and `askedExtraDue` says to ask (none
  * stored, and the game is new to the store, its status changed, or it is final); a game due none asks nothing. `stored`
  * is the stored game the caller read (null when none). `early`, when given, holds asks the caller started beside the
- * fetch ({@link startExtraAsks}), used instead of new ones; `limit` is each new ask's limit (B577), else the default.
+ * fetch ({@link startExtraAsks}), used instead of new ones; `limit` is each new ask's limit (B577), else the default;
+ * `want`, when given, leaves out an extra it marks false (S260: `askAfterResponse` asks exactly what `lateAsksOwed` said).
  * Only the answers MLB gave are returned, so an answer of none leaves the game as it is and the write keeps a stored
  * value (`keepStoredExtras`).
  */
@@ -129,9 +144,12 @@ export async function askDueExtras(
 	stored: (StoredExtras & Pick<GameSnapshot, "status">) | null | undefined,
 	early?: EarlyExtraAsks,
 	limit?: AskLimit,
+	want?: Partial<Record<AskedExtra, boolean>>,
 ): Promise<AskedExtras>
 {
-	const due = (extra: AskedExtra) => game[extra] === undefined && askedExtraDue(extra, stored, game.status.codedGameState);
+	// S260 AC 2: the per-extra rule is `extraAskDue`, the one `lateAsksOwed` judges a digest's owed asks with; `want` (a
+	// caller that judged it already: `askAfterResponse`) can only narrow it, so an extra it says not to ask is never asked.
+	const due = (extra: AskedExtra) => (want?.[extra] ?? true) && extraAskDue(extra, game, stored);
 	const [uniforms, ruleSettings] = await Promise.all([
 		due("uniforms") ? early?.uniforms ?? askGameUniforms(mlb, game.gamePk, limit) : null,
 		due("ruleSettings") ? early?.ruleSettings ?? askGameRuleSettings(mlb, game.gamePk, limit) : null,
@@ -146,7 +164,11 @@ export async function askDueExtras(
 	};
 }
 
-/** The game with every extra it is due attached ({@link askDueExtras}); the game as it is when it is due none. */
+/**
+ * The game with every extra it is due attached ({@link askDueExtras}); the game as it is when it is due none. No ingest
+ * path calls it since S260 (each asks through `askDueExtras` after its write or response); S100's and S101's mapper tests
+ * still ask through it.
+ */
 export async function withAskedExtras(
 	mlb: ExtraAsker,
 	game: Unversioned<GameSnapshot>,
@@ -167,7 +189,8 @@ export async function withAskedExtras(
  * The fetched game with its player of the game attached, when the game is due one and `stored` (the stored game's
  * pick, if the caller knows it) lacks a side; otherwise the fetched game as it is, asking nothing. `asked`, when given,
  * is an ask the caller started beside the fetch (the cold read, so the two run at once), used instead of a new one;
- * `limit` is a new ask's limit (B577), else the default. Only the game is given the pick: S216's late playMetrics game
+ * `limit` is a new ask's limit (B577), else the default. Whether to ask is `playerOfTheGameAskDue` (S260 AC 2), the rule
+ * `lateAsksOwed` judges a digest's owed pick with. Only the game is given the pick: S216's late playMetrics game
  * (`playMetricsLate`) is built without it, and its write keeps the stored pick (`keepPlayerOfTheGame`); a digest's late
  * answers (B577) are built over the game given it.
  */
@@ -179,7 +202,8 @@ export async function withAskedPlayerOfTheGame(
 	limit?: AskLimit,
 ): Promise<FetchedGame>
 {
-	if (!fetched.playerOfTheGameDue || playerOfTheGameComplete(stored)) return fetched;
+	// S260 AC 2: the guard is `playerOfTheGameAskDue`, the one `lateAsksOwed` judges a digest's owed pick with.
+	if (!playerOfTheGameAskDue(fetched.playerOfTheGameDue ?? false, stored)) return fetched;
 	const pick = await (asked ?? askPlayerOfTheGame(mlb, fetched.game.gamePk, limit));
 	return pick
 		? {

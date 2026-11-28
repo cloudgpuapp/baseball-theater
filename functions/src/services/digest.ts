@@ -28,7 +28,8 @@ export type DigestEdgeLifetime = "past" | "partialPast" | "ladder";
  * S216: the day and its games are read together (`readDayAndGames`): every game's snapshot in one read and its state
  * row from the day's, the cold ones fetched and stored in one batch and answered from what was formed (no read-back),
  * the projections and the one edge purge after the response. A cold 15-game digest makes at most 7 database round
- * trips before it answers, 9 in all.
+ * trips before it answers, 9 in all, when no game owes an after-response ask; a cold past day with a game that does adds
+ * the statement marking it before the answer and the one clearing it after (S260 AC 2): 8 and 11.
  */
 export async function getDayDigest(deps: IngestDeps, date: string): Promise<{ freshness: Pick<ScheduleDay, "windowMode" | "lastChangedAt">;
 	digest: DayDigestResponse;

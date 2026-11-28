@@ -11,7 +11,8 @@ import {
 	DOWNLOADS_STORE, MAIL_STORE, personalDataStores,
 } from "../../services/personal-data.js";
 import {
-	describeClipEngagementContract, describeGameHighlightContract, describeGameRecheckContract, describeGameStateContract, describeOwedEdgePurgeContract,
+	describeClipEngagementContract, describeGameHighlightContract, describeExtrasRepairContract, describeGameRecheckContract, describeGameStateContract,
+	describeLateAsksMarkContract, describeOwedEdgePurgeContract,
 	describePersonalDataStoreContract, describePlayerIdContract, describeServedBaseContract,
 } from "../repository-contract.js";
 import { contractGame, describeStorageContract } from "../storage-contract.js";
@@ -20,6 +21,7 @@ import {
 	InMemoryExportStore,
 	InMemoryGameProjectionRepository,
 	InMemoryOwedEdgePurgeRepository,
+	InMemoryExtrasRepairRepository,
 	InMemoryGameRepository,
 	InMemoryGameStateRepository,
 	InMemoryMailer,
@@ -118,3 +120,16 @@ describe("InMemoryScheduleRepository.clear (S194)", () =>
 		expect(await repo.listScheduleMonthChecks("2026-01", "2026-12")).toEqual([]);
 	});
 });
+
+// S260 AC 2 and AC 4: the late asks mark and the extras repair cursor, as the Postgres adapter runs them on PGlite.
+describeLateAsksMarkContract("InMemoryGameRepository", () => new InMemoryGameRepository(), contractGame);
+describeExtrasRepairContract("InMemoryExtrasRepairRepository", () =>
+{
+	const games = new InMemoryGameRepository();
+	const gameStates = new InMemoryGameStateRepository();
+	return {
+		games,
+		gameStates,
+		repair: new InMemoryExtrasRepairRepository(games, gameStates),
+	};
+}, contractGame);
