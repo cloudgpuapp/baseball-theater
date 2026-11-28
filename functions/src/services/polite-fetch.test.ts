@@ -369,3 +369,28 @@ describe("PoliteFetch (S122 AC 6)", () =>
 		expect((await clock.run(empty.fetch(new Request(`${HOSTS[0]}/e`)))).status).toBe(204);
 	});
 });
+
+describe("PoliteFetch and a refusal (S254 AC 3)", () =>
+{
+	it.each([401, 403, 451])("S254 AC 3: a %i is answered as it is after one request: no second, no back-off", async (status) =>
+	{
+		const clock = new FakeClock();
+		const fake = fakeFetch(clock, 10, () => new Response("{}", {
+			status,
+		}));
+		const logged: string[] = [];
+		const polite = new PoliteFetch({
+			today: "2026-11-08",
+			fetchImpl: fake.impl,
+			clock,
+			log: (line) => logged.push(line),
+		});
+		const response = await clock.run(polite.fetch(`${HOSTS[0]}/refused`));
+		expect(response.status).toBe(status);
+		expect(fake.seen).toHaveLength(1);
+		expect(logged).toEqual([]);
+		// The next request to the host keeps the normal gap: nothing was blocked by the refusal.
+		await clock.run(polite.fetch(`${HOSTS[0]}/next`));
+		expect(gapsOf(startsOf(fake.seen, "statsapi.mlb.com"))).toEqual([RECENT_GAP_MS]);
+	});
+});

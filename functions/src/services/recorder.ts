@@ -16,6 +16,14 @@
  *
  * Neither path reaches the network on its own: the raw path fetches only
  * through the injected implementation, so a stubbed response records offline.
+ *
+ * Every request names BT (S254): each recording call (`recordEndpoints`, and so
+ * `recordRaw` and `recordStandingsDay`; `recordSearch`) builds its fetch through
+ * `withBtUserAgent`, so it says `User-Agent: BT_USER_AGENT`, and the normalized path's
+ * `HttpMlbStatsClient` does the same. A refusal (401, 403, 451) is never retried or
+ * rerouted, only logged once per host for that call and thrown as any non-OK answer is,
+ * because getting around a block is what BT's terms rule out (`docs/v3/SAVANT-DATA.md`
+ * § Terms of use).
  */
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -34,6 +42,7 @@ import {
 	finalStandingsUrl, gameRuleSettingsUrl, gameUniformsUrl, graphContentRequest, playMetricsUrl, playerOfTheGameUrl, savantGameFeedUrl, searchHighlightsRequest, seasonsUrl,
 	springStandingsUrl, standingsUrl, worldSeriesUrl,
 } from "../adapters/http/mlb.js";
+import { withBtUserAgent } from "../adapters/http/user-agent.js";
 import { searchFixtureName } from "../adapters/fixtures/fixture-client.js";
 import { mapStandings } from "../mappers/standings.js";
 
@@ -228,7 +237,9 @@ export async function recordRaw(
 /**
  * Writes each endpoint's response verbatim into `<outDir>/raw/<name>.json`; returns the basenames, in
  * order. `check`, when given, sees each response's text first and throws to refuse it, so a refused
- * answer never replaces a recording (S155's `recordStandingsDay`).
+ * answer never replaces a recording (S155's `recordStandingsDay`). Each request says `User-Agent:
+ * BT_USER_AGENT` (S254, one `withBtUserAgent` per call), and a non-OK answer, a refusal among them,
+ * throws after its one request: nothing is asked again.
  */
 export async function recordEndpoints(
 	endpoints: readonly RawEndpoint[],
@@ -236,7 +247,7 @@ export async function recordEndpoints(
 	options: Pick<RawRecorderOptions, "fetchImpl"> & { check?: (text: string) => void } = {},
 ): Promise<string[]>
 {
-	const doFetch = options.fetchImpl ?? ((input, init) => fetch(input, init));
+	const doFetch = withBtUserAgent(options.fetchImpl ?? ((input, init) => fetch(input, init)));
 	const rawDir = path.join(outDir, "raw");
 	await mkdir(rawDir, {
 		recursive: true,
@@ -271,7 +282,8 @@ export async function recordEndpoints(
  * (`searchHighlightsRequest`), so the recording carries every field it asks for, `guid` and
  * `playInfo` among them. The answer is checked first (`parseSearchResponse`): MLB's `errors` or a
  * changed shape throws and leaves any earlier recording as it was. Returns the name written.
- * `options.filters` (S72) records a filtered search under its filtered name.
+ * `options.filters` (S72) records a filtered search under its filtered name. The request says
+ * `User-Agent: BT_USER_AGENT` (S254), and a refusal throws as any non-OK answer does, never asked again.
  *
  * A library function only: `pnpm record-fixtures` (`scripts/record-fixtures.ts`) has no search form
  * yet, so `fixtures/search-walk-off.json` was recorded by calling this directly (S5, 2026-11-22), as was
@@ -279,7 +291,7 @@ export async function recordEndpoints(
  */
 export async function recordSearch(query: string, outDir: string, options: Pick<RawRecorderOptions, "fetchImpl"> & { filters?: SearchFilters } = {}): Promise<string>
 {
-	const doFetch = options.fetchImpl ?? ((input, init) => fetch(input, init));
+	const doFetch = withBtUserAgent(options.fetchImpl ?? ((input, init) => fetch(input, init)));
 	const { url, headers } = searchHighlightsRequest(query, options.filters);
 	const response = await doFetch(url, {
 		headers: {
