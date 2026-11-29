@@ -112,6 +112,8 @@ export function AppRoutes({ variant, setFooter }: { variant: LayoutVariant;
 				<Route path="/about" element={<LegalPage page="about" />} />
 				<Route path="/privacy" element={<LegalPage page="privacy" />} />
 				<Route path="/terms" element={<LegalPage page="terms" />} />
+				{/* The page the footer's credit line links (S253), naming each source of BT's video and data. */}
+				<Route path="/attributions" element={<LegalPage page="attributions" />} />
 				<Route path="/settings" element={<SignedInOnly setFooter={setFooter}><SettingsPage variant={variant} /></SignedInOnly>} />
 				<Route path={SIGN_IN_CALLBACK_PATH} element={<SignInCallback setFooter={setFooter} />} />
 			</Routes>

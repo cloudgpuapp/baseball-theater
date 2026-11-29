@@ -192,6 +192,11 @@ export type VideoRendition = {
 	url: string;
 };
 
+/**
+ * One video of a game (MLB's content feed, `mapHighlightItem`) or of a Search result (`mapSearchResults`), as
+ * BT stores and serves it: what the Videos room lists and the player plays, and, since S253, the clip's page
+ * on MLB.com where MLB gives one (`mlbPageUrl`). Newer fields are optional, so a clip stored before them reads.
+ */
 export type MediaHighlight = {
 	id: string;
 	/** The pitch the video shows (S95): MLB's link, or a matched ABS challenge (`playLink`); null when it shows no single play. */
@@ -218,6 +223,12 @@ export type MediaHighlight = {
 	teamIds?: number[];
 	/** S69: MLB's taxonomy tags (`data-visualization`, `home-run`, …); absent on older recordings. */
 	tags?: string[];
+	/**
+	 * S253: the clip's own page on MLB.com (`mlbVideoPageUrl` of the content feed's `slug`), which the full
+	 * player's MLB.com action opens; null when MLB gave no usable slug and on Search's results (whose answer
+	 * carries none). Absent on games stored before S253 and on older recordings, which have no link.
+	 */
+	mlbPageUrl?: string | null;
 };
 
 import type { AtBat } from "./plays.js";

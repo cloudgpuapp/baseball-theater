@@ -2,6 +2,8 @@
  * Where a player's name links (S209): the four stats sites BT can open a player on, the one function
  * that builds each site's player-page URL, the one rule for which site a fan's links use, the roster
  * of a game (the players whose names a view links together), and the bounds of the profiles route.
+ * Beside them sits the one function that builds a clip's page on MLB.com (S253, `mlbVideoPageUrl`),
+ * so every `https://www.mlb.com/…` page BT links is built in this one file.
  * ADR-025: every view, list and route calls these and only formats.
  */
 import type { AccountSettings } from "./settings.js";
@@ -47,6 +49,28 @@ export function playerProfileUrl(provider: StatsProvider, ids: PlayerIds): strin
 		case "bbref":
 			return ids.bbref ? `https://www.baseball-reference.com/players/${encodeURIComponent(ids.bbref.charAt(0))}/${encodeURIComponent(ids.bbref)}.shtml` : null;
 	}
+}
+
+/**
+ * A clip's slug as MLB's content feed writes it: lowercase letters, digits and hyphens, nothing else, starting
+ * with a letter or digit (a slug of hyphens alone names no clip).
+ */
+const MLB_VIDEO_SLUG = /^[a-z0-9][a-z0-9-]*$/;
+
+/**
+ * A clip's own page on MLB.com (S253), for the full player's MLB.com action: `https://www.mlb.com/video/<slug>`,
+ * built from the slug MLB's content feed gives the clip (`ContentHighlightItem.slug`). The form was checked
+ * before this was written: https://www.mlb.com/video/conforto-clubs-cubs-200th-homer-in-close-win, read on
+ * 2026-11-29, answered 200 at that same address and showed that clip (its title "Conforto clubs Cubs' 200th
+ * homer in close win | 09/05/2026", the clip `fixtures/raw/content-823823.json` records under that slug).
+ * Null for a missing or empty slug, one starting with a hyphen, or any slug with a character outside
+ * lowercase letters, digits and hyphens, so nothing from the feed is put into a URL unchecked (a `/`, `?` or `#` would point elsewhere),
+ * and a clip with no page has no link rather than a wrong one. Like `playerProfileUrl`, it builds a page
+ * address and nothing else; it sits here so the site's MLB.com addresses are built in one place.
+ */
+export function mlbVideoPageUrl(slug: string | null | undefined): string | null
+{
+	return typeof slug === "string" && MLB_VIDEO_SLUG.test(slug) ? `https://www.mlb.com/video/${slug}` : null;
 }
 
 /**

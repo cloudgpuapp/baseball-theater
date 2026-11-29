@@ -101,6 +101,31 @@ describe("VideoPlayer", () =>
 	});
 });
 
+describe("VideoPlayer: the full player's Direct and MLB.com, the corner's neither (S253 AC 5)", () =>
+{
+	const ON_MLB: Video = {
+		...VIDEO,
+		mlbPageUrl: "https://www.mlb.com/video/griffin-conine-s-two-run-homer",
+	};
+
+	it("S253 AC 5: the full player's links are Direct and MLB.com, and the disclaimer stays as it is", () =>
+	{
+		wrap(<VideoPlayer video={ON_MLB} />);
+		expect(screen.getAllByRole("link").map((link) => link.textContent)).toEqual(["Direct", "MLB.com"]);
+		expect(screen.getByText("Disclaimer:")).toBeInTheDocument();
+		expect(screen.getByText("This video is provided by MLBAM and MLB.com and has no affiliation with or connection to Baseball Theater. It has been displayed on your device via a public API provided by Major League Baseball.")).toBeInTheDocument();
+	});
+
+	it("S253 AC 5: the corner's drawing (compact) shows neither Direct nor MLB.com", () =>
+	{
+		wrap(<VideoPlayer video={ON_MLB} compact />);
+		expect(screen.queryByRole("toolbar")).toBeNull();
+		expect(screen.queryAllByRole("link")).toEqual([]);
+		expect(screen.queryByText("MLB.com")).toBeNull();
+		expect(screen.queryByText("Direct")).toBeNull();
+	});
+});
+
 describe("VideoPlayer controls", () =>
 {
 	it("Space on the clip itself is left to its built-in controls (#579)", async () =>
@@ -168,7 +193,7 @@ describe("VideoPlayer built-in controls (#579, #581, #589)", () =>
 			name: "Copy link",
 		})).toBeInTheDocument();
 		expect(within(actions).getByRole("link", {
-			name: "Direct link",
+			name: "Direct",
 		})).toBeInTheDocument();
 	});
 
@@ -250,14 +275,14 @@ describe("PlayerDialog", () =>
 
 		const own = wrap(<PlayerDialog video={VIDEO} onClose={() => undefined} game={game} fromGamePk={823823} />);
 		await screen.findByRole("dialog");
-		// No game pill; the player's own Direct link is its only link.
-		expect(screen.getAllByRole("link").map((link) => link.textContent)).toEqual(["Direct link"]);
+		// No game pill; the player's own Direct is its only link.
+		expect(screen.getAllByRole("link").map((link) => link.textContent)).toEqual(["Direct"]);
 		own.unmount();
 
 		wrap(<PlayerDialog video={VIDEO} onClose={() => undefined} />);
 		await screen.findByRole("dialog");
-		// No game pill; the player's own Direct link is its only link.
-		expect(screen.getAllByRole("link").map((link) => link.textContent)).toEqual(["Direct link"]);
+		// No game pill; the player's own Direct is its only link.
+		expect(screen.getAllByRole("link").map((link) => link.textContent)).toEqual(["Direct"]);
 	});
 
 	it("plays larger: the modal is as wide as the screen allows up to a 1280px clip, held to 90% of the screen (owner, 2026-11-12; S196)", async () =>

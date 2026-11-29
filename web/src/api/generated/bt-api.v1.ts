@@ -749,6 +749,7 @@ export interface components {
             role: components["schemas"]["Role"];
             uid: string;
         };
+        /** @description One video of a game (MLB's content feed, `mapHighlightItem`) or of a Search result (`mapSearchResults`), as BT stores and serves it: what the Videos room lists and the player plays, and, since S253, the clip's page on MLB.com where MLB gives one (`mlbPageUrl`). Newer fields are optional, so a clip stored before them reads. */
         MediaHighlight: {
             blurb: string | null;
             /** @description S69: when MLB published it (ISO instant); absent on older recordings. */
@@ -758,6 +759,8 @@ export interface components {
             imageUrl: string | null;
             /** @description S69: what the video is; absent on older recordings. */
             kind?: components["schemas"]["HighlightKind"];
+            /** @description S253: the clip's own page on MLB.com (`mlbVideoPageUrl` of the content feed's `slug`), which the full player's MLB.com action opens; null when MLB gave no usable slug and on Search's results (whose answer carries none). Absent on games stored before S253 and on older recordings, which have no link. */
+            mlbPageUrl?: string | null;
             /** @description The pitch the video shows (S95): MLB's link, or a matched ABS challenge (`playLink`); null when it shows no single play. */
             playId: string | null;
             /**
