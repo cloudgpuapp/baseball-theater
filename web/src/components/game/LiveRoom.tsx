@@ -72,7 +72,7 @@ export function LiveRoom({ game, variant }: { game: GamePayload;
 		atBat: atBat.about.atBatIndex,
 		pitch,
 	});
-	const cards = <MatchupCards plays={game.plays} atBat={atBat} />;
+	const cards = <MatchupCards plays={game.plays} atBat={atBat} headshots />;
 	const sequence = (
 		<PitchSequence pitches={atBat.pitches} selectedPitchNumber={open} onSelectPitch={select} variant={variant} scoresHidden={scoresHidden} />
 	);
