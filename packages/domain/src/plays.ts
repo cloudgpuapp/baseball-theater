@@ -92,8 +92,9 @@ export type AtBatChallenge = {
  * before the at-bat that `mapPlays` carries): a non-pitch play event of the at-bat is kept when it carries both scores
  * and either MLB marks it `isScoringPlay` or one of its scores is above the running score just before it: the previous
  * kept action's in the same at-bat, else the `result` score of the nearest earlier at-bat whose result has both
- * scores, else 0–0. The last event that rule would keep is dropped when its `event` is the at-bat's own `result.event`
- * (a walk-off wild pitch), since the at-bat's row already shows it, even when other events follow it (B794).
+ * scores, else 0–0. The last event that rule would keep is dropped when it is the at-bat's last non-pitch event whose
+ * `event` is the at-bat's own `result.event` (a walk-off wild pitch), since the at-bat's row already shows it, even when
+ * other events follow it (B794).
  */
 export type AtBatAction = {
 	/** The event's place among the at-bat's play events (MLB's `index`), pitches included. */
