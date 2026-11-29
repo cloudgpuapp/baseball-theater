@@ -195,10 +195,36 @@ describe("ScoreboardModule (S66)", () =>
 
 describe("ScoreboardPage layout (S66)", () =>
 {
+	/**
+	 * The columns `grid` draws when it is `width` px wide, read from the CSS Mantine writes for it, since jsdom
+	 * applies no container queries: its computed `--sg-cols`, then each `@container` rule the width reaches.
+	 * The scoreboard's grids read their own width (S108 AC 7), so `width` is the grid's, not the window's.
+	 */
+	function gridColumnsAt(grid: HTMLElement, width: number): string
+	{
+		const mark = [...grid.classList].find((c) => c.startsWith("__m__"))!;
+		const css = [...document.querySelectorAll("style")].map((s) => s.textContent).find((t) => t.includes(mark)) ?? "";
+		let columns = getComputedStyle(grid).getPropertyValue("--sg-cols");
+		for (const [, min, body] of css.matchAll(/@container simple-grid \(min-width:\s*([\d.]+)px\)\{[^{]*\{([^}]*)\}\}/g))
+		{
+			const cols = /--sg-cols:\s*(\d+)/.exec(body!)?.[1];
+			if (cols && width >= Number(min)) columns = cols;
+		}
+		return columns;
+	}
+
+	/** The loading skeleton's card grid, inside the loading status. */
+	function skeletonGrid(): HTMLElement
+	{
+		return within(screen.getByRole("status", {
+			name: "Loading",
+		})).getByTestId("skeleton-grid");
+	}
+
 	it.each([
 		["mobile", "1"],
 		["medium", "2"],
-		["desktop", "3"],
+		["desktop", "2"],
 	] as const)("columns: %s lays modules in %s column(s)", async (variant, cols) =>
 	{
 		serve();
@@ -216,16 +242,28 @@ describe("ScoreboardPage layout (S66)", () =>
 			serve();
 			const { unmount } = renderScoreboard(variant);
 			await modules();
-			counts.push(getComputedStyle(screen.getByTestId("scoreboard-grid")).getPropertyValue("--sg-cols"));
+			// Each at a wide grid: desktop's three need 1130px of it (S108 AC 7).
+			counts.push(gridColumnsAt(screen.getByTestId("scoreboard-grid"), 1130));
 			unmount();
 		}
 		expect(counts).toEqual(["3", "2", "1"]);
 		vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(() => undefined)));
 		renderScoreboard("desktop");
-		// The skeleton's card grid, inside the loading status.
-		expect(getComputedStyle(within(screen.getByRole("status", {
-			name: "Loading",
-		})).getByTestId("skeleton-grid")).getPropertyValue("--sg-cols")).toBe("3");
+		expect(gridColumnsAt(skeletonGrid(), 1130)).toBe("3");
+	});
+
+	it("S108 AC 7: desktop draws three games across only from a 1130px grid, two below, and the loading skeleton matches", async () =>
+	{
+		serve();
+		const { unmount } = renderScoreboard("desktop");
+		await modules();
+		const grid = screen.getByTestId("scoreboard-grid");
+		// 928px: the grid at the 1200px capture; 958px: where MARLINS first fits, still short of DIAMONDBACKS.
+		expect([928, 958, 1129, 1130, 1400].map((width) => gridColumnsAt(grid, width))).toEqual(["2", "2", "2", "3", "3"]);
+		unmount();
+		vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(() => undefined)));
+		renderScoreboard("desktop");
+		expect([1129, 1130].map((width) => gridColumnsAt(skeletonGrid(), width))).toEqual(["2", "3"]);
 	});
 
 	it("date control: previous and next go to the day before and after", async () =>
