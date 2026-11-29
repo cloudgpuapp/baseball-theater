@@ -200,13 +200,14 @@ else
 	[ "$(sed -n "$((n - 2))p" <<<"$titles")" = "Recommendation" ] && [ "$(sed -n "$((n - 1))p" <<<"$titles")" = "Question for the owner" ] ||
 		bad 4 "$SM's last sections are not Recommendation, then Question for the owner, then What follows"
 	q="$(h2 "$SM" "Question for the owner")"
-	grep -m1 -E '^[0-9]+\. |^- ' <<<"$q" | grep -qF '(Recommended)' || bad 4 "the question's first choice is not the recommended one"
+	grep -qF '(Recommended)' <<<"$(grep -m1 -E '^[0-9]+\. |^- ' <<<"$q")" || bad 4 "the question's first choice is not the recommended one"
 	ans="$(answer_of "support model")"
 	[ "$ans" = "$SM_ANSWER" ] || bad 4 "the story's **Owner answer (support model):** line does not quote the owner's answer '$SM_ANSWER' (got '$ans')"
 	grep -qF "*\"$SM_ANSWER\"*" "$SM" || bad 4 "$SM does not quote the owner's support-model answer '$SM_ANSWER'"
-	grep -E '^\| \*\*Free vs paid\*\* \|' "$FEATURES" | grep -qF "*\"$SM_ANSWER\"*" || bad 4 "FEATURES' Free vs paid row does not quote the owner's answer '$SM_ANSWER'"
-	grep -E '^\| \*\*Modern membership\*\* \|' "$FEATURES" | grep -qF "*\"$SM_ANSWER\"*" || bad 4 "FEATURES' Modern membership row does not quote the owner's answer '$SM_ANSWER'"
-	awk '/^### Tiers/{f=1;next} /^##/{f=0} f' "$FEATURES" | grep -qF "*\"$SM_ANSWER\"*" || bad 4 "FEATURES' Tiers section does not quote the owner's answer '$SM_ANSWER'"
+	# Each text is captured before grep -q reads it: a pipe into grep -q under pipefail can fail on SIGPIPE.
+	grep -qF "*\"$SM_ANSWER\"*" <<<"$(grep -E '^\| \*\*Free vs paid\*\* \|' "$FEATURES")" || bad 4 "FEATURES' Free vs paid row does not quote the owner's answer '$SM_ANSWER'"
+	grep -qF "*\"$SM_ANSWER\"*" <<<"$(grep -E '^\| \*\*Modern membership\*\* \|' "$FEATURES")" || bad 4 "FEATURES' Modern membership row does not quote the owner's answer '$SM_ANSWER'"
+	grep -qF "*\"$SM_ANSWER\"*" <<<"$(awk '/^### Tiers/{f=1;next} /^##/{f=0} f' "$FEATURES")" || bad 4 "FEATURES' Tiers section does not quote the owner's answer '$SM_ANSWER'"
 
 	# --- Check 5: AC 5: what follows ---
 	last="$(tail -1 <<<"$titles")"
@@ -216,7 +217,7 @@ else
 		grep -qE "(^|[^0-9])$s([^0-9]|$)" <<<"$wf" || bad 5 "'## What follows' does not list $s"
 	done
 	for s in S209 S215; do
-		grep -E "(^|[^0-9])$s([^0-9]|$)" <<<"$wf" | grep -qiF "new story" || bad 5 "'## What follows' does not list $s's change as a new story"
+		grep -qiF "new story" <<<"$(grep -E "(^|[^0-9])$s([^0-9]|$)" <<<"$wf")" || bad 5 "'## What follows' does not list $s's change as a new story"
 	done
 fi
 
@@ -245,7 +246,7 @@ else
 	done
 	frows="$(table_rows <<<"$fees")"
 	[ -n "$frows" ] || bad 7 "'## Fees' holds no table"
-	head -1 <<<"$frows" | grep -qE '^\| \*?\*?Patreon' || bad 7 "the fee table's first row is not Patreon"
+	grep -qE '^\| \*?\*?Patreon' <<<"$(head -1 <<<"$frows")" || bad 7 "the fee table's first row is not Patreon"
 	while IFS= read -r r; do
 		[ -z "$r" ] && continue
 		# The source is the vendor's own page: a URL on the row's own vendor's domain.
@@ -271,7 +272,7 @@ else
 	done <<<"$frows"
 	for c in "${CANDIDATES[@]}"; do
 		for card in US EU; do
-			grep -E "^\| \*?\*?$c" <<<"$frows" | grep -qE "\| $card( card)? \|" || bad 7 "the fee table has no $card-card row for $c"
+			grep -qE "\| $card( card)? \|" <<<"$(grep -E "^\| \*?\*?$c" <<<"$frows")" || bad 7 "the fee table has no $card-card row for $c"
 		done
 	done
 	marked="$(grep -cF "BT's plan" <<<"$frows")"
@@ -297,7 +298,7 @@ else
 	done
 	tax="$(h2 "$PR" "Tax")"
 	grep -qF "One-Stop Shop" <<<"$tax" || bad 8 "'## Tax' does not name the One-Stop Shop"
-	grep -E 'https://[a-z.-]*ec\.europa\.eu' <<<"$tax" | grep -qE '20[0-9]{2}-[0-9]{2}-[0-9]{2}' ||
+	grep -qE '20[0-9]{2}-[0-9]{2}-[0-9]{2}' <<<"$(grep -E 'https://[a-z.-]*ec\.europa\.eu' <<<"$tax")" ||
 		bad 8 "'## Tax' does not cite the European Commission's own page with a read date"
 
 	# --- Check 9: AC 9: running it ---
@@ -319,20 +320,20 @@ else
 		grep -qF "$m" <<<"$bm" || bad 10 "'## By support model' does not cover $m"
 	done
 	grep -qF "*\"$SM_ANSWER\"*" <<<"$bm" || bad 10 "'## By support model' does not quote the owner's support-model answer '$SM_ANSWER'"
-	grep -F "*\"$SM_ANSWER\"*" <<<"$bm" | grep -qF "Model B" || bad 10 "'## By support model' does not say the owner chose Model B beside the quoted answer"
+	grep -qF "Model B" <<<"$(grep -F "*\"$SM_ANSWER\"*" <<<"$bm")" || bad 10 "'## By support model' does not say the owner chose Model B beside the quoted answer"
 
 	# --- Check 11: AC 11: the provider question and answer ---
 	pt="$(h2_titles "$PR")"
 	pn="$(wc -l <<<"$pt")"
 	[ "$(sed -n "$((pn - 1))p" <<<"$pt")" = "Recommendation" ] && [ "$(tail -1 <<<"$pt")" = "Question for the owner" ] ||
 		bad 11 "$PR does not end with Recommendation, then Question for the owner"
-	h2 "$PR" "Question for the owner" | grep -m1 -E '^[0-9]+\. |^- ' | grep -qF '(Recommended)' || bad 11 "the provider question's first choice is not the recommended one"
+	grep -qF '(Recommended)' <<<"$(grep -m1 -E '^[0-9]+\. |^- ' <<<"$(h2 "$PR" "Question for the owner")")" || bad 11 "the provider question's first choice is not the recommended one"
 	pv_ans="$(answer_of "provider")"
 	if [ -z "$pv_ans" ]; then
 		bad 11 "the story has no quoted **Owner answer (provider):** line (parked for the owner's answer)"
 	else
 		grep -qF "$pv_ans" "$PR" || bad 11 "$PR does not quote the owner's provider answer"
-		grep -E '^\| \*\*Payments / pledges\*\* \|' "$FEATURES" | grep -qF "$pv_ans" || bad 11 "FEATURES' Payments / pledges row does not carry the owner's provider answer"
+		grep -qF "$pv_ans" <<<"$(grep -E '^\| \*\*Payments / pledges\*\* \|' "$FEATURES")" || bad 11 "FEATURES' Payments / pledges row does not carry the owner's provider answer"
 	fi
 fi
 
@@ -369,8 +370,8 @@ while IFS= read -r f; do
 done <"$TMP/changed"
 own_added="$(git diff-tree --no-commit-id --name-only -r --diff-filter=A "${CHECKPOINTS[0]}" -- scripts/verify-S256.sh)"
 [ -n "$own_added" ] || [ -n "$(git ls-files --others --exclude-standard -- scripts/verify-S256.sh)" ] || bad 14 "scripts/verify-S256.sh was not created by S256"
-grep -E '^(scripts|test)/' "$TMP/changed" | grep -vxF 'scripts/verify-S256.sh' | grep -q . &&
-	bad 14 "S256 changed a file under scripts/ or test/: $(grep -E '^(scripts|test)/' "$TMP/changed" | grep -vxF 'scripts/verify-S256.sh' | head -1)"
+stray="$(grep -E '^(scripts|test)/' "$TMP/changed" | grep -vxF 'scripts/verify-S256.sh')"
+[ -n "$stray" ] && bad 14 "S256 changed a file under scripts/ or test/: $(head -1 <<<"$stray")"
 
 report "verify-S256"
 exit $?
