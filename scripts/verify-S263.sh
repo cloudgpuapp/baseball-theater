@@ -15,7 +15,8 @@
 # 2026-11-29, so check 1 pins the literal words (AC 1) and checks 2 and 3 follow what they settled: every
 # Savant video in the opened at-bat, none on the closed row or in Live, a run row linking out by its
 # action id, a Home / Away switch in the player, a server check from 24 hours after the game starts, and
-# the full player only. Check 5 pins the go-ahead once the owner ratifies (AC 5).
+# the full player only. Check 5 will pin the owner's go-ahead words in the ratification commit (AC 5);
+# until then it checks only that a quoted Go-ahead line exists.
 
 set -uo pipefail
 cd "$(dirname "$0")/.."
@@ -24,8 +25,8 @@ cd "$(dirname "$0")/.."
 source "$(dirname "$0")/lib/checks.sh"
 
 check 1 "AC 1: S263's text carries an **Owner answer:** line for each of (a) placement, (b) broadcast feed, (c) which games play in BT and (d) the corner player, each quoting the owner, with the owner's 2026-11-29 words pinned"
-check 2 "AC 2: a game-rooms amendment headed '(S263)' draws the entry at mobile, medium and desktop (every frame exported and listed), its ## Rules give where the entry sits (the opened at-bat only), the run rows' link out, Live kept out behind a component property, the available, not yet, link out and failed states, Hide Scores, the states' order, which states may look alike, what a screen reader reads and what it overrides, and its ## Components name the Live frames (live-newpitch-*) the pitch view's instances reach"
-check 3 "AC 3: a game-shell amendment headed '(S263)' draws the player playing a Savant clip at mobile and medium (every frame exported and listed), and its ## Rules cover the dialog, A4's floating version and the stage, the title, MLB's credit, the MLBAM disclaimer, the Savant link beside or in place of Direct and MLB.com, no download, no quality menu, the Home / Away switch and the corner player"
+check 2 "AC 2: a game-rooms amendment headed '(S263)' draws plays-savant-<state>-<width> for every state (play, pitch, notyet, linkout, runs, hidden) at mobile, medium and desktop, each exported and listed with its width (and every own frame listed), its ## Rules give where the entry sits (the opened at-bat only), the run rows' link out, Live kept out behind a component property, the available, not yet, link out and failed states, Hide Scores, the states' order, which states may look alike, what a screen reader reads and what it overrides, and its ## Components name the Live frames (live-newpitch-*) the pitch view's instances reach"
+check 3 "AC 3: a game-shell amendment headed '(S263)' draws the player playing a Savant clip, video-player-savant-<dialog|stage|failed>-<mobile|medium> and video-player-savant-pitch-away-mobile, each exported and listed with its width (and every own frame listed), and its ## Rules cover the dialog, A4's floating version and the stage, the title, MLB's credit, the MLBAM disclaimer, the Savant link beside or in place of Direct and MLB.com, no download, no quality menu, the Home / Away switch and the corner player"
 check 4 "AC 4: shared pieces are components: both amendments' ## Components name the Savant video entry as one component set whose variants cover the states, placed as instances; the game-shell one edits video-player (448:4176) as its component; each names BT's Figma file and links its section's node"
 check 5 "AC 5: each amendment is ratified (Ratified by, Date, a quoted Go-ahead line in ## Ratification), no longer calls itself a draft, answers every open question in quotes, and its ## Manifest hashes exactly its own PNGs"
 check 6 "AC 6: FEATURES' Savant play/pitch video links (+ delay) row quotes every owner quote of AC 1 (a)-(c)"
@@ -119,10 +120,11 @@ else
 	for h in Frames Rules Components Decisions Interpretation "Open questions" Ratification Manifest; do
 		grep -qx "## $h" "$AR" || bad 2 "$AR has no ## $h"
 	done
-	for w in mobile medium desktop; do
-		[ -n "$(frames_at "$AR" "$w")" ] || bad 2 "## Frames has no $w frame"
-		for f in $(frames_at "$AR" "$w"); do
+	for s in play pitch notyet linkout runs hidden; do
+		for w in mobile medium desktop; do
+			f="plays-savant-$s-$w.png"
 			[ -f "$RD/$f" ] || bad 2 "frame $f is missing"
+			grep -qxF "$f" <<<"$(frames_at "$AR" "$w")" || bad 2 "## Frames has no \`$f\` row paired with $w"
 		done
 	done
 	for f in $(own_frames "$RD" "$AR"); do
@@ -162,20 +164,35 @@ else
 	for h in Frames Rules Components Ratification Manifest; do
 		grep -qx "## $h" "$AS" || bad 3 "$AS has no ## $h"
 	done
-	for w in mobile medium; do
-		[ -n "$(frames_at "$AS" "$w")" ] || bad 3 "## Frames has no $w frame"
-		for f in $(frames_at "$AS" "$w"); do
-			[ -f "$SD/$f" ] || bad 3 "frame $f is missing"
-		done
+	for fw in dialog-mobile:mobile dialog-medium:medium stage-mobile:mobile stage-medium:medium failed-mobile:mobile failed-medium:medium pitch-away-mobile:mobile; do
+		f="video-player-savant-${fw%%:*}.png"
+		w=${fw#*:}
+		[ -f "$SD/$f" ] || bad 3 "frame $f is missing"
+		grep -qxF "$f" <<<"$(frames_at "$AS" "$w")" || bad 3 "## Frames has no \`$f\` row paired with $w"
 	done
 	for f in $(own_frames "$SD" "$AS"); do
 		grep -qF "\`$f\`" <<<"$(section "$AS" Frames)" || bad 3 "$f is not listed in ## Frames"
 	done
-	rs=$(section "$AS" Rules)
-	for t in dialog A4 stage title MLBAM Savant Direct MLB.com download quality Home Away corner; do
-		grep -qiF "$t" <<<"$rs" || bad 3 "## Rules does not mention '$t'"
-	done
-	grep -qiE "MLB's credit|credit" <<<"$rs" || bad 3 "## Rules does not draw MLB's credit"
+	# Each requirement read from its own ## Rules bullet, so a word elsewhere in the prose can't pass it.
+	need() {
+		local b="$1"
+		shift
+		local body
+		body=$(rule "$AS" "$b")
+		[ -n "$body" ] || {
+			bad 3 "## Rules has no '- **$b:**' bullet"
+			return
+		}
+		for t in "$@"; do
+			grep -qF "$t" <<<"$body" || bad 3 "## Rules' '$b' bullet does not say '$t'"
+		done
+	}
+	need "The title" "description" "pitch"
+	need "MLB's credit" "MLBAM" "Broadcast video from MLB"
+	need "The broadcast" "\`Home\`" "\`Away\`" "switch"
+	need "The Savant link" "Savant" "*Direct*" "*MLB.com*" "*Copy link*" "*Share*"
+	need "No download and no quality menu" "download" "quality menu"
+	need "Where it plays" "dialog" "A4" "stage" "corner"
 fi
 
 # --- Check 4: components -----------------------------------------------------------------------------
@@ -238,7 +255,7 @@ for p in a b c; do
 	while IFS= read -r q; do
 		[ -z "$q" ] && continue
 		n=$((n + 1))
-		grep -qF "$q" <<<"$row" || bad 6 "FEATURES' row does not quote the ($p) answer's \"$q\""
+		grep -qF "*\"$q\"*" <<<"$row" || bad 6 "FEATURES' row does not quote the ($p) answer's *\"$q\"*"
 	done <<<"$(grep -E "^\*\*Owner answer:\*\* \($p\) " "$TMP/answers.txt" | grep -oE '\*"[^"]+"\*' | sed -E 's/^\*"//; s/"\*$//')"
 done
 [ "$n" -gt 0 ] || bad 6 "no quoted owner answer to (a)-(c) to find in FEATURES"
