@@ -1,6 +1,7 @@
 import {
 	Box, Group, Menu, SimpleGrid, Skeleton, Stack,
 } from "@mantine/core";
+import type { StyleProp } from "@mantine/core";
 import { useReducedMotion } from "@mantine/hooks";
 import type { ReactNode } from "react";
 import { IconArrowsSort } from "@tabler/icons-react";
@@ -29,14 +30,27 @@ import { useSettings } from "../settings/store.js";
 import { SectionHeading } from "../components/SectionHeading.js";
 
 /**
- * The scoreboard's columns: one on mobile, two on medium, three on desktop (B429, #429; owner,
- * 2026-11-23: "baseball theater right now fits three and then it at a certain size it drops down to
- * two and then down to one"); the games and their loading skeleton share it.
+ * The grid width from which desktop draws three games across: where the longest team name (DIAMONDBACKS)
+ * first fits beside the Win Probability slot, about a 1400px window (S108 AC 7; owner, 2026-11-29: "It
+ * should not be 3 wide at that size" of the 1200px capture, then "~1400px, every name fits (Recommended)").
  */
-function scoreboardColumns(variant: LayoutVariant): number
+const THREE_ACROSS_FROM = "1130px";
+
+/**
+ * The scoreboard's columns: one on mobile, two on medium, and on desktop two below a
+ * `THREE_ACROSS_FROM` grid and three from it (B429, #429; owner, 2026-11-23: "baseball theater right now
+ * fits three and then it at a certain size it drops down to two and then down to one"; S108 AC 7). The
+ * desktop breakpoint is a container width, so the grids that take it (the games and their loading
+ * skeleton, which share this) are `SimpleGrid type="container"` and read their own width, never the viewport.
+ */
+function scoreboardColumns(variant: LayoutVariant): StyleProp<number>
 {
 	if (variant === "mobile") return 1;
-	return variant === "medium" ? 2 : 3;
+	if (variant === "medium") return 2;
+	return {
+		base: 2,
+		[THREE_ACROSS_FROM]: 3,
+	};
 }
 
 /** The sort control's labels (B430, #430), in the order its menu lists them; the default first. */
@@ -122,7 +136,7 @@ function Games({ day, variant }: { day: ScheduleDayPayload;
 					</Menu>
 				)}
 			/>
-			<SimpleGrid cols={scoreboardColumns(variant)} spacing="md" verticalSpacing="md" data-testid="scoreboard-grid">
+			<SimpleGrid type="container" cols={scoreboardColumns(variant)} spacing="md" verticalSpacing="md" data-testid="scoreboard-grid">
 				{rows.map(({ game, collapsed }) =>
 				{
 					if (collapsed)
@@ -171,8 +185,8 @@ export function ScoreboardPage({ variant, setFooter }: { variant: LayoutVariant;
 
 /**
  * One day's scoreboard: the date control, then the day's games as
- * `ScoreboardModule`s — one column on mobile, two on medium, three on desktop, from the
- * host's `variant` — and the day digest under them (S71), or the loading (`GamesLoading`), empty or
+ * `ScoreboardModule`s — one column on mobile, two on medium, two or three on desktop by the grid's
+ * width (`scoreboardColumns`), from the host's `variant` — and the day digest under them (S71), or the loading (`GamesLoading`), empty or
  * error state from `ViewState`. Offline (S74) it draws the day as last stored, and tells the
  * shell's offline marker its time (`useSavedCopy`). The
  * date control stays through every state so the reader can always move to another day; its
