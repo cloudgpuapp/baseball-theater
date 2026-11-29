@@ -141,22 +141,21 @@ export type ScoreBefore = { away: number;
 
 /**
  * The runs scored during the at-bat rather than on its result (S266; `AtBatAction` holds the rule and why). `before` is
- * the score before the at-bat; each kept action becomes the running score for the events after it. The at-bat's last
- * event is left out when its `event` is the result's (a walk-off wild pitch), since the at-bat's own row shows it.
+ * the score before the at-bat; each scoring action becomes the running score for the events after it. The at-bat's last
+ * scoring action is left out when it is the at-bat's last non-pitch event named like the result (a walk-off wild pitch),
+ * since the at-bat's own row shows it, even when other events follow it (B794, #794).
  * `undefined`, never `[]`, when none is kept, so stored games keep their shape.
  */
 function mapActions(play: LiveGamePlay, before: ScoreBefore): AtBatAction[] | undefined
 {
 	const actions: AtBatAction[] = [];
 	let running = before;
-	const last = play.playEvents.at(-1);
 	for (const event of play.playEvents)
 	{
 		const details = event.details;
 		if (event.isPitch || details?.awayScore === undefined || details.homeScore === undefined) continue;
 		const scored = details.isScoringPlay === true || details.awayScore > running.away || details.homeScore > running.home;
 		if (!scored) continue;
-		if (event === last && details.event !== undefined && details.event === play.result.event) continue;
 		actions.push({
 			index: event.index,
 			actionPlayId: event.actionPlayId ?? event.playId ?? null,
@@ -172,6 +171,10 @@ function mapActions(play: LiveGamePlay, before: ScoreBefore): AtBatAction[] | un
 			home: details.homeScore,
 		};
 	}
+	// The result's own event is the last non-pitch event named like the result; a scoring action earlier in the at-bat
+	// with the same name (then a non-scoring wild pitch that ends it) is a run of its own and stays.
+	const resultEvent = play.playEvents.filter((event) => !event.isPitch && event.details?.event !== undefined && event.details.event === play.result.event).at(-1);
+	if (resultEvent !== undefined && actions.at(-1)?.index === resultEvent.index) actions.pop();
 	return actions.length > 0 ? actions : undefined;
 }
 
