@@ -275,7 +275,7 @@ export function GamePage({ variant, setFooter }: { variant: LayoutVariant;
 					) : null}
 
 					<Tabs.Panel value="plays" pt="md">
-						<PlaysPanel game={game} />
+						<PlaysPanel game={game} variant={variant} />
 					</Tabs.Panel>
 
 					<Tabs.Panel value="box" pt="md">

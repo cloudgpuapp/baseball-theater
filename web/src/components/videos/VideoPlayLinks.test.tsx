@@ -67,7 +67,7 @@ async function hideScores(on: boolean, more: Partial<AccountSettings> = {}): Pro
 	await hydrateSettings("test-user");
 }
 
-/** Renders the game page at `path` and resolves once `ready` (a test id, or the Plays room's inning sidebar) shows. */
+/** Renders the game page at `path` and resolves once `ready` (a test id, or the Plays room's inning picker) shows. */
 async function open(path: string, ready: string, game: GamePayload = GAME): Promise<void>
 {
 	vi.stubGlobal("fetch", vi.fn(() => Promise.resolve(jsonResponse(game))));
@@ -82,8 +82,8 @@ async function open(path: string, ready: string, game: GamePayload = GAME): Prom
 			</QueryClientProvider>
 		</MantineProvider>,
 	);
-	if (ready === "inning-sidebar") await screen.findByRole("navigation", {
-		name: "Inning sidebar",
+	if (ready === "inning-picker") await screen.findByRole("navigation", {
+		name: "Inning picker",
 	});
 	else await screen.findAllByTestId(ready);
 }
@@ -168,9 +168,9 @@ describe("video play links (S97)", () =>
 	{
 		const scrolled = vi.fn();
 		Element.prototype.scrollIntoView = scrolled;
-		await open(`/game/823823/plays?play=${encodeURIComponent(CONINE.playId!)}`, "inning-sidebar");
+		await open(`/game/823823/plays?play=${encodeURIComponent(CONINE.playId!)}`, "inning-picker");
 		const nav = screen.getByRole("navigation", {
-			name: "Inning sidebar",
+			name: "Inning picker",
 		});
 		expect(within(nav).getByRole("button", {
 			name: String(conineAtBat.about.inning),
@@ -187,9 +187,9 @@ describe("video play links (S97)", () =>
 
 	it("S97 AC 4: an unknown play opens the room as usual", async () =>
 	{
-		await open("/game/823823/plays?play=not-a-pitch", "inning-sidebar");
+		await open("/game/823823/plays?play=not-a-pitch", "inning-picker");
 		const nav = screen.getByRole("navigation", {
-			name: "Inning sidebar",
+			name: "Inning picker",
 		});
 		expect(within(nav).getByRole("button", {
 			name: "9",
@@ -205,9 +205,9 @@ describe("video play links (S97)", () =>
 			const index = atBatOf(h.playId!).about.atBatIndex;
 			if (!byAtBat.has(index)) byAtBat.set(index, h.title);
 		}
-		await open("/game/823823/plays", "inning-sidebar");
+		await open("/game/823823/plays", "inning-picker");
 		const nav = screen.getByRole("navigation", {
-			name: "Inning sidebar",
+			name: "Inning picker",
 		});
 		let total = 0;
 		for (const inning of new Set(PLAYS.map((a) => a.about.inning)))
@@ -237,9 +237,9 @@ describe("a play's video plays from its row in Plays (#422)", () =>
 {
 	it("B422: the play button on a play's row, outside its toggle, opens the clip in the player without expanding the play (#422)", async () =>
 	{
-		await open("/game/823823/plays", "inning-sidebar");
+		await open("/game/823823/plays", "inning-picker");
 		fireEvent.click(within(screen.getByRole("navigation", {
-			name: "Inning sidebar",
+			name: "Inning picker",
 		})).getByRole("button", {
 			name: String(conineAtBat.about.inning),
 		}));
@@ -264,9 +264,9 @@ describe("a play's video plays from its row in Plays (#422)", () =>
 	/** Opens Plays on Conine's inning and returns his row's play button. */
 	async function conineButton(name: string, game: GamePayload = GAME): Promise<HTMLElement>
 	{
-		await open("/game/823823/plays", "inning-sidebar", game);
+		await open("/game/823823/plays", "inning-picker", game);
 		fireEvent.click(within(screen.getByRole("navigation", {
-			name: "Inning sidebar",
+			name: "Inning picker",
 		})).getByRole("button", {
 			name: String(conineAtBat.about.inning),
 		}));

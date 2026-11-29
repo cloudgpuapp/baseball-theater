@@ -14,6 +14,8 @@ import {
 import { flushSync } from "react-dom";
 import { Link, useSearchParams } from "react-router-dom";
 import type { GamePayload } from "../../api/game.js";
+import { bottomBar } from "../../layout/bottomBar.js";
+import type { LayoutVariant } from "../../layout/variant.js";
 import { useScoresHidden } from "../../settings/useScoresHidden.js";
 import { HiddenValue } from "../HiddenValue.js";
 import { shortPlayerName } from "../game/format.js";
@@ -102,31 +104,50 @@ type Section = {
 	plays: AtBat[];
 };
 
-/** Which view the sidebar has chosen: an inning, or every scoring play. */
+/** Which view the picker has chosen: an inning, or every scoring play. */
 type View = number | "runs";
 
+/** A hairline: the picker's edges, its divider before **Runs**, and the line between its column and the plays. */
+const HAIRLINE = "1px solid var(--bt-hairline)";
+
 /**
- * The floating inning sidebar (game-rooms `plays-*`): every inning in order, extras
- * included, then **Runs** under a hairline. The chosen one fills Primary. It stays in
- * view at the room's right edge at every pairing, in reach of the thumb on mobile.
+ * The inning picker (game-rooms A9, `inning-picker`; S202): every inning in order, extras included,
+ * then **Runs** after a hairline; the chosen one fills Primary and carries `aria-current`, as the line
+ * score's chosen column does. It is docked, never floating (A9 repealed the sidebar at the right edge;
+ * owner, 2026-11-23: "I also don't want the sidebar floating thing to be there"):
+ *
+ * - **medium and desktop** (`Layout=Column`): a column on the left of the plays, sticky so it stays in
+ *   view as they scroll (owner, 2026-11-29, A9-Q6: "Stay in view (Recommended)"); the room draws the
+ *   hairline beside it.
+ * - **mobile** (`Layout=Strip`): a strip across the screen's bottom, `position: sticky; bottom: 0` as the
+ *   room's last child, so it stays at the screen's bottom while the plays scroll and comes to rest at the
+ *   room's end, above the footer, with no script (owner, 2026-11-29: "The mobile inning picker can be
+ *   fixed at the bottom but it should stick above the footer."). It bleeds past `<main>`'s 16px gutters
+ *   to the screen's edges, as drawn, keeps clear of the installed app's home bar
+ *   (`env(safe-area-inset-bottom)`, ADR-023), and scrolls sideways for extra innings. Its `bottomBar`
+ *   ref lifts the update notice and the corner player above it (A9-Q7: "Above the strip
+ *   (Recommended)"). Its z-index (100) is above the plays and below those floating boxes (150).
  */
-function InningSidebar({
-	innings, view, onChoose,
+function InningPicker({
+	innings, view, onChoose, variant,
 }: { innings: readonly number[];
 	view: View;
-	onChoose: (view: View) => void; })
+	onChoose: (view: View) => void;
+	variant: LayoutVariant; })
 {
+	const strip = variant === "mobile";
 	const item = (value: View, label: string) => (
 		<UnstyledButton
 			key={label}
 			aria-current={view === value ? "true" : undefined}
 			onClick={() => onChoose(value)}
 			className={view === value ? undefined : "bt-hover"}
-			w={36}
-			h={30}
+			w={value === "runs" && strip ? 40 : 36}
+			h={strip ? 34 : 30}
 			fz={value === "runs" ? 11 : 14}
 			ta="center"
 			style={{
+				flexShrink: 0,
 				borderRadius: 6,
 				background: view === value ? "var(--bt-primary)" : undefined,
 				color: "var(--bt-light)",
@@ -135,24 +156,56 @@ function InningSidebar({
 			{label}
 		</UnstyledButton>
 	);
+	if (strip)
+	{
+		return (
+			<Box
+				component="nav"
+				aria-label="Inning picker"
+				data-testid="inning-strip"
+				ref={bottomBar}
+				mx={-16}
+				style={{
+					position: "sticky",
+					bottom: 0,
+					zIndex: 100,
+					background: "var(--bt-raised)",
+					borderTop: HAIRLINE,
+					borderBottom: HAIRLINE,
+					paddingBottom: "max(0px, env(safe-area-inset-bottom, 0px))",
+				}}
+			>
+				<Group gap={4} wrap="nowrap" justify="space-between" px={16} py={8} style={{
+					overflowX: "auto",
+				}}>
+					{innings.map((inning) => item(inning, String(inning)))}
+					<Box aria-hidden style={{
+						flexShrink: 0,
+						alignSelf: "stretch",
+						borderLeft: HAIRLINE,
+					}} />
+					{item("runs", "Runs")}
+				</Group>
+			</Box>
+		);
+	}
 	return (
 		<Box
 			component="nav"
-			aria-label="Inning sidebar"
+			aria-label="Inning picker"
 			p={6}
 			style={{
 				position: "sticky",
 				top: 16,
-				flexShrink: 0,
 				borderRadius: 12,
-				border: "1px solid var(--bt-hairline)",
+				border: HAIRLINE,
 				background: "var(--bt-raised)",
 			}}
 		>
 			<Stack gap={2}>
 				{innings.map((inning) => item(inning, String(inning)))}
 				<Box my={4} style={{
-					borderTop: "1px solid var(--bt-hairline)",
+					borderTop: HAIRLINE,
 				}} />
 				{item("runs", "Runs")}
 			</Stack>
@@ -163,8 +216,9 @@ function InningSidebar({
 /**
  * The Plays room (S41; game-rooms `plays-mobile` / `-medium` / `-desktop` /
  * `plays-scoring-mobile`): the boxed-inning linescore (S2's `Linescore`), then one
- * inning at a time — its top and bottom halves as at-bat rows — with the floating
- * sidebar to choose another inning or **Runs**, every scoring play of the game with the
+ * inning at a time — its top and bottom halves as at-bat rows — with the docked inning picker
+ * (`InningPicker`, S202, game-rooms A9) or a column of the line score to choose another inning,
+ * or **Runs**, every scoring play of the game with the
  * score after it (owner, 2026-10-14: "Plays is basically like browsing a list of the
  * individual batters in Live … you need to be able to select the inning you're looking
  * at. By default, it should show the most recent inning that has any actual information
@@ -179,7 +233,8 @@ function InningSidebar({
  * Runs view masks the score after each play, and an in-play pitch reads "IN PLAY"; the
  * descriptions and the batter's line stay, since someone browsing plays wants the plays.
  */
-export function PlaysPanel({ game }: { game: GamePayload })
+export function PlaysPanel({ game, variant }: { game: GamePayload;
+	variant: LayoutVariant; })
 {
 	const { plays } = game;
 	const latest = defaultPlaysInning(plays);
@@ -253,6 +308,30 @@ export function PlaysPanel({ game }: { game: GamePayload })
 		end = (atBat) => `${atBat.count.outs} out${atBat.count.outs === 1 ? "" : "s"}`;
 	}
 	const rows = sections.flatMap((section) => section.plays);
+	const list = (
+		<Stack gap={8}>
+			{heading && <SectionHeading>{heading}</SectionHeading>}
+			{rows.length === 0 ? <Text c="dimmed">No scoring plays yet.</Text> : (
+				<PlaysAccordion
+					// A new view starts fresh with every row closed (owner, 2026-11-12: "the plays view shouldn't
+					// expand any plays by default", over game-rooms DESIGN's open last at-bat). Only a video's play
+					// link opens one: the reader asked for that play (S97).
+					key={String(shown)}
+					plays={plays}
+					sections={sections}
+					tagged={shown === "runs"}
+					end={end}
+					scoresHidden={scoresHidden}
+					defaultOpen={view === null ? (arrival?.about.atBatIndex ?? null) : null}
+					marked={arrival?.about.atBatIndex ?? null}
+					clips={clips}
+					clipHref={href}
+					onPlay={play}
+				/>
+			)}
+		</Stack>
+	);
+	const picker = <InningPicker innings={innings} view={shown} onChoose={setView} variant={variant} />;
 
 	return (
 		<Stack gap={16}>
@@ -270,34 +349,31 @@ export function PlaysPanel({ game }: { game: GamePayload })
 					stageGame={game}
 				/>
 			</Box>
-			<Linescore linescore={game.linescore} away={away} home={home} hidden={scoresHidden} />
-			<Group align="flex-start" gap={8} wrap="nowrap">
-				<Stack gap={8} style={{
-					flex: 1,
-					minWidth: 0,
-				}}>
-					{heading && <SectionHeading>{heading}</SectionHeading>}
-					{rows.length === 0 ? <Text c="dimmed">No scoring plays yet.</Text> : (
-						<PlaysAccordion
-							// A new view starts fresh with every row closed (owner, 2026-11-12: "the plays view shouldn't
-							// expand any plays by default", over game-rooms DESIGN's open last at-bat). Only a video's play
-							// link opens one: the reader asked for that play (S97).
-							key={String(shown)}
-							plays={plays}
-							sections={sections}
-							tagged={shown === "runs"}
-							end={end}
-							scoresHidden={scoresHidden}
-							defaultOpen={view === null ? (arrival?.about.atBatIndex ?? null) : null}
-							marked={arrival?.about.atBatIndex ?? null}
-							clips={clips}
-							clipHref={href}
-							onPlay={play}
-						/>
-					)}
-				</Stack>
-				<InningSidebar innings={innings} view={shown} onChoose={setView} />
-			</Group>
+			{/* A column of the line score chooses its inning as the picker does (A9); Runs marks none. */}
+			<Linescore linescore={game.linescore} away={away} home={home} hidden={scoresHidden} chosen={shown === "runs" ? null : shown} onChoose={setView} />
+			{variant === "mobile" ? (
+				<>
+					{list}
+					{picker}
+				</>
+			) : (
+				// The picker's column runs the room's full height, so its sticky picker stays in view to the
+				// end, with the hairline between it and the plays (A9).
+				<Group align="stretch" gap={0} wrap="nowrap">
+					<Box pr={16} style={{
+						flexShrink: 0,
+						borderRight: HAIRLINE,
+					}}>
+						{picker}
+					</Box>
+					<Box pl={16} style={{
+						flex: 1,
+						minWidth: 0,
+					}}>
+						{list}
+					</Box>
+				</Group>
+			)}
 		</Stack>
 	);
 }

@@ -15,7 +15,8 @@ const fadingOut = () => 0;
  * game's top bar replaces the app header, so A9's pointer has no menu button to aim at; the shell draws
  * this in its place (`AppShellLayout`). It is A9's popover without its arrow, its words, link line and
  * countdown line (`PointerBody`), 264px wide, floating at the bottom right 16px from the edges on mobile
- * and 24px on medium, where A6's update notice sat. The whole of it is one button, reached by Tab and
+ * and 24px on medium, where A6's update notice sat, and 12px above a bar the page docks at the bottom
+ * (`bottomBar`: the Plays room's inning strip, S202). The whole of it is one button, reached by Tab and
  * pressed by a tap, Enter or Space, that ends the after-update moment (`pointer.end`) and opens the change
  * log over the game page (`onOpen`); its "Open the changelog" is part of that button, never a link to the
  * `/changelog` page. A live region around it announces it as A9's pointer is announced. A9's other rules come with `pointer`
