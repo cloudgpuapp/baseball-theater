@@ -109,8 +109,11 @@ export async function hideDevControls(page: Page): Promise<void>
  * `docs/v3/design-checks/<story ID>/<frame>.png`, never beside the frames (their
  * folders are sealed by manifests); otherwise to Playwright's output folder, so
  * a plain run writes nothing to the tree. Refuses a frame drawn at another pairing.
+ * The whole page by default; `viewport` takes one screen as it stands, scrolled where the
+ * spec left it, for a frame that draws one screen (S202: game-rooms A9's
+ * `plays-picker-pinned-mobile` and `plays-picker-end-mobile`, 390 × 844 each).
  */
-export async function capture(page: Page, testInfo: TestInfo, frame: string): Promise<void>
+export async function capture(page: Page, testInfo: TestInfo, frame: string, options: { viewport?: boolean } = {}): Promise<void>
 {
 	if (framePairing(frame) !== testInfo.project.name)
 	{
@@ -135,7 +138,7 @@ export async function capture(page: Page, testInfo: TestInfo, frame: string): Pr
 	await page.waitForTimeout(500);
 	await page.screenshot({
 		path,
-		fullPage: true,
+		fullPage: !options.viewport,
 	});
 }
 
