@@ -1,6 +1,7 @@
 import {
 	Box, Button, Group, SimpleGrid, Skeleton, Stack, Text, Title,
 } from "@mantine/core";
+import type { StyleProp } from "@mantine/core";
 import { useReducedMotion } from "@mantine/hooks";
 import type { LayoutVariant } from "../layout/variant.js";
 import { VideoGrid } from "./videos/VideoGrid.js";
@@ -49,8 +50,11 @@ export type ViewStateProps =
 		title?: string;
 		/** What the skeleton stands for; `rows` when not given. */
 		shape?: SkeletonShape;
-		/** `games`: the scoreboard's own column count, so the cards sit where the games will. */
-		columns?: number;
+		/**
+		 * `games`: the scoreboard's own columns, so the cards sit where the games will: a count, or counts by the
+		 * grid's own width (a container query, as the scoreboard's grid reads them; S108 AC 7).
+		 */
+		columns?: StyleProp<number>;
 		/** `videos`: the layout host's pairing, which `VideoGrid` turns into its columns. */
 		variant?: LayoutVariant;
 	}
@@ -90,7 +94,7 @@ const SKELETON_RESULTS = 5;
 function SkeletonBlocks({
 	shape, columns, variant, animate,
 }: { shape: SkeletonShape;
-	columns: number | undefined;
+	columns: StyleProp<number> | undefined;
 	variant: LayoutVariant | undefined;
 	animate: boolean; })
 {
@@ -99,7 +103,7 @@ function SkeletonBlocks({
 		case "games":
 			// A scoreboard card: its status line, then the away and home rows (logo, name, runs/hits/errors).
 			return (
-				<SimpleGrid cols={columns ?? 1} spacing="md" verticalSpacing="md" data-testid="skeleton-grid">
+				<SimpleGrid type="container" cols={columns ?? 1} spacing="md" verticalSpacing="md" data-testid="skeleton-grid">
 					{Array.from({
 						length: SKELETON_CARDS,
 					}, (_, i) => (
