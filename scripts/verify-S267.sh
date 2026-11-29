@@ -20,7 +20,7 @@ check 2 "AC 2: the pitcher's detail reads '<hand> · <pitches> P (<strikes> S / 
 check 3 "AC 3: each card's first element is its PITCHER / BATTER band on var(--bt-raised-current), the full name in its own element after it and before the detail (RTL 'S267 AC 3' in MatchupCards.test.tsx)"
 check 4 "AC 4: e2e/flows/matchup-cards.spec.ts holds 'S267 AC 4 cards one height in Plays' and 'S267 AC 4 cards one height in Live' at 390, 768 and 1200, stubbing a long pitcher name, asserting it wrapped, the heights within 1px and each band as wide as its card"
 check 5 "AC 5: playerHeadshotUrl in player-links.ts (unit tests 'S267 AC 5', null for 0, negative, non-integer) is the only non-test builder of a headshot address under web/src, functions/src and packages; MatchupCards' headshots prop is off by default, on in Live and off in Plays, no img for id 0, alt is the name, error or offline leaves no img (RTL 'S267 AC 5')"
-check 6 "AC 6: e2e/design/helpers.ts exports stubLiveGame (game GET, routeWebSocket on the live route, a page.route on the image host answered from a PNG under e2e/design/, a pitcher-name override); @bt/e2e typecheck and lint exit 0"
+check 6 "AC 6: e2e/design/helpers.ts exports stubLiveGame, defined there or re-exported from a module beside it (game GET, routeWebSocket on the live route, a page.route on the image host answered from a PNG under e2e/design/, a pitcher-name override); @bt/e2e typecheck and lint exit 0"
 check 7 "AC 7: the Live room's pinned re-render counts hold (LiveRoom.test.tsx, GamePage.live.test.tsx pass) and size-limit on a fresh build exits 0"
 check 8 "AC 8: e2e/design/S267.spec.ts captures the six A9 frames under docs/v3/design-checks/S267/ at their pairing widths, the Live ones on stubLiveGame"
 check 9 "AC 9: S267's Status is done: its snapshot fragment records done"
@@ -127,14 +127,23 @@ code_only web/src/components/game/LiveRoom.tsx | grep -qE '<MatchupCards[^>]*hea
 code_only web/src/components/pitch/AtBatViewer.tsx | grep -qE '<MatchupCards[^>]*headshots' && bad 5 "the Plays room's AtBatViewer passes headshots"
 
 # --- Check 6: one stubbed Live game ---
+# helpers.ts exports stubLiveGame, defined there or re-exported from a module beside it (S267 keeps it in
+# e2e/design/__tests__/, which e2e's coverage leaves out by Vitest's default; the specs import it from helpers.ts).
 H=e2e/design/helpers.ts
-if ! code_only "$H" | grep -qE 'export async function stubLiveGame\('; then
-	bad 6 "$H exports no stubLiveGame"
+STUB=""
+if code_only "$H" | grep -qE 'export async function stubLiveGame\('; then
+	STUB="$H"
 else
-	code_only "$H" | grep -qF 'routeWebSocket(' || bad 6 "$H's stubLiveGame does not stand in for the live socket"
-	code_only "$H" | grep -qF 'mlbstatic' || bad 6 "$H answers no route on MLB's image host"
-	code_only "$H" | grep -qE 'pitcherName' || bad 6 "$H's stubLiveGame takes no pitcher-name override"
-	code_only "$H" | grep -qF 'playMetrics' || bad 6 "$H serves no playMetrics"
+	from="$(code_only "$H" | sed -nE 's#^export \{ stubLiveGame \} from "\./([^"]+)\.js";$#\1#p' | head -1)"
+	[ -n "$from" ] && [ -f "e2e/design/$from.ts" ] && code_only "e2e/design/$from.ts" | grep -qE 'export async function stubLiveGame\(' && STUB="e2e/design/$from.ts"
+fi
+if [ -z "$STUB" ]; then
+	bad 6 "$H exports no stubLiveGame (defined there or re-exported from a module beside it)"
+else
+	code_only "$STUB" | grep -qF 'routeWebSocket(' || bad 6 "$STUB's stubLiveGame does not stand in for the live socket"
+	code_only "$STUB" | grep -qF 'mlbstatic' || bad 6 "$STUB answers no route on MLB's image host"
+	code_only "$STUB" | grep -qE 'pitcherName' || bad 6 "$STUB's stubLiveGame takes no pitcher-name override"
+	code_only "$STUB" | grep -qF 'playMetrics' || bad 6 "$STUB serves no playMetrics"
 fi
 ls e2e/design/*.png >/dev/null 2>&1 || bad 6 "no local PNG under e2e/design/ for the headshots"
 (pnpm --filter @bt/e2e typecheck >"$TMP/e2e-tc.log" 2>&1) || { bad 6 "@bt/e2e typecheck failed:"; tail -10 "$TMP/e2e-tc.log" | sed 's/^/        /'; }

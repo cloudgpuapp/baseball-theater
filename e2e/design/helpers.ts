@@ -138,3 +138,11 @@ export async function capture(page: Page, testInfo: TestInfo, frame: string): Pr
 		fullPage: true,
 	});
 }
+
+/**
+ * The stubbed Live game for the design and flow specs (S267 AC 6; S204 and S268 reuse it). It lives in
+ * `./__tests__/live-stub.ts`, which e2e's coverage leaves out by Vitest's default (any `__tests__` folder), as it
+ * leaves out the specs: it runs only in a browser, never under e2e's unit tests, so counting its lines would
+ * only push e2e's coverage under its floor.
+ */
+export { stubLiveGame } from "./__tests__/live-stub.js";
