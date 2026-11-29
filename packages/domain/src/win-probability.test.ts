@@ -156,6 +156,20 @@ describe("slotWinProbability (S108)", () =>
 		expect(slot.home).toBe(Math.round(line.current));
 		expect(slot.away).toBe(100 - slot.home);
 		expect(slot.away + slot.home).toBe(100);
+		// Literal, so a rounding that differs from Math.round can't hide behind the mirror above.
+		expect(slot.home).toBe(0);
+		expect(slot.away).toBe(100);
+		expect(slot.points).toHaveLength(85);
+	});
+
+	it("S108 AC 3 49.4: a home chance of 49.4 rounds down, reading 51 and 49", () =>
+	{
+		const slot = slotWinProbability({
+			points: [49.4],
+			current: 49.4,
+		})!;
+		expect(slot.home).toBe(49);
+		expect(slot.away).toBe(51);
 	});
 
 	it("S108 AC 3 49.5: a home chance of 49.5 reads 50 and 50, never 51 and 50", () =>

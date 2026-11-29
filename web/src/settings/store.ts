@@ -130,7 +130,7 @@ export function setOpensFirst(room: OpensFirst): Promise<void>
 	});
 }
 
-/** What the scoreboard shows at the right of each game (S67): Status or Room Menu. */
+/** What the scoreboard shows at the right of each game (S67): Status, Room Menu or Win Probability (S108). */
 export function setGameRowSlot(slot: GameRowSlot): Promise<void>
 {
 	return save({

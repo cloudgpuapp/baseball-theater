@@ -1,8 +1,10 @@
 import {
 	Anchor, Box, Group, Stack, Text,
 } from "@mantine/core";
-import type { ReactNode } from "react";
-import { lazy, Suspense } from "react";
+import type { ComponentType, ReactNode } from "react";
+import {
+	Component, lazy, Suspense, useState,
+} from "react";
 import { Link } from "react-router-dom";
 import {
 	countShorthand, gamePhase, roomsForPhase, slotOccupant,
@@ -76,15 +78,82 @@ function RoomMenu({ game }: { game: ScoreboardGame })
 	);
 }
 
+type OccupantProps = { game: ScoreboardGame;
+	hidden: boolean; };
+
+/** Set when a load of the occupant's module fails, so the next row to mount takes a fresh `lazy`. */
+let occupantLoadFailed = false;
+
 /**
  * The Win Probability occupant (`SlotWinProbability.tsx`), loaded only when a row first shows
  * it: it and the shared line it draws stay out of the entry bundle every visitor loads, so the
- * scoreboard keeps within ADR-026's entry-JavaScript budget. Until it arrives the box is drawn
- * empty at its size.
+ * scoreboard keeps within ADR-026's entry-JavaScript budget. A `lazy` whose load failed keeps the
+ * failure, so this makes a new one; the load failure is marked here, not in the boundary, so an
+ * occupant that throws on one row's data never makes the other rows load again.
  */
-const SlotWinProbability = lazy(() => import("./SlotWinProbability.js").then((m) => ({
-	default: m.SlotWinProbability,
-})));
+function loadSlotWinProbability(): ComponentType<OccupantProps>
+{
+	return lazy(() => import("./SlotWinProbability.js").then((m) => ({
+		default: m.SlotWinProbability,
+	}), (error: unknown) =>
+	{
+		occupantLoadFailed = true;
+		throw error;
+	}));
+}
+
+let occupantComponent = loadSlotWinProbability();
+
+/** The occupant a newly mounted row draws: the loaded one, or a fresh `lazy` once a load has failed. */
+function currentOccupant(): ComponentType<OccupantProps>
+{
+	if (occupantLoadFailed)
+	{
+		occupantLoadFailed = false;
+		occupantComponent = loadSlotWinProbability();
+	}
+	return occupantComponent;
+}
+
+/**
+ * Catches a failed load of the occupant (a deploy landing, or the connection dropping, with the
+ * scoreboard open; the pre-PR review of S108) or an error drawing one row: without it `lazy`
+ * rethrows during render and React unmounts the whole app. It draws nothing, so the slot box
+ * stays empty, as it is while loading, until the row mounts again.
+ */
+class OccupantBoundary extends Component<{ children: ReactNode }, { failed: boolean }>
+{
+	override state = {
+		failed: false,
+	};
+
+	static getDerivedStateFromError(): { failed: boolean }
+	{
+		return {
+			failed: true,
+		};
+	}
+
+	override render(): ReactNode
+	{
+		return this.state.failed ? null : this.props.children;
+	}
+}
+
+/**
+ * The Win Probability occupant, held per row. The row takes its `lazy` once, when it mounts outside
+ * the `Suspense`, so a failed load is retried by the next mount and never in a loop of re-renders.
+ * Until the module arrives the box is drawn empty at its size.
+ */
+function LazyWinProbability({ game, hidden }: OccupantProps)
+{
+	const [Occupant] = useState(currentOccupant);
+	return (
+		<OccupantBoundary>
+			<Suspense fallback={null}><Occupant game={game} hidden={hidden} /></Suspense>
+		</OccupantBoundary>
+	);
+}
 
 /** The slot box's width; a scheduled row with no box keeps this much space empty (A16). */
 export const SLOT_WIDTH = 104;
@@ -125,7 +194,7 @@ export function GameRowSlot({
 			{occupant === "pitchersOfRecord" ? <PitchersOfRecord game={game} hidden={scoresHidden} /> : null}
 			{occupant === "count" ? <Count game={game} /> : null}
 			{occupant === "roomMenu" ? <RoomMenu game={game} /> : null}
-			{occupant === "winProbability" ? <Suspense fallback={null}><SlotWinProbability game={game} hidden={scoresHidden} /></Suspense> : null}
+			{occupant === "winProbability" ? <LazyWinProbability game={game} hidden={scoresHidden} /> : null}
 		</Box>
 	);
 }

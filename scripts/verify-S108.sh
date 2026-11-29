@@ -115,7 +115,10 @@ else
 	code_of "$OCC" | grep -qE '<WinProbabilityLine\b' || bad 3 "$OCC does not draw through WinProbabilityLine"
 	code_of "$OCC" | grep -qE '\bslotWinProbability\(' || bad 3 "$OCC does not read slotWinProbability"
 fi
-code_of web/src/components/scoreboard/GameRowSlot.tsx | grep -qE 'import\("\./SlotWinProbability\.js"\)|from "\./SlotWinProbability\.js"' || bad 3 "GameRowSlot does not load SlotWinProbability"
+# Loaded lazily, never statically: a static import would put the occupant back in the entry bundle.
+code_of web/src/components/scoreboard/GameRowSlot.tsx | grep -qE '\blazy\(' || bad 3 "GameRowSlot does not load SlotWinProbability through lazy("
+code_of web/src/components/scoreboard/GameRowSlot.tsx | grep -qE 'import\("\./SlotWinProbability\.js"\)' || bad 3 "GameRowSlot does not import(\"./SlotWinProbability.js\") dynamically"
+code_of web/src/components/scoreboard/GameRowSlot.tsx | grep -vE '^[[:space:]]*import type\b' | grep -qE 'from "\./SlotWinProbability\.js"' && bad 3 "GameRowSlot imports SlotWinProbability statically (it belongs out of the entry bundle)"
 for name in "S108 AC 3 live" "S108 AC 3 final" "S108 AC 3 hidden live" "S108 AC 3 hidden final" "S108 AC 3 null final" "S108 AC 3 null live"; do
 	passed "$TMP/web.json" "$name\\b" || bad 3 "no passing web test named '$name'"
 done
@@ -137,7 +140,7 @@ if [ ! -f "$SPEC" ]; then
 	bad 5 "$SPEC missing"
 else
 	grep -q 'data-game-pk' "$SPEC" || bad 5 "$SPEC does not pick its rows by gamePk (data-game-pk)"
-	grep -qE '\.(nth|first|last)\(' "$SPEC" && grep -qE 'scoreboard-module"\)\.(nth|first|last)\(' "$SPEC" && bad 5 "$SPEC picks a row by its position"
+	grep -qE '\.(nth|last)\(' "$SPEC" && bad 5 "$SPEC picks something by its position (.nth( or .last()"
 fi
 for frame in scoreboard-slot-winprob-mobile scoreboard-slot-winprob-medium scoreboard-slot-winprob-desktop scoreboard-slot-winprob-hidden-mobile; do
 	case "$frame" in *-mobile) want=390 ;; *-medium) want=768 ;; *-desktop) want=1200 ;; esac

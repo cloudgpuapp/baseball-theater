@@ -30,7 +30,9 @@ import { DEV_SIGN_IN_TOKEN } from "../../session/session.js";
 import { SessionProvider } from "../../session/SessionProvider.js";
 import { setSessionToken } from "../../session/token.js";
 import { SettingsSync } from "../../settings/SettingsSync.js";
-import { resetSettings, setGameRowSlot } from "../../settings/store.js";
+import {
+	resetSettings, setGameRowSlot, setHideScores,
+} from "../../settings/store.js";
 import { clearPersonalData } from "../../storage/storage.js";
 import { jsonResponse } from "../../test/jsonResponse.js";
 import { DEV_ACCOUNT } from "../../test/meApi.js";
@@ -240,6 +242,30 @@ describe("GameRowSlot Win Probability (S108, shell-scoreboard A7)", () =>
 		expect(within(slot).getByTestId("slot-win-probability-home").textContent).toBe("NYM");
 		expect(within(slot).getByText("Hidden with scores")).toBeInTheDocument();
 		expect(within(slot).queryByTestId("slot-win-probability-chart")).toBeNull();
+	});
+
+	it("S108 AC 3 hidden module: with Hide Scores on, the scoreboard row hands it to the occupant, so each chance reads –", async () =>
+	{
+		vi.stubGlobal("fetch", vi.fn(async () =>
+		{
+			throw new Error("offline");
+		}));
+		await setGameRowSlot("winProbability");
+		await setHideScores(true);
+		render(
+			<MantineProvider>
+				<MemoryRouter>
+					<ScoreboardModule game={withLine(GAMES.live, [50, 22])} />
+				</MemoryRouter>
+			</MantineProvider>,
+		);
+		// The occupant loads lazily (ADR-026): wait for it.
+		await screen.findByTestId("slot-win-probability");
+		const slot = screen.getByTestId("game-row-slot");
+		expect(within(slot).getByTestId("slot-win-probability-away").textContent).toBe("CHC –");
+		expect(within(slot).getByTestId("slot-win-probability-home").textContent).toBe("MIA –");
+		expect(within(slot).getByText("Hidden with scores")).toBeInTheDocument();
+		expect(slot.textContent).not.toContain("%");
 	});
 
 	it("S108 AC 3 null final: a final with no line shows its pitchers of record (Status instead)", () =>
