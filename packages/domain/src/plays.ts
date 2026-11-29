@@ -82,6 +82,41 @@ export type AtBatChallenge = {
 	playId: string | null;
 };
 
+/**
+ * A run that scored during an at-bat rather than on its result (S266): a wild pitch, a passed ball, a steal of home, a
+ * balk. Game-rooms A9 (## Rules, **Runs**) draws it as its own play row, `Wild Pitch` with MLB's description, the
+ * pitcher, the outs and the score, on the owner's answer (2026-11-29): *"Its own row (Recommended)"*. S203 builds that
+ * row from this.
+ *
+ * The keep rule (`mapAtBat` in `functions/src/mappers/live.ts`, given the score before the at-bat by `mapPlays`): a non-pitch play event of the at-bat is kept when it
+ * carries both scores and either MLB marks it `isScoringPlay` or one of its scores is above the running score just
+ * before it: the previous kept action's in the same at-bat, else the `result` score of the nearest earlier at-bat
+ * whose result has both scores, else 0–0. The at-bat's last event is not kept when its `event` is the at-bat's own
+ * `result.event` (a walk-off wild pitch), since the at-bat's row already shows it.
+ */
+export type AtBatAction = {
+	/** The event's place among the at-bat's play events (MLB's `index`), pitches included. */
+	index: number;
+	/**
+	 * MLB's id for the action event: its `actionPlayId`, else its `playId`, else null. Every recorded action carries
+	 * `actionPlayId` or no id at all; it is not a pitch's `playId`, and no one has checked whether Savant serves a video
+	 * for it.
+	 */
+	actionPlayId: string | null;
+	/** MLB's name for the event (`Wild Pitch`). */
+	event: string;
+	/** MLB's code for the event (`wild_pitch`). */
+	eventType: string;
+	/** MLB's sentence for the event, as sent. */
+	description: string;
+	/** The away team's score after the event; an event without both scores is never kept. */
+	awayScore: number;
+	/** The home team's score after the event; an event without both scores is never kept. */
+	homeScore: number;
+	/** The outs when the event happened, or null when MLB sent no count for it. */
+	outs: number | null;
+};
+
 export type AtBat = {
 	about: {
 		atBatIndex: number;
@@ -114,4 +149,9 @@ export type AtBat = {
 	pitches: PitchEvent[];
 	/** The challenge made during the at-bat (S95); absent when there was none, and on older recordings. */
 	challenge?: AtBatChallenge;
+	/**
+	 * The runs that scored during the at-bat rather than on its result (S266), in their order within it; absent (never
+	 * `[]`) when there were none, and on games stored before S266 until they are ingested again.
+	 */
+	actions?: AtBatAction[];
 };

@@ -7,6 +7,7 @@
  */
 import type {
 	AtBat,
+	AtBatAction,
 	AtBatChallenge,
 	BoxscoreBatter,
 	BoxscoreInfoGroup,
@@ -134,9 +135,57 @@ function mapChallenge(play: LiveGamePlay): AtBatChallenge | undefined
 	};
 }
 
-export function mapAtBat(play: LiveGamePlay): AtBat
+/** The game's score just before an at-bat (S266): what `mapAtBat` measures a scoring action against. */
+export type ScoreBefore = { away: number;
+	home: number };
+
+/**
+ * The runs scored during the at-bat rather than on its result (S266; `AtBatAction` holds the rule and why). `before` is
+ * the score before the at-bat; each kept action becomes the running score for the events after it. The at-bat's last
+ * event is left out when its `event` is the result's (a walk-off wild pitch), since the at-bat's own row shows it.
+ * `undefined`, never `[]`, when none is kept, so stored games keep their shape.
+ */
+function mapActions(play: LiveGamePlay, before: ScoreBefore): AtBatAction[] | undefined
+{
+	const actions: AtBatAction[] = [];
+	let running = before;
+	const last = play.playEvents.at(-1);
+	for (const event of play.playEvents)
+	{
+		const details = event.details;
+		if (event.isPitch || details?.awayScore === undefined || details.homeScore === undefined) continue;
+		const scored = details.isScoringPlay === true || details.awayScore > running.away || details.homeScore > running.home;
+		if (!scored) continue;
+		if (event === last && details.event !== undefined && details.event === play.result.event) continue;
+		actions.push({
+			index: event.index,
+			actionPlayId: event.actionPlayId ?? event.playId ?? null,
+			event: details.event ?? "",
+			eventType: details.eventType ?? "",
+			description: details.description ?? "",
+			awayScore: details.awayScore,
+			homeScore: details.homeScore,
+			outs: event.count?.outs ?? null,
+		});
+		running = {
+			away: details.awayScore,
+			home: details.homeScore,
+		};
+	}
+	return actions.length > 0 ? actions : undefined;
+}
+
+/**
+ * One at-bat. `before` is the game's score just before it (S266), which its caller carries through the game's plays in
+ * order (`mapPlays`); it defaults to 0–0, the score before the game's first at-bat.
+ */
+export function mapAtBat(play: LiveGamePlay, before: ScoreBefore = {
+	away: 0,
+	home: 0,
+}): AtBat
 {
 	const challenge = mapChallenge(play);
+	const actions = mapActions(play, before);
 	return {
 		about: {
 			atBatIndex: play.about.atBatIndex,
@@ -175,7 +224,37 @@ export function mapAtBat(play: LiveGamePlay): AtBat
 		...challenge && {
 			challenge,
 		},
+		...actions && {
+			actions,
+		},
 	};
+}
+
+/**
+ * The game's at-bats in order (S266), each mapped with the score before it: the `result` score of the nearest earlier
+ * at-bat whose result has both scores (one MLB sent without a score is skipped, as S203's Runs view is to skip a row
+ * with none), else 0–0.
+ */
+export function mapPlays(plays: readonly LiveGamePlay[]): AtBat[]
+{
+	let before: ScoreBefore = {
+		away: 0,
+		home: 0,
+	};
+	const mapped: AtBat[] = [];
+	for (const play of plays)
+	{
+		mapped.push(mapAtBat(play, before));
+		const { awayScore, homeScore } = play.result;
+		if (awayScore !== undefined && homeScore !== undefined)
+		{
+			before = {
+				away: awayScore,
+				home: homeScore,
+			};
+		}
+	}
+	return mapped;
 }
 
 /** MLB's `gameData.players`, keyed `ID<personId>`: where a player's last name and `lastInitName` live. */
@@ -354,7 +433,7 @@ export function mapLiveFeed(
 		},
 		linescore: mapLinescore(liveData.linescore),
 		highlights: [],
-		plays: liveData.plays.allPlays.map(mapAtBat),
+		plays: mapPlays(liveData.plays.allPlays),
 		boxscore: mapBoxscore(liveData.boxscore, gameData.players),
 		live: mapLive(feed),
 		fetchedAt,
