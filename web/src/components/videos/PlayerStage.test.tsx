@@ -127,7 +127,7 @@ describe("the stage's inning row (S172)", () =>
 		expect(pill.className).toMatch(/\bbt-play-pill\b/);
 		// S172 AC 3: no game pill in the stage, the game is open.
 		expect(within(stage()).queryByText(/More from game/)).toBeNull();
-		// The only pill in the stage is the row's (the player's own Direct link is no pill).
+		// The only pill in the stage is the row's (the player's own Direct is no pill).
 		expect(stage().querySelectorAll(".bt-play-pill")).toHaveLength(1);
 	});
 

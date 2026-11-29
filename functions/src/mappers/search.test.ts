@@ -102,6 +102,7 @@ describe("mapSearchResults (S5)", () =>
 				}],
 				kind: "highlight",
 				date: "2026-09-20",
+				mlbPageUrl: null,
 			},
 			game: {
 				gamePk: 823249,
@@ -147,6 +148,16 @@ describe("mapSearchResults (S5)", () =>
 			},
 		])));
 		expect(page.highlights.map((h) => h.game?.away ?? null)).toEqual([null, null, "NYY"]);
+	});
+});
+
+describe("a search result's MLB.com page (S253)", () =>
+{
+	it("S253 AC 1: Search's answer carries no slug, so every recorded result's mlbPageUrl is null", async () =>
+	{
+		const page = mapSearchResults(parseSearchResponse(await walkOff()));
+		expect(page.highlights.length).toBeGreaterThan(0);
+		for (const { highlight } of page.highlights) expect(highlight.mlbPageUrl).toBeNull();
 	});
 });
 

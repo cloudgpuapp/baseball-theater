@@ -43,6 +43,9 @@ function renderFooter(live: boolean, state: SessionState = SIGNED_IN, variant: L
 	);
 }
 
+/** MLB's credit in the footer, the owner's words (S253; 2026-11-28). */
+const CREDIT = "Video is from MLBAM and data is sourced from MLB and others.";
+
 /** The footer's links as [words, href, target, rel]. */
 function links(): [string, string | null, string | null, string | null][]
 {
@@ -69,7 +72,7 @@ describe("SiteFooter (S142)", () =>
 	it("S142 AC 1 copyright year: with the clock fixed in 2026 the footer reads '© 2026 Baseball Theater', from copyrightYear's MLB day", () =>
 	{
 		renderFooter(false);
-		expect(screen.getByRole("contentinfo")).toHaveTextContent(/© 2026 Baseball Theater$/);
+		expect(screen.getByText("© 2026 Baseball Theater")).toBeInTheDocument();
 		cleanup();
 		// 03:00 UTC on New Year's Day is still Dec 31 in New York: still 2026.
 		vi.setSystemTime(new Date("2027-01-01T03:00:00Z"));
@@ -110,7 +113,7 @@ describe("SiteFooter (S142)", () =>
 		expect(screen.queryByText("Live Data · Active")).toBeNull();
 	});
 
-	it("S154 AC 4 signed in: each link's words, href, target and rel are A14's, in A14's order, all six", () =>
+	it("S154 AC 4 signed in: each link's words, href, target and rel are A14's, in A14's order, all six, then S253's Attributions", () =>
 	{
 		renderFooter(false);
 		expect(links()).toEqual([
@@ -120,6 +123,8 @@ describe("SiteFooter (S142)", () =>
 			["Privacy policy", "/privacy", null, null],
 			["Terms of use", "/terms", null, null],
 			["Your data", "/settings", null, null],
+			// S253: the credit line's link, after the columns.
+			["Attributions", "/attributions", null, null],
 		]);
 		// Each column holds its own links: About, Changelog, Support & Community under "Baseball Theater"; the rest under "Legal".
 		const column = (heading: string) => Array.from(screen.getByText(heading).parentElement!.querySelectorAll("a")).map((a) => a.textContent);
@@ -138,6 +143,8 @@ describe("SiteFooter (S142)", () =>
 			["Support & Community", "https://www.reddit.com/r/BaseballTheater/", "_blank", "noopener noreferrer"],
 			["Privacy policy", "/privacy", null, null],
 			["Terms of use", "/terms", null, null],
+			// S253: the credit line's link, after the columns.
+			["Attributions", "/attributions", null, null],
 		]);
 		const legal = screen.getByText("Legal").parentElement!;
 		expect(Array.from(legal.querySelectorAll("a")).map((a) => [a.textContent, a.getAttribute("href")])).toEqual([["Privacy policy", "/privacy"], ["Terms of use", "/terms"]]);
@@ -154,26 +161,61 @@ describe("SiteFooter (S142)", () =>
 		}
 	});
 
-	it("S142 AC 4: the footer's text is exactly the headings, the links and the copyright line, plus 'Live Data · Active' when live", () =>
+	it("S142 AC 4: the footer's text is exactly the headings, the links and the copyright line (with S253's credit), plus 'Live Data · Active' when live", () =>
 	{
 		renderFooter(false);
 		const parts = (el: HTMLElement) => Array.from(el.querySelectorAll("p, a")).map((n) => n.textContent);
-		expect(parts(screen.getByRole("contentinfo"))).toEqual(["Baseball Theater", "About", "Changelog", "Support & Community", "Legal", "Privacy policy", "Terms of use", "Your data", "© 2026 Baseball Theater"]);
-		expect(screen.getByRole("contentinfo")).toHaveTextContent(/^Baseball TheaterAboutChangelogSupport & CommunityLegalPrivacy policyTerms of useYour data© 2026 Baseball Theater$/);
+		expect(parts(screen.getByRole("contentinfo"))).toEqual(["Baseball Theater", "About", "Changelog", "Support & Community", "Legal", "Privacy policy", "Terms of use", "Your data", `© 2026 Baseball Theater ${CREDIT} Attributions`, "Attributions"]);
+		expect(screen.getByRole("contentinfo")).toHaveTextContent(/^Baseball TheaterAboutChangelogSupport & CommunityLegalPrivacy policyTerms of useYour data© 2026 Baseball Theater Video is from MLBAM and data is sourced from MLB and others\. Attributions$/);
 		expect(screen.getByRole("contentinfo").querySelector("img, svg")).toBeNull();
 		cleanup();
 		renderFooter(true);
-		expect(screen.getByRole("contentinfo")).toHaveTextContent(/^Live Data · ActiveBaseball TheaterAboutChangelogSupport & CommunityLegalPrivacy policyTerms of useYour data© 2026 Baseball Theater$/);
+		expect(screen.getByRole("contentinfo")).toHaveTextContent(/^Live Data · ActiveBaseball TheaterAboutChangelogSupport & CommunityLegalPrivacy policyTerms of useYour data© 2026 Baseball Theater Video is from MLBAM and data is sourced from MLB and others\. Attributions$/);
 	});
 
 	it("S142 AC 4: the copyright line is last, centred", () =>
 	{
 		renderFooter(false);
-		const line = screen.getByText("© 2026 Baseball Theater");
-		const all = screen.getByRole("contentinfo").querySelectorAll("p, a");
-		expect(all[all.length - 1]).toBe(line);
+		const line = screen.getByText("© 2026 Baseball Theater").parentElement!;
+		const paragraphs = screen.getByRole("contentinfo").querySelectorAll("p");
+		expect(paragraphs[paragraphs.length - 1]).toBe(line);
 		expect(line.getAttribute("style") ?? "").toMatch(/text-align: center/);
 	});
+
+	for (const [who, state] of [["signed in", SIGNED_IN], ["signed out", {
+		status: "signedOut",
+	}]] as const)
+	{
+		for (const live of [false, true])
+		{
+			it(`S253 AC 4 ${who}, live strip ${live ? "on" : "off"}: after the copyright, in its line, the owner's sentence in its own span and an Attributions link to /attributions`, () =>
+			{
+				renderFooter(live, state);
+				const sentence = screen.getByText(CREDIT);
+				expect(sentence.tagName).toBe("SPAN");
+				const line = screen.getByText("© 2026 Baseball Theater").parentElement!;
+				// In the copyright's own muted, centred 12px Text, after the copyright.
+				expect(sentence.parentElement).toBe(line);
+				expect(line.tagName).toBe("P");
+				expect(line.getAttribute("style") ?? "").toMatch(/color: var\(--bt-muted\)/);
+				expect(line.getAttribute("style") ?? "").toMatch(/text-align: center/);
+				expect(line.getAttribute("style") ?? "").toContain("font-size: calc(0.75rem * var(--mantine-scale))");
+				expect(screen.getByText("© 2026 Baseball Theater").compareDocumentPosition(sentence) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+				const link = within(screen.getByRole("contentinfo")).getByRole("link", {
+					name: "Attributions",
+				});
+				expect(link).toHaveTextContent(/^Attributions$/);
+				expect(link).toHaveAttribute("href", "/attributions");
+				expect(link).not.toHaveAttribute("target");
+				expect(link.parentElement).toBe(line);
+				expect(sentence.compareDocumentPosition(link) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+				// Drawn as the footer's page links are (a Mantine Anchor in Light), at the line's size.
+				expect(link.className).toMatch(/mantine-Anchor-root/);
+				expect(link.getAttribute("style") ?? "").toMatch(/color: var\(--bt-light\)/);
+				expect(link.getAttribute("style") ?? "").toContain("font-size: calc(0.75rem * var(--mantine-scale))");
+			});
+		}
+	}
 
 	it("S142 AC 5 signed in: 'Your data' goes to /settings exactly, under 'Legal'", () =>
 	{

@@ -4,7 +4,7 @@ import {
 import { entitlementsForTier, PATRON_TIERS } from "./entitlements.js";
 import type { PlayerIds, StatsProvider } from "./player-links.js";
 import {
-	effectiveStatsProvider, gamePersonIds, playerProfileUrl, STATS_PROVIDERS,
+	effectiveStatsProvider, gamePersonIds, mlbVideoPageUrl, playerProfileUrl, STATS_PROVIDERS,
 } from "./player-links.js";
 import type { GameSnapshot } from "./types.js";
 
@@ -49,6 +49,39 @@ describe("playerProfileUrl (S209 AC 2)", () =>
 	it("S209 AC 2: no URL carries a name, so a renamed player's link still works", () =>
 	{
 		for (const provider of STATS_PROVIDERS) expect(playerProfileUrl(provider, ASSAD)).not.toMatch(/javier|assad-/i);
+	});
+});
+
+describe("mlbVideoPageUrl (S253 AC 1)", () =>
+{
+	it("S253 AC 1: a real slug from the content feed is its clip's page on MLB.com", () =>
+	{
+		expect(mlbVideoPageUrl("conforto-clubs-cubs-200th-homer-in-close-win")).toBe("https://www.mlb.com/video/conforto-clubs-cubs-200th-homer-in-close-win");
+		expect(mlbVideoPageUrl("abs-challenge-2026-09-05-9")).toBe("https://www.mlb.com/video/abs-challenge-2026-09-05-9");
+	});
+
+	it("S253 AC 1: an empty or missing slug has no page", () =>
+	{
+		expect(mlbVideoPageUrl("")).toBeNull();
+		expect(mlbVideoPageUrl(undefined)).toBeNull();
+		expect(mlbVideoPageUrl(null)).toBeNull();
+	});
+
+	it("S253 AC 1: an uppercase slug is not MLB's form, so it has no page", () =>
+	{
+		expect(mlbVideoPageUrl("Conforto-Clubs")).toBeNull();
+	});
+
+	it("S253 AC 1: a slug with a / or ? would point elsewhere, so it has no page", () =>
+	{
+		expect(mlbVideoPageUrl("../news/other")).toBeNull();
+		expect(mlbVideoPageUrl("a/b")).toBeNull();
+		expect(mlbVideoPageUrl("clip?autoplay=1")).toBeNull();
+	});
+
+	it("S253 AC 1: any other character (a space, #, %, a dot, a non-ASCII letter) has no page", () =>
+	{
+		for (const slug of ["a b", "a#b", "a%2Fb", "a.b", "café", "a_b", " clip"]) expect(mlbVideoPageUrl(slug), slug).toBeNull();
 	});
 });
 

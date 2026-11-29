@@ -150,8 +150,8 @@ function isPortrait(quality: VideoQuality): boolean
 }
 
 /**
- * The clip as a file, for the player's Copy link, Direct link and Share (owner, 2026-11-12, of the
- * palette: "copy link, direct link, download, share"; S251 removed the save button): the quality playing
+ * The clip as a file, for the player's Copy link, Direct (S253 shortened its label) and Share (owner,
+ * 2026-11-12, of the palette: "copy link, direct link, download, share"; S251 removed the save button): the quality playing
  * when it is an MP4, else the sharpest MP4 of the same cut (portrait for a portrait stream, landscape
  * otherwise), since an HLS playlist is not a file anyone can open on its own.
  * Undefined when MLB gave no MP4 of that cut, or nothing is playing.

@@ -93,6 +93,39 @@ describe("mapContentHighlights", () =>
 	});
 });
 
+describe("a clip's MLB.com page (S253)", () =>
+{
+	const highlights = mapContentHighlights(content);
+
+	it("S253 AC 1: the recorded Conforto clip links its page on MLB.com, built from its slug", () =>
+	{
+		const clip = highlights.find((highlight) => highlight.id === "conforto-clubs-cubs-200th-homer-in-close-win");
+		expect(clip?.mlbPageUrl).toBe("https://www.mlb.com/video/conforto-clubs-cubs-200th-homer-in-close-win");
+	});
+
+	it("S253 AC 1: every recorded clip's page is built from its own slug, and a clip with no slug has none", () =>
+	{
+		const items = content.highlights!.highlights!.items;
+		expect(highlights).toHaveLength(items.length);
+		items.forEach((item, i) => expect(highlights[i]!.mlbPageUrl).toBe(`https://www.mlb.com/video/${item.slug}`));
+		const [first] = items;
+		const noSlug = mapContentHighlights({
+			highlights: {
+				highlights: {
+					items: [{
+						...first!,
+						slug: undefined,
+					}, {
+						...first!,
+						slug: "Not/A-Slug",
+					}],
+				},
+			},
+		});
+		expect(noSlug.map((highlight) => highlight.mlbPageUrl)).toEqual([null, null]);
+	});
+});
+
 describe("pickPlaybackUrl", () =>
 {
 	it("prefers the highest-fidelity mp4 over the hls stream", () =>

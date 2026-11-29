@@ -488,7 +488,7 @@ describe("quality picker", () =>
 		expect(play).toHaveBeenCalledTimes(1);
 		// The actions follow the quality being played.
 		expect(screen.getByRole("link", {
-			name: "Direct link",
+			name: "Direct",
 		})).toHaveAttribute("href", HIGH);
 	});
 
@@ -733,21 +733,74 @@ describe("action palette", () =>
 		})).toBeInTheDocument();
 	});
 
-	it("Direct link opens the file in a new tab", () =>
+	it("S253 AC 5: with the clip's MLB.com page, the row shows Direct (the file) and MLB.com (the page), each in a new tab, and no Direct link", () =>
+	{
+		const page = "https://www.mlb.com/video/conforto-clubs-cubs-200th-homer-in-close-win";
+		renderPlayer({
+			...VIDEO,
+			mlbPageUrl: page,
+		});
+		const palette = within(screen.getByRole("toolbar", {
+			name: "Video actions",
+		}));
+		const direct = palette.getByRole("link", {
+			name: "Direct",
+		});
+		expect(direct).toHaveAttribute("href", MP4);
+		expect(direct).toHaveAttribute("target", "_blank");
+		expect(direct).toHaveAttribute("rel", "noopener noreferrer");
+		const mlb = palette.getByRole("link", {
+			name: "MLB.com",
+		});
+		expect(mlb).toHaveTextContent(/^MLB\.com$/);
+		expect(mlb).toHaveAttribute("href", page);
+		expect(mlb).toHaveAttribute("target", "_blank");
+		expect(mlb).toHaveAttribute("rel", "noopener noreferrer");
+		expect(palette.queryByRole("link", {
+			name: /^Direct link$/,
+		})).toBeNull();
+		expect(palette.getAllByRole("link").map((link) => link.textContent)).toEqual(["Direct", "MLB.com"]);
+	});
+
+	it("S253 AC 5: a clip whose mlbPageUrl is null (a Search result, a slug not in MLB's form) shows Direct and no MLB.com", () =>
+	{
+		renderPlayer({
+			...VIDEO,
+			mlbPageUrl: null,
+		});
+		const palette = within(screen.getByRole("toolbar", {
+			name: "Video actions",
+		}));
+		expect(palette.getAllByRole("link").map((link) => link.textContent)).toEqual(["Direct"]);
+		expect(palette.queryByText("MLB.com")).toBeNull();
+	});
+
+	it("S253 AC 5: a clip with no mlbPageUrl at all (a game stored before S253, an older recording) shows Direct and no MLB.com", () =>
+	{
+		expect("mlbPageUrl" in VIDEO).toBe(false);
+		renderPlayer();
+		const palette = within(screen.getByRole("toolbar", {
+			name: "Video actions",
+		}));
+		expect(palette.getAllByRole("link").map((link) => link.textContent)).toEqual(["Direct"]);
+		expect(palette.queryByText("MLB.com")).toBeNull();
+	});
+
+	it("Direct opens the file in a new tab", () =>
 	{
 		renderPlayer();
 		const palette = within(screen.getByRole("toolbar", {
 			name: "Video actions",
 		}));
 		const direct = palette.getByRole("link", {
-			name: "Direct link",
+			name: "Direct",
 		});
 		expect(direct).toHaveAttribute("href", MP4);
 		expect(direct).toHaveAttribute("target", "_blank");
 		expect(direct).toHaveAttribute("rel", "noopener noreferrer");
 	});
 
-	it("S251 AC 1: a short highlight with an MP4 on MLB's clip hosts, under a worker that would have answered S151's ping, shows Copy link, Direct link and Share and no Download", async () =>
+	it("S251 AC 1: a short highlight with an MP4 on MLB's clip hosts, under a worker that would have answered S151's ping, shows Copy link, Direct and Share and no Download", async () =>
 	{
 		const share = vi.fn(() => Promise.resolve());
 		stubWorkers(answeringWorker(), {
@@ -762,7 +815,7 @@ describe("action palette", () =>
 			name: "Copy link",
 		})).toBeInTheDocument();
 		const direct = palette.getByRole("link", {
-			name: "Direct link",
+			name: "Direct",
 		});
 		expect(direct).toHaveAttribute("href", MP4);
 		expect(direct).toHaveAttribute("target", "_blank");
@@ -780,7 +833,7 @@ describe("action palette", () =>
 		expect(document.querySelector("a[download], a[href*='/download/clip']")).toBeNull();
 	});
 
-	it("S251 AC 1: the same under no worker at all, and playing the stream: Direct link opens the same cut's MP4 and there is no Download", async () =>
+	it("S251 AC 1: the same under no worker at all, and playing the stream: Direct opens the same cut's MP4 and there is no Download", async () =>
 	{
 		hlsSupport(true);
 		renderPlayer({
@@ -796,12 +849,12 @@ describe("action palette", () =>
 		});
 		await settle();
 		expect(screen.getByRole("link", {
-			name: "Direct link",
+			name: "Direct",
 		})).toHaveAttribute("href", MP4);
 		expect(screen.queryByText(/download/i)).toBeNull();
 	});
 
-	it("playing the HLS stream, Direct link opens the MP4 MLB also gives; a stream-only clip opens the stream", () =>
+	it("playing the HLS stream, Direct opens the MP4 MLB also gives; a stream-only clip opens the stream", () =>
 	{
 		hlsSupport(true);
 		renderPlayer({
@@ -816,7 +869,7 @@ describe("action palette", () =>
 			}],
 		});
 		expect(screen.getByRole("link", {
-			name: "Direct link",
+			name: "Direct",
 		})).toHaveAttribute("href", MP4);
 		cleanup();
 		renderPlayer({
@@ -828,7 +881,7 @@ describe("action palette", () =>
 			}],
 		});
 		expect(screen.getByRole("link", {
-			name: "Direct link",
+			name: "Direct",
 		})).toHaveAttribute("href", HLS);
 	});
 
@@ -854,7 +907,7 @@ describe("action palette", () =>
 		expect(writeText).not.toHaveBeenCalled();
 	});
 
-	it("playing an HLS stream, Copy link, Direct link and Share all use the MP4 of the same cut, not the playlist", async () =>
+	it("playing an HLS stream, Copy link, Direct and Share all use the MP4 of the same cut, not the playlist", async () =>
 	{
 		hlsSupport(true);
 		const share = vi.fn(() => Promise.resolve());
@@ -872,7 +925,7 @@ describe("action palette", () =>
 		});
 		expect(video).toHaveAttribute("src", HLS);
 		expect(screen.getByRole("link", {
-			name: "Direct link",
+			name: "Direct",
 		})).toHaveAttribute("href", HIGH);
 		await userEvent.click(screen.getByRole("button", {
 			name: "Copy link",
@@ -903,7 +956,7 @@ describe("action palette", () =>
 			}],
 		});
 		expect(screen.getByRole("link", {
-			name: "Direct link",
+			name: "Direct",
 		})).toHaveAttribute("href", "https://darkroom-clips.mlb.com/b.mp4");
 		cleanup();
 
@@ -917,7 +970,7 @@ describe("action palette", () =>
 			}],
 		});
 		expect(screen.getByRole("link", {
-			name: "Direct link",
+			name: "Direct",
 		})).toHaveAttribute("href", HLS);
 	});
 
