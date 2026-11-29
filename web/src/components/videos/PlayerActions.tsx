@@ -90,8 +90,9 @@ export function QualityPicker({
  *   "Couldn't copy" when the browser has no clipboard or refuses the write.
  * - **Direct** (S253 shortened its label) opens the file in a new tab.
  * - **MLB.com** (S253) opens the clip's page on MLB.com (`mlbPageUrl`, built only by the domain's
- *   `mlbVideoPageUrl`) in a new tab. It is drawn only when the clip has one: a Search result, a game
- *   stored before S253 or a recording with no slug has no page to link, and Direct stays.
+ *   `mlbVideoPageUrl`) in a new tab. It is drawn only when the clip has one, and only an `https://`
+ *   one (a guard behind the domain's own check): a Search result, a game stored before S253 or a
+ *   recording with no slug has no page to link, and Direct stays.
  * - **Share** opens the device's share sheet with the title and URL. It is drawn only where the
  *   browser has one (`navigator.share`) that takes this title and URL (`navigator.canShare`, where
  *   the browser has it); elsewhere Copy link already does what a fallback would (owner, 2026-11-23,
@@ -112,6 +113,8 @@ export function PlayerActions({
 	onMiniPlayer?: () => void; })
 {
 	const link = fileUrl ?? url;
+	// Only an https:// page is linked (S253): `mlbVideoPageUrl` builds no other, so anything else is a bad record.
+	const mlbPage = mlbPageUrl?.startsWith("https://") ? mlbPageUrl : null;
 	const [copy, setCopy] = useState<"idle" | "copied" | "failed">("idle");
 	useEffect(() =>
 	{
@@ -153,8 +156,8 @@ export function PlayerActions({
 			<ActionButton icon={<IconExternalLink size={14} />} component="a" href={link} target="_blank" rel="noopener noreferrer">
 				Direct
 			</ActionButton>
-			{mlbPageUrl ? (
-				<ActionButton icon={<IconExternalLink size={14} />} component="a" href={mlbPageUrl} target="_blank" rel="noopener noreferrer">
+			{mlbPage ? (
+				<ActionButton icon={<IconExternalLink size={14} />} component="a" href={mlbPage} target="_blank" rel="noopener noreferrer">
 					MLB.com
 				</ActionButton>
 			) : null}

@@ -67,6 +67,12 @@ describe("mlbVideoPageUrl (S253 AC 1)", () =>
 		expect(mlbVideoPageUrl(null)).toBeNull();
 	});
 
+	it("S253 AC 1: a slug of hyphens alone, or one starting with a hyphen, names no clip, so it has no page", () =>
+	{
+		for (const slug of ["-", "---", "-clip"]) expect(mlbVideoPageUrl(slug), slug).toBeNull();
+		expect(mlbVideoPageUrl("a-")).toBe("https://www.mlb.com/video/a-");
+	});
+
 	it("S253 AC 1: an uppercase slug is not MLB's form, so it has no page", () =>
 	{
 		expect(mlbVideoPageUrl("Conforto-Clubs")).toBeNull();

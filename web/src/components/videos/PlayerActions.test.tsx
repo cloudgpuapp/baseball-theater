@@ -762,6 +762,22 @@ describe("action palette", () =>
 		expect(palette.getAllByRole("link").map((link) => link.textContent)).toEqual(["Direct", "MLB.com"]);
 	});
 
+	it("S253 AC 5: an mlbPageUrl that isn't an https:// address (a javascript: or http: one from a bad record) draws no MLB.com", () =>
+	{
+		for (const mlbPageUrl of ["javascript:alert(1)", "http://www.mlb.com/video/clip", "//www.mlb.com/video/clip", "data:text/html,x"])
+		{
+			renderPlayer({
+				...VIDEO,
+				mlbPageUrl,
+			});
+			const palette = within(screen.getByRole("toolbar", {
+				name: "Video actions",
+			}));
+			expect(palette.getAllByRole("link").map((link) => link.textContent), mlbPageUrl).toEqual(["Direct"]);
+			cleanup();
+		}
+	});
+
 	it("S253 AC 5: a clip whose mlbPageUrl is null (a Search result, a slug not in MLB's form) shows Direct and no MLB.com", () =>
 	{
 		renderPlayer({

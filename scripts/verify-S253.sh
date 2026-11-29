@@ -12,11 +12,11 @@ cd "$(dirname "$0")/.."
 # shellcheck source=lib/checks.sh
 source "$(dirname "$0")/lib/checks.sh"
 
-check 1 "AC 1: @bt/domain exports mlbVideoPageUrl, its comment naming https://www.mlb.com/video/conforto-clubs-cubs-200th-homer-in-close-win and the date it was read; MediaHighlight has optional mlbPageUrl: string | null; the content mapper sets it through mlbVideoPageUrl and Search's mapper sets null; game-823823.json carries the Conforto clip's URL and the six older game fixtures carry no mlbPageUrl; tests 'S253 AC 1' pass in the domain, the content mapper and the search mapper"
+check 1 "AC 1: @bt/domain exports mlbVideoPageUrl, its comment naming https://www.mlb.com/video/conforto-clubs-cubs-200th-homer-in-close-win and the date it was read; MediaHighlight has optional mlbPageUrl: string | null; the content mapper sets it through mlbVideoPageUrl and Search's mapper sets null; game-823823.json carries the Conforto clip's URL and the six older game fixtures carry no mlbPageUrl; tests 'S253 AC 1' pass in the domain, the content mapper, the search mapper and the 823823 route"
 check 2 "AC 2: the spec's MediaHighlight carries mlbPageUrl as an optional string-or-null; the committed spec is current (api:spec --check), web/src/api/generated/ equals a fresh codegen and names mlbPageUrl, and pnpm api:breaking exits 0"
 check 3 "AC 3: the owner's words are pinned: S253's newest text record holds the Owner answer (footer), (clip credit) and (corner player) lines and the Approved (Attributions page) line, each quoting the owner, and the literal words they set"
 check 4 "AC 4: SiteFooter shows 'Video is from MLBAM and data is sourced from MLB and others.' in its own span inside the copyright Text, then an Attributions link to /attributions (Anchor component={Link}, --bt-light); attributions.md equals the approved block of S253's newest text record byte for byte; legalText.ts imports ./attributions.md?raw and lists it in LEGAL_TEXT; routes.tsx routes /attributions to <LegalPage page=\"attributions\" />; tests 'S253 AC 4' pass in SiteFooter.test.tsx and LegalPage.test.tsx"
-check 5 "AC 5: PlayerActions draws Direct (no 'Direct link') and MLB.com from mlbPageUrl; VideoPlayer passes the clip's mlbPageUrl and its own diff removes no disclaimer line; no non-test file under web/src names mlb.com/video; no test under web/src names 'Direct link'; tests 'S253 AC 5' pass in PlayerActions.test.tsx, VideoPlayer.test.tsx and PlayerProvider.test.tsx"
+check 5 "AC 5: PlayerActions draws Direct (no 'Direct link') and MLB.com from mlbPageUrl, https:// only; VideoPlayer passes the clip's mlbPageUrl and its own diff removes no disclaimer line; no non-test file under web/src names mlb.com/video; no test under web/src names 'Direct link'; tests 'S253 AC 5' pass in PlayerActions.test.tsx, VideoPlayer.test.tsx and PlayerProvider.test.tsx"
 check 6 "AC 6: S253's newest text record carries the Approved (S229's sentence) line with a quotation; about.md's 'Where the data comes from' section holds the approved sentence with the register's and the licence's links, and the story's own diff of about.md adds only that line and a blank one, removing nothing; parseLegalText reads [text](url) links; tests 'S253 AC 6' pass in LegalPage.test.tsx"
 check 7 "AC 7: no design match: the story adds no design capture spec (e2e/design/S253.spec.ts) and no docs/v3/design-checks/S253/"
 check 8 "AC 8: the comments are true: SiteFooter's names the credit line and Attributions; PlayerActions' names Direct and MLB.com and no 'Direct link'; parseLegalText's says links are read; LEGAL_TEXT's no longer says three pages and names Attributions; LegalPage's names Attributions; fileQuality's names Direct and not 'Direct link'; the disclaimer's comment is unchanged; pnpm comments:stale against the story's base lists no symbol in a file S253 changed, except those COMMENTS_STILL_TRUE names"
@@ -126,9 +126,10 @@ got_url="$(node -e '
 for g in 744834 745001 776836 776854 776897 777861; do
 	has "fixtures/game-$g.json" '"mlbPageUrl"' && bad 1 "fixtures/game-$g.json carries mlbPageUrl (it has no raw content recording to map again)"
 done
-run_tagged 1 packages/domain "src/player-links.test.ts" "S253 AC 1" 5
+run_tagged 1 packages/domain "src/player-links.test.ts" "S253 AC 1" 6
 run_tagged 1 functions "src/mappers/content.test.ts" "S253 AC 1" 1
 run_tagged 1 functions "src/mappers/search.test.ts" "S253 AC 1" 1
+run_tagged 1 functions "src/services/fixture-823823.test.ts" "S253 AC 1" 1
 
 # --- Check 2: AC 2: served additively ---
 node -e '
@@ -150,18 +151,21 @@ grep -E 'mlbPageUrl\?: string \| null' "$GEN" >/dev/null || bad 2 "$GEN does not
 
 # --- Check 3: AC 3: the words are the owner's ---
 [ -s "$TMP/text.md" ] || bad 3 "no newest text record for S253: $(head -2 "$TMP/text.err" | tr '\n' ' ')"
-for marker in '**Owner answer (footer):**' '**Owner answer (clip credit):**' '**Owner answer (corner player):**' '**Approved (Attributions page):**'; do
+# each marker line must quote the owner and hold its own answer's words (in that line, not elsewhere in the record)
+while IFS='|' read -r marker phrase what; do
 	line="$(grep -F -- "$marker" "$TMP/text.md" | head -1)"
 	if [ -z "$line" ]; then
 		bad 3 "S253's newest text record has no $marker line"
-	else
-		grep -E '\*"[^"]+' <<<"$line" >/dev/null || bad 3 "$marker does not quote the owner"
+		continue
 	fi
-done
-has "$TMP/text.md" 'It should say video is from MLBAM and data is sourced from MLB and others, with a link to a page called Attributions.' || bad 3 "the footer answer's words are missing"
-has "$TMP/text.md" 'Change Direct Link to just Direct, then add another link labeled MLB.com' || bad 3 "the clip credit answer's words are missing"
-has "$TMP/text.md" 'Leave it out (Recommended)' || bad 3 "the corner player answer's words are missing"
-has "$TMP/text.md" 'Approve these exact words' || bad 3 "the Attributions page's approval is missing"
+	grep -E '\*"[^"]+' <<<"$line" >/dev/null || bad 3 "$marker does not quote the owner"
+	grep -F -- "$phrase" <<<"$line" >/dev/null || bad 3 "the $what words are not on its $marker line"
+done <<'EOF_ANSWERS'
+**Owner answer (footer):**|It should say video is from MLBAM and data is sourced from MLB and others, with a link to a page called Attributions.|footer answer's
+**Owner answer (clip credit):**|Change Direct Link to just Direct, then add another link labeled MLB.com|clip credit answer's
+**Owner answer (corner player):**|Leave it out (Recommended)|corner player answer's
+**Approved (Attributions page):**|Approve these exact words|Attributions page's approval
+EOF_ANSWERS
 
 # --- Check 4: AC 4: the footer's line and the Attributions page ---
 code_only "$FT" >"$TMP/ft.code"
@@ -223,7 +227,8 @@ code_only "$PA" >"$TMP/pa.code"
 has "$TMP/pa.code" 'Direct link' && bad 5 "$PA still draws 'Direct link'"
 grep -E '^\s*Direct\s*$' "$TMP/pa.code" >/dev/null || bad 5 "$PA draws no 'Direct' label"
 grep -E '^\s*MLB\.com\s*$' "$TMP/pa.code" >/dev/null || bad 5 "$PA draws no 'MLB.com' label"
-grep -E 'href=\{mlbPageUrl\}' "$TMP/pa.code" >/dev/null || bad 5 "$PA's MLB.com action does not link mlbPageUrl"
+grep -E 'const mlbPage = mlbPageUrl\?\.startsWith\("https://"\) \? mlbPageUrl : null;' "$TMP/pa.code" >/dev/null || bad 5 "$PA does not keep mlbPageUrl to https:// addresses (mlbPage)"
+grep -E 'href=\{mlbPage\}' "$TMP/pa.code" >/dev/null || bad 5 "$PA's MLB.com action does not link mlbPage (the https:// mlbPageUrl)"
 code_only "$VP" >"$TMP/vp.code"
 grep -E 'mlbPageUrl=\{video\.mlbPageUrl' "$TMP/vp.code" >/dev/null || bad 5 "$VP does not pass the clip's mlbPageUrl to PlayerActions"
 story_own_diff S253 "$BASE" -- "$VP" >"$TMP/vp.diff"
@@ -234,7 +239,7 @@ built="$(git ls-files -co --exclude-standard -- 'web/src/*.ts' 'web/src/*.tsx' |
 [ -z "$built" ] || bad 5 "a non-test file under web/src names mlb.com/video: $(tr '\n' ' ' <<<"$built")"
 old="$(git ls-files -co --exclude-standard -- 'web/src/*.test.ts' 'web/src/*.test.tsx' | sort -u | while IFS= read -r f; do [ -f "$f" ] && grep -lE '"Direct link"' "$f"; done)"
 [ -z "$old" ] || bad 5 "a test under web/src still names \"Direct link\": $(tr '\n' ' ' <<<"$old")"
-run_tagged 5 web "src/components/videos/PlayerActions.test.tsx" "S253 AC 5" 3
+run_tagged 5 web "src/components/videos/PlayerActions.test.tsx" "S253 AC 5" 4
 run_tagged 5 web "src/components/videos/VideoPlayer.test.tsx" "S253 AC 5" 2
 run_tagged 5 web "src/components/videos/PlayerProvider.test.tsx" "S253 AC 5" 1
 

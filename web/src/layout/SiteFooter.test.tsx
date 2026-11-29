@@ -43,7 +43,10 @@ function renderFooter(live: boolean, state: SessionState = SIGNED_IN, variant: L
 	);
 }
 
-/** MLB's credit in the footer, the owner's words (S253; 2026-11-28). */
+/**
+ * MLB's credit in the footer (S253): the owner's answer (2026-11-28) written as a sentence, the link to the
+ * Attributions page that answer asked for following it.
+ */
 const CREDIT = "Video is from MLBAM and data is sourced from MLB and others.";
 
 /** The footer's links as [words, href, target, rel]. */

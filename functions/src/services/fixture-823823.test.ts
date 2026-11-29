@@ -55,6 +55,16 @@ describe("823823 fixtures (S2)", () =>
 		}
 	});
 
+	it("S253 AC 1: GET /api/v1/games/823823 serves the Conforto clip's MLB.com page, so the field survives the route", async () =>
+	{
+		const res = await fixtureGet("/api/v1/games/823823");
+		expect(res.status).toBe(200);
+		const game = await res.json() as { highlights: { id: string;
+			mlbPageUrl?: string | null; }[]; };
+		const clip = game.highlights.find((highlight) => highlight.id === "conforto-clubs-cubs-200th-homer-in-close-win");
+		expect(clip?.mlbPageUrl).toBe("https://www.mlb.com/video/conforto-clubs-cubs-200th-homer-in-close-win");
+	});
+
 	it("GET /api/v1/games/823823 serves the box score and every inning", async () =>
 	{
 		const res = await fixtureGet("/api/v1/games/823823");
