@@ -10,10 +10,13 @@ export type OpensFirst = (typeof OPENS_FIRST_ROOMS)[number];
 
 /**
  * What sits at the right of each scoreboard game (S67; the Settings frame's Game-Row
- * Slot). `status` is the drawn per-phase mix and the default; `roomMenu` links into
- * the game's rooms. Win Probability is left out at launch (owner, 2026-10-19).
+ * Slot), in the order the ratified Settings frame lists them (standings-search-settings
+ * `DESIGN.md:23`). `status` is the drawn per-phase mix and the default; `roomMenu` links
+ * into the game's rooms; `winProbability` draws the game's win-probability line (S108,
+ * shell-scoreboard A7). A document saved before S108 never holds `winProbability`, so
+ * adding it third leaves every older document readable.
  */
-export const GAME_ROW_SLOTS = ["status", "roomMenu"] as const;
+export const GAME_ROW_SLOTS = ["status", "roomMenu", "winProbability"] as const;
 
 export type GameRowSlot = (typeof GAME_ROW_SLOTS)[number];
 

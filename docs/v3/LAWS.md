@@ -18,7 +18,7 @@ The owner, 2026-10-28: *"Any given story may perform work whose requirements are
 | L2 | No arithmetic or `Math.*` over BT data in web components and pages (`bt/no-domain-arithmetic`) | ADR-025 rule 1 (S52) | `tools/eslint-rules/no-domain-arithmetic.js` | each unit's `lint` | enforced |
 | L3 | Every repository class, `UserProfile` field and adapter directory is labeled in the personal-data manifest | ADR-028 (S76) | `functions/src/services/data-classification.test.ts` | `@bt/functions#test` | enforced |
 | L4 | The API's dispatched routes equal `ApiRoutes` | ADR-017 (S44) | `functions/src/handlers/route-table.test.ts` | `@bt/functions#test` | enforced |
-| L5 | The entry JavaScript stays within 200 KB gzipped (`pnpm size`) | ADR-026 (S54) | `.size-limit.json` | `@bt/web#size` | enforced |
+| L5 | The entry JavaScript stays within 210 KB gzipped (raised from 200 KB by S108; owner, 2026-11-28: "Yes, L5 says 210 KB (Recommended)") (`pnpm size`) | ADR-026 (S54) | `.size-limit.json` | `@bt/web#size` | enforced |
 | L6 | Every unit with tests meets its coverage floor | ADR-026, backlog rule 21 (S54); owner, 2026-11-26, asked "Do you accept ADR-030 as drafted? …": *"Accept as written (Recommended)"* (S168) | `web/vitest.config.ts` | each unit's `test` | enforced |
 | L7 | No copy-paste above the threshold (`pnpm dup:check`) | ADR-025 (S53) | `.jscpd.json` | `//#dup:check` | enforced |
 | L8 | Every unfinished UI story carries a **Design match (rule 22)** criterion | ADR-026 as amended 2026-10-28, rule 22 (S81) | `scripts/backlog-vault/parse.ts` | `//#backlog:check` | enforced |

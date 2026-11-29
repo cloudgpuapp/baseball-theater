@@ -5,14 +5,18 @@
  * first pitch it is no box at all (S171; A7, owner 2026-11-16: "Remove the box
  * entirely."; A16), since the probable pitchers sit in the row's body beside their
  * teams. **Room Menu** links into the game's rooms in any phase, a scheduled game
- * included (owner, 2026-11-19: "Keep the links, but continue to hide recap"). One
- * answer for the scoreboard (ADR-025); the view draws it.
+ * included (owner, 2026-11-19: "Keep the links, but continue to hide recap"). **Win
+ * Probability** draws the game's line on a live or final game (S108; A7); a game with no
+ * line falls back to Status (owner, 2026-11-20: chose "Status instead"), and before first
+ * pitch it is no box, like Status. One answer for the scoreboard (ADR-025); the view draws it.
  */
 import type { GamePhase } from "./game-phase.js";
 import type { GameRowSlot } from "./settings.js";
 import type { ProbablePitcher } from "./types.js";
+import type { ScoreboardWinProbability } from "./win-probability.js";
+import { hasWinProbabilityLine } from "./win-probability.js";
 
-export type SlotOccupant = "pitchersOfRecord" | "count" | "roomMenu";
+export type SlotOccupant = "pitchersOfRecord" | "count" | "roomMenu" | "winProbability";
 
 /** Status's occupant per phase; `null` before first pitch, where the row draws no box (S171). */
 const STATUS: Readonly<Record<GamePhase, SlotOccupant | null>> = {
@@ -21,10 +25,17 @@ const STATUS: Readonly<Record<GamePhase, SlotOccupant | null>> = {
 	pregame: null,
 };
 
-/** The occupant for the user's Game-Row Slot setting and the game's phase; `null` when the row draws no slot box. */
-export function slotOccupant(setting: GameRowSlot, phase: GamePhase): SlotOccupant | null
+/**
+ * The occupant for the user's Game-Row Slot setting, the game's phase and its
+ * win-probability line as the schedule serves it (S161's `winProbability`, absent on a row
+ * cached before S161; only Win Probability reads it, through `hasWinProbabilityLine`, the test
+ * `slotWinProbability` uses too, so "has a line" means one thing for the slot and its occupant); `null` when the row draws no slot box.
+ */
+export function slotOccupant(setting: GameRowSlot, phase: GamePhase, line: ScoreboardWinProbability | null | undefined): SlotOccupant | null
 {
-	return setting === "status" ? STATUS[phase] : "roomMenu";
+	if (setting === "roomMenu") return "roomMenu";
+	if (setting === "winProbability" && phase !== "pregame" && hasWinProbabilityLine(line)) return "winProbability";
+	return STATUS[phase];
 }
 
 /**
