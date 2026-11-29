@@ -67,7 +67,7 @@ file_passed() {
 code_only() {
 	node -e '
 		const s = require("node:fs").readFileSync(process.argv[1], "utf8");
-		process.stdout.write(s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/.*$/gm, "$1"));
+		process.stdout.write(s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:\\])\/\/.*$/gm, "$1"));
 	' "$1"
 }
 

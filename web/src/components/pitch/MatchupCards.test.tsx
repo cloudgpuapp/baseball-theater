@@ -114,6 +114,19 @@ describe("MatchupCards (S267)", () =>
 		}
 	});
 
+	it("S267 AC 3: the name and the detail line wrap rather than clip: the detail shrinks beside the headshot, both may break anywhere as a last resort", () =>
+	{
+		wrap(<MatchupCards plays={[PLAYS[0]!]} atBat={PLAYS[0]!} headshots />);
+		for (const role of ["pitcher", "batter"] as const)
+		{
+			const card = screen.getByTestId(`card-${role}`);
+			const line = within(card).getByTestId("card-detail");
+			expect(line.style.minWidth).toMatch(/^0(px)?$/);
+			expect(line.style.overflowWrap).toBe("anywhere");
+			expect(within(card).getByTestId("card-name").style.overflowWrap).toBe("anywhere");
+		}
+	});
+
 	it("S267 AC 5: headshots are off by default: no image, no headshot slot", () =>
 	{
 		wrap(<MatchupCards plays={[PLAYS[0]!]} atBat={PLAYS[0]!} />);

@@ -15,7 +15,7 @@ function hand(side: string | null, role: "P" | "B"): string | null
 	return side ? `${side}H${role}` : null;
 }
 
-/** A non-breaking space: game-rooms A9 keeps "94 P" and the count's parenthesis whole, so a line breaks only before "(". */
+/** A non-breaking space: game-rooms A9 keeps "94 P" and the count's parenthesis whole, so the count breaks only before "(". */
 const NBSP = "\u00a0";
 
 /** The headshot's circle, as A9's matchup cards draw it. */
@@ -68,9 +68,10 @@ function Headshot({ personId, name }: { personId: number;
  * caps on Raised current, then the name at full width, then the detail line (hand and the game line), with
  * the headshot beside it when `headshots` is on; the card on Raised and its text in Light, as A9 draws them.
  * Bordered in Light; the border is an inset outline, so the band reaches the card's edges (full bleed) and
- * the outline is drawn over it. A
- * column that grows to the row's height, so the two cards are always one height. The name opens the
- * player's stats page (S209, `PlayerLink`).
+ * the outline is drawn over it. A column that grows to the row's height, so the two cards are always one
+ * height. The name and the detail line may break anywhere as a last resort (a one-word name, or a count
+ * like "(105 S / 100 B)" wider than a phone's card), so the card's `overflow: hidden` never clips them. The
+ * name opens the player's stats page (S209, `PlayerLink`).
  */
 function Card({
 	role, personId, roster, name, detail, headshots,
@@ -82,7 +83,17 @@ function Card({
 	detail: string;
 	headshots: boolean; })
 {
-	const line = <Text data-testid="card-detail" fz={12} c="var(--bt-light)">{detail}</Text>;
+	// Beside the headshot the line shrinks to the space left (minWidth 0) rather than pushing past the card.
+	const line = (
+		<Text data-testid="card-detail" fz={12} c="var(--bt-light)" style={{
+			flex: 1,
+			minWidth: 0,
+			overflowWrap: "anywhere",
+		}}
+		>
+			{detail}
+		</Text>
+	);
 	return (
 		<Paper
 			data-testid={`card-${role.toLowerCase()}`}
@@ -105,7 +116,10 @@ function Card({
 				<Text fz={11} fw={700} c="var(--bt-accent)">{role.toUpperCase()}</Text>
 			</Box>
 			<Box px={14} pt={10} pb={12}>
-				<Text data-testid="card-name" fz={15} fw={700}><PlayerLink personId={personId} roster={roster} inherit>{name}</PlayerLink></Text>
+				<Text data-testid="card-name" fz={15} fw={700} style={{
+					overflowWrap: "anywhere",
+				}}
+				><PlayerLink personId={personId} roster={roster} inherit>{name}</PlayerLink></Text>
 				{headshots
 					? (
 						<Group gap={12} wrap="nowrap" align="center" mt={8}>

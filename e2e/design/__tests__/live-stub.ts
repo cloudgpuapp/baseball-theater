@@ -12,7 +12,8 @@ const REPO = join(dirname(fileURLToPath(import.meta.url)), "../../..");
 
 /** The live fixture (S63's mid-game moment: CHC @ MIA, top 3rd, Gusto to Bregman, five pitches so far). */
 const LIVE_GAME = JSON.parse(readFileSync(join(REPO, "fixtures/game-823823-live.json"), "utf8")) as {
-	plays: { matchup: { pitcher: { id: number } } }[];
+	plays: { matchup: { pitcher: { id: number } };
+		pitches: unknown[]; }[];
 };
 
 /** The finished game's play metrics (S93), for the at-bats played by the live moment: the win-probability chart's line. */
@@ -44,9 +45,13 @@ function renamePlayer(value: unknown, id: number, name: string): void
  * of Playwright's stand-in for the live socket (`/api/v1/games/823823/live`), as S106's spec does; and every
  * headshot on MLB's image server answered with a local PNG, so no spec reaches MLB. With `pitcherName`, the
  * current pitcher is renamed in both the GET's body and the socket's message, so the stubbed name survives the
- * socket's first message. Call before the first navigation.
+ * socket's first message. With `extraPitches`, that many copies of the current pitcher's earlier pitches (taken
+ * in turn from his at-bats before the current one) are added to his first at-bat, in both the GET and the
+ * socket, so his card's count runs to three digits on each side (S267's fit check: 300 reads about
+ * "355 P (… S / … B)"); the current at-bat keeps its five pitches. Call before the first navigation.
  */
-export async function stubLiveGame(page: Page, { pitcherName }: { pitcherName?: string } = {}): Promise<void>
+export async function stubLiveGame(page: Page, { pitcherName, extraPitches = 0 }: { pitcherName?: string;
+	extraPitches?: number; } = {}): Promise<void>
 {
 	const served = () =>
 	{
@@ -62,6 +67,14 @@ export async function stubLiveGame(page: Page, { pitcherName }: { pitcherName?: 
 		};
 		const pitcherId = LIVE_GAME.plays.at(-1)?.matchup.pitcher.id;
 		if (pitcherName !== undefined && pitcherId !== undefined) renamePlayer(game, pitcherId, pitcherName);
+		const earlier = game.plays.slice(0, -1).filter((play) => play.matchup.pitcher.id === pitcherId);
+		const thrown = earlier.flatMap((play) => play.pitches);
+		if (extraPitches > 0 && earlier[0] && thrown.length > 0)
+		{
+			earlier[0].pitches.push(...Array.from({
+				length: extraPitches,
+			}, (_, i) => structuredClone(thrown[i % thrown.length])));
+		}
 		return game;
 	};
 	await page.route(/^https:\/\/img\.mlbstatic\.com\//, (route) => route.fulfill({
