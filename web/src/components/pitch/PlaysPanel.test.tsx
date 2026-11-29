@@ -1,6 +1,6 @@
 /**
  * The Plays room (S41) on `fixtures/game-823823.json` + `fixtures/plays-823823.json`
- * (CHC @ MIA, 2026-09-05, Final 6–5): the boxed linescore, the inning sidebar, the
+ * (CHC @ MIA, 2026-09-05, Final 6–5): the boxed linescore, the inning picker, the
  * latest inning by default, its two halves, Runs, and an open at-bat built from Live's
  * cards, zone and pitch sequence. Then the accordion's open choreography and the open
  * at-bat's replay, on the first three at-bats.
@@ -9,9 +9,10 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { AtBat } from "@bt/domain";
-import { pitcherLine } from "@bt/domain";
+import { DEFAULT_SETTINGS, pitcherLine } from "@bt/domain";
 import { MantineProvider } from "@mantine/core";
 import { QueryClientProvider } from "@tanstack/react-query";
+import userEvent from "@testing-library/user-event";
 import {
 	act, cleanup, fireEvent, render, screen, waitFor, within,
 } from "@testing-library/react";
@@ -24,7 +25,9 @@ import {
 } from "vitest";
 import type { GamePayload } from "../../api/game.js";
 import { createQueryClient } from "../../api/queryClient.js";
+import type { LayoutVariant } from "../../layout/variant.js";
 import { GamePage } from "../../pages/GamePage.js";
+import { hydrateSettings, resetSettings } from "../../settings/store.js";
 import { BODY_FONT_PX, mantineFontPx } from "../../test/fontSize.js";
 import { jsonResponse } from "../../test/jsonResponse.js";
 import { AtBatViewer } from "./AtBatViewer.js";
@@ -53,8 +56,8 @@ function wrap(node: ReactNode)
 	return render(<MantineProvider><MemoryRouter><PlayerProvider>{node}</PlayerProvider></MemoryRouter></MantineProvider>);
 }
 
-/** Renders `/game/823823/plays` and returns the Plays tab panel. */
-async function playsPanel(): Promise<HTMLElement>
+/** Renders `/game/823823/plays` at `variant` and returns the Plays tab panel. */
+async function playsPanel(variant: LayoutVariant = "mobile"): Promise<HTMLElement>
 {
 	vi.stubGlobal("fetch", vi.fn(() => Promise.resolve(jsonResponse(game()))));
 	render(
@@ -62,14 +65,14 @@ async function playsPanel(): Promise<HTMLElement>
 			<QueryClientProvider client={createQueryClient()}>
 				<MemoryRouter initialEntries={["/game/823823/plays"]}><PlayerProvider>
 					<Routes>
-						<Route path="/game/:gamePk/:tab" element={<GamePage variant="mobile" />} />
+						<Route path="/game/:gamePk/:tab" element={<GamePage variant={variant} />} />
 					</Routes>
 				</PlayerProvider></MemoryRouter>
 			</QueryClientProvider>
 		</MantineProvider>,
 	);
 	await screen.findByRole("navigation", {
-		name: "Inning sidebar",
+		name: "Inning picker",
 	});
 	return screen.getByRole("tabpanel");
 }
@@ -98,14 +101,14 @@ afterEach(() =>
 
 describe("the Plays room on 823823 (S41)", () =>
 {
-	it("sidebar: the boxed linescore, and every inning 1–9 in order then Runs", async () =>
+	it("picker: the boxed linescore, and every inning 1–9 in order then Runs", async () =>
 	{
 		const panel = await playsPanel();
 		expect(within(panel).getByRole("table", {
 			name: "Linescore",
 		})).toBeInTheDocument();
 		const nav = within(panel).getByRole("navigation", {
-			name: "Inning sidebar",
+			name: "Inning picker",
 		});
 		expect(within(nav).getAllByRole("button").map((b) => b.textContent)).toEqual(["1", "2", "3", "4", "5", "6", "7", "8", "9", "Runs"]);
 	});
@@ -114,7 +117,7 @@ describe("the Plays room on 823823 (S41)", () =>
 	{
 		const panel = await playsPanel();
 		const nav = within(panel).getByRole("navigation", {
-			name: "Inning sidebar",
+			name: "Inning picker",
 		});
 		expect(within(nav).getByRole("button", {
 			name: "9",
@@ -231,10 +234,10 @@ describe("the Plays room on 823823 (S41)", () =>
 
 	it("says so when a game has no plays yet, or no runs yet", () =>
 	{
-		wrap(<PlaysPanel game={game([])} />);
+		wrap(<PlaysPanel game={game([])} variant="mobile" />);
 		expect(screen.getByText("No pitch-level play data for this game yet.")).toBeInTheDocument();
 		cleanup();
-		wrap(<PlaysPanel game={game(PLAYS.slice(0, 3))} />);
+		wrap(<PlaysPanel game={game(PLAYS.slice(0, 3))} variant="mobile" />);
 		fireEvent.click(screen.getByRole("button", {
 			name: "Runs",
 		}));
@@ -246,7 +249,7 @@ describe("an inning view and an opened play (owner's design waivers, 2026-11-25)
 {
 	// The ratified `plays-mobile` frame draws `9TH INNING` over `TOP 9TH · NYY`; the owner waived
 	// it: "the inning view shows only \"Top 9th · CHC\" / \"Bottom 9th · MIA\"" (#526).
-	it("an inning chosen in the sidebar shows its half-inning headers but no inning header (#526)", async () =>
+	it("an inning chosen in the picker shows its half-inning headers but no inning header (#526)", async () =>
 	{
 		const panel = await playsPanel();
 		expect(within(panel).getByText("Top 9th · CHC")).toBeInTheDocument();
@@ -314,7 +317,7 @@ describe("opening an at-bat (S64 choreography, kept in S41)", () =>
 		vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(() => ({
 			top: atTop ? 0 : 300,
 		}) as DOMRect);
-		const { container } = wrap(<PlaysPanel game={game(PLAYS.slice(0, 3))} />);
+		const { container } = wrap(<PlaysPanel game={game(PLAYS.slice(0, 3))} variant="mobile" />);
 		// Nothing starts open: open the last at-bat first, then tap the second.
 		const first = item(PLAYS[2]!);
 		expect(within(first).queryByTestId("catcher-view")).toBeNull();
@@ -403,7 +406,7 @@ describe("opening an at-bat (S64 choreography, kept in S41)", () =>
 		vi.useFakeTimers();
 		vi.stubGlobal("scrollBy", vi.fn());
 		const scrolled = vi.spyOn(Element.prototype, "scrollIntoView");
-		const { container } = wrap(<PlaysPanel game={game(PLAYS.slice(0, 3))} />);
+		const { container } = wrap(<PlaysPanel game={game(PLAYS.slice(0, 3))} variant="mobile" />);
 		const atBat = PLAYS[0]!;
 		fireEvent.click(control(container, atBat));
 		expect(scrolled).not.toHaveBeenCalled();
@@ -429,7 +432,7 @@ describe("opening an at-bat (S64 choreography, kept in S41)", () =>
 		vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(() => ({
 			top: atTop ? 0 : 300,
 		}) as DOMRect);
-		const { container } = wrap(<PlaysPanel game={game(PLAYS.slice(0, 3))} />);
+		const { container } = wrap(<PlaysPanel game={game(PLAYS.slice(0, 3))} variant="mobile" />);
 		const [first, second] = [PLAYS[0]!, PLAYS[1]!];
 		fireEvent.click(control(container, second));
 		atTop = false;
@@ -459,7 +462,7 @@ describe("opening an at-bat (S64 choreography, kept in S41)", () =>
 		vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(() => ({
 			top: 300,
 		}) as DOMRect);
-		const { container } = wrap(<PlaysPanel game={game(PLAYS.slice(0, 3))} />);
+		const { container } = wrap(<PlaysPanel game={game(PLAYS.slice(0, 3))} variant="mobile" />);
 		const atBat = PLAYS[2]!;
 		fireEvent.click(control(container, atBat));
 		// Nothing moves, so it waits out the frames a late-starting scroll gets (ten), not a second.
@@ -488,7 +491,7 @@ describe("opening an at-bat (S64 choreography, kept in S41)", () =>
 		vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(() => ({
 			top: moved ? 200 : 300,
 		}) as DOMRect);
-		const { container } = wrap(<PlaysPanel game={game(PLAYS.slice(0, 3))} />);
+		const { container } = wrap(<PlaysPanel game={game(PLAYS.slice(0, 3))} variant="mobile" />);
 		const atBat = PLAYS[2]!;
 		fireEvent.click(control(container, atBat));
 		act(() =>
@@ -517,7 +520,7 @@ describe("opening an at-bat (S64 choreography, kept in S41)", () =>
 		vi.stubGlobal("cancelAnimationFrame", (id: number) => clearTimeout(id));
 		vi.spyOn(performance, "now").mockImplementation(() => now);
 		vi.stubGlobal("scrollBy", vi.fn());
-		const { container } = wrap(<PlaysPanel game={game(PLAYS.slice(0, 3))} />);
+		const { container } = wrap(<PlaysPanel game={game(PLAYS.slice(0, 3))} variant="mobile" />);
 		const atBat = PLAYS[0]!;
 		const lastPitch = atBat.pitches.filter((p) => p.pitchData).at(-1)!;
 		// `hidden`: a collapsing panel is aria-hidden, but its contents are still there.
@@ -559,7 +562,7 @@ describe("opening an at-bat (S64 choreography, kept in S41)", () =>
 	{
 		vi.useFakeTimers();
 		vi.stubGlobal("scrollBy", vi.fn());
-		const { container } = wrap(<PlaysPanel game={game(PLAYS.slice(0, 3))} />);
+		const { container } = wrap(<PlaysPanel game={game(PLAYS.slice(0, 3))} variant="mobile" />);
 		const atBat = PLAYS[0]!;
 		fireEvent.click(control(container, atBat));
 		expect(within(item(atBat)).getByTestId("catcher-view")).toBeInTheDocument();
@@ -577,7 +580,7 @@ describe("opening an at-bat (S64 choreography, kept in S41)", () =>
 	{
 		vi.useFakeTimers();
 		vi.stubGlobal("scrollBy", vi.fn());
-		const { container } = wrap(<PlaysPanel game={game(PLAYS.slice(0, 3))} />);
+		const { container } = wrap(<PlaysPanel game={game(PLAYS.slice(0, 3))} variant="mobile" />);
 		const [first, second] = [PLAYS[0]!, PLAYS[1]!];
 		const panel = (atBat: AtBat) => item(atBat).querySelector<HTMLElement>(".mantine-Accordion-panel");
 		// The first play opens from nothing, with the open animation.
@@ -604,7 +607,7 @@ describe("opening an at-bat (S64 choreography, kept in S41)", () =>
 		vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(() => ({
 			top,
 		}) as DOMRect);
-		const { container } = wrap(<PlaysPanel game={game(PLAYS.slice(0, 3))} />);
+		const { container } = wrap(<PlaysPanel game={game(PLAYS.slice(0, 3))} variant="mobile" />);
 		const [first, second, third] = [PLAYS[0]!, PLAYS[1]!, PLAYS[2]!];
 		// The first opens at once (at the top); the second, 300px down, closes it and starts scrolling.
 		fireEvent.click(control(container, first));
@@ -624,7 +627,7 @@ describe("opening an at-bat (S64 choreography, kept in S41)", () =>
 	{
 		vi.useFakeTimers();
 		vi.stubGlobal("scrollBy", vi.fn());
-		const { container } = wrap(<PlaysPanel game={game(PLAYS.slice(0, 3))} />);
+		const { container } = wrap(<PlaysPanel game={game(PLAYS.slice(0, 3))} variant="mobile" />);
 		const atBat = PLAYS[0]!;
 		const button = control(container, atBat);
 		// Open (at the top, so at once), close, reopen 100 ms in, close again 100 ms later.
@@ -736,7 +739,7 @@ describe("the corner mini-player from a play row (S198)", () =>
 		const clip = game().highlights.find((h) => h.playId && PLAYS.some((a) => a.pitches.some((p) => p.playId === h.playId)))!;
 		const atBat = PLAYS.find((a) => a.pitches.some((p) => p.playId === clip.playId))!;
 		fireEvent.click(within(within(panel).getByRole("navigation", {
-			name: "Inning sidebar",
+			name: "Inning picker",
 		})).getByRole("button", {
 			name: String(atBat.about.inning),
 		}));
@@ -752,5 +755,296 @@ describe("the corner mini-player from a play row (S198)", () =>
 		}));
 		await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 		expectInCorner(video, 9);
+	});
+});
+
+/** The line score's column of `inning` in `panel`: the header's control and both teams' boxes. */
+function column(panel: HTMLElement, inning: number): { table: HTMLElement;
+	control: HTMLElement;
+	cells: HTMLElement[]; }
+{
+	const table = within(panel).getByRole("table", {
+		name: "Linescore",
+	});
+	return {
+		table,
+		control: within(table).getByRole("button", {
+			name: `Inning ${inning}`,
+		}),
+		cells: within(table).getAllByTestId("linescore-row").map((row) => within(row).getAllByTestId("inning-cell")[inning - 1]!),
+	};
+}
+
+/** The docked inning picker in `panel`. */
+function picker(panel: HTMLElement): HTMLElement
+{
+	return within(panel).getByRole("navigation", {
+		name: "Inning picker",
+	});
+}
+
+/** Expects `inning`'s column marked, and nothing else in the line score: its control and its two boxes. */
+function expectMarked(panel: HTMLElement, inning: number): void
+{
+	const {
+		table, control, cells,
+	} = column(panel, inning);
+	expect(control).toHaveAttribute("aria-current", "true");
+	expect(control).toHaveAttribute("data-selected", "true");
+	for (const cell of cells) expect(cell).toHaveAttribute("data-selected", "true");
+	expect(table.querySelectorAll("[data-selected=\"true\"]")).toHaveLength(3);
+	// "current" is announced once a column: on its header's control alone.
+	expect(table.querySelectorAll("[aria-current]")).toHaveLength(1);
+}
+
+/** The committed final with two extra innings added to its line score (no plays in them). */
+function extraInnings(): GamePayload
+{
+	const base = game();
+	const linescore = base.linescore!;
+	return {
+		...base,
+		linescore: {
+			...linescore,
+			innings: [...(linescore.innings ?? []), ...[10, 11].map((num) => ({
+				num,
+				away: {
+					runs: 0,
+				},
+				home: {
+					runs: 0,
+				},
+			}))],
+		},
+	};
+}
+
+describe("S202: the line score's columns and the docked inning picker (game-rooms A9)", () =>
+{
+	afterEach(() => resetSettings());
+
+	it("S202 AC 1 column: every inning is one control; choosing the 6th column shows the 6th inning, the picker's 6 chosen and the column marked", async () =>
+	{
+		const panel = await playsPanel();
+		const { table } = column(panel, 1);
+		expect(within(table).getAllByRole("button").map((b) => b.getAttribute("aria-label"))).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => `Inning ${n}`));
+		// The default inning (the 9th) is marked from the start.
+		expectMarked(panel, 9);
+		fireEvent.click(column(panel, 6).control);
+		expect(within(panel).getByText("Top 6th · CHC")).toBeInTheDocument();
+		expect(within(picker(panel)).getByRole("button", {
+			name: "6",
+		})).toHaveAttribute("aria-current", "true");
+		expectMarked(panel, 6);
+		// A team's box answers the pointer too: the whole column is the target.
+		fireEvent.click(column(panel, 3).cells[1]!);
+		expect(within(panel).getByText("Bottom 3rd · MIA")).toBeInTheDocument();
+		expect(within(picker(panel)).getByRole("button", {
+			name: "3",
+		})).toHaveAttribute("aria-current", "true");
+		expectMarked(panel, 3);
+		// And the picker's choice marks the column, the same state.
+		fireEvent.click(within(picker(panel)).getByRole("button", {
+			name: "7",
+		}));
+		expectMarked(panel, 7);
+	});
+
+	it("S202 AC 1 keyboard: Enter on the focused column chooses it as a click does", async () =>
+	{
+		const user = userEvent.setup();
+		const panel = await playsPanel();
+		column(panel, 6).control.focus();
+		await user.keyboard("{Enter}");
+		expect(within(panel).getByText("Top 6th · CHC")).toBeInTheDocument();
+		expect(within(picker(panel)).getByRole("button", {
+			name: "6",
+		})).toHaveAttribute("aria-current", "true");
+		expectMarked(panel, 6);
+	});
+
+	it("S202 AC 1 Runs: choosing Runs marks no column, and the picker keeps every inning then Runs", async () =>
+	{
+		const panel = await playsPanel();
+		fireEvent.click(within(picker(panel)).getByRole("button", {
+			name: "Runs",
+		}));
+		expect(within(panel).getByText("Scoring plays")).toBeInTheDocument();
+		expect(column(panel, 1).table.querySelectorAll("[aria-current], [data-selected]")).toHaveLength(0);
+		expect(within(picker(panel)).getAllByRole("button").map((b) => b.textContent)).toEqual(["1", "2", "3", "4", "5", "6", "7", "8", "9", "Runs"]);
+	});
+
+	for (const variant of ["medium", "desktop"] as const)
+	{
+		it(`S202 AC 2 ${variant}: the picker is its own sticky column to the left of the plays, never fixed or absolute`, async () =>
+		{
+			const panel = await playsPanel(variant);
+			const nav = picker(panel);
+			expect(nav.style.position).toBe("sticky");
+			expect(nav.style.top).toBe("16px");
+			// Its column and the plays' are siblings in one row, the picker's first.
+			const own = nav.parentElement!;
+			const plays = own.nextElementSibling as HTMLElement;
+			expect(plays.querySelector("[id^=\"at-bat-\"]")).not.toBeNull();
+			expect(own.contains(plays)).toBe(false);
+			expect(own.style.borderRight).toContain("1px solid");
+			for (const element of [nav, own, plays]) expect(["fixed", "absolute"]).not.toContain(element.style.position);
+		});
+	}
+
+	it("S202 AC 2 mobile: the picker is a strip after the plays, sticky at bottom 0 in the page, scrolling sideways, clear of the home bar", async () =>
+	{
+		const panel = await playsPanel("mobile");
+		const nav = picker(panel);
+		expect(nav.style.position).toBe("sticky");
+		expect(nav.style.bottom).toBe("0px");
+		expect(nav.style.paddingBottom).toContain("env(safe-area-inset-bottom");
+		// After the plays: the last at-bat comes before it in the page.
+		const rows = panel.querySelectorAll("[id^=\"at-bat-\"]");
+		expect(rows[rows.length - 1]!.compareDocumentPosition(nav) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+		const items = within(nav).getAllByRole("button");
+		expect(items[0]!.parentElement!.style.overflowX).toBe("auto");
+		const chosen = within(nav).getByRole("button", {
+			name: "9",
+		});
+		expect(chosen).toHaveAttribute("aria-current", "true");
+		// The same selected attribute as the line score's chosen column (AC 1).
+		expect(chosen).toHaveAttribute("data-selected", "true");
+		for (let element: HTMLElement | null = nav; element && element !== panel; element = element.parentElement)
+		{
+			expect(["fixed", "absolute"]).not.toContain(element.style.position);
+		}
+	});
+
+	it("S202 AC 2 mobile 11 innings: the strip lists 1–11 then Runs, its items scrolling sideways", () =>
+	{
+		wrap(<PlaysPanel game={extraInnings()} variant="mobile" />);
+		const nav = screen.getByRole("navigation", {
+			name: "Inning picker",
+		});
+		const items = within(nav).getAllByRole("button");
+		expect(items.map((b) => b.textContent)).toEqual(["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "Runs"]);
+		expect(items[0]!.parentElement!.style.overflowX).toBe("auto");
+		// The line score has a column for each extra inning too.
+		expect(screen.getByRole("button", {
+			name: "Inning 11",
+		})).toBeInTheDocument();
+	});
+
+	it("S202 AC 2 mobile 11 innings: choosing the 11th brings it into view on the strip and in the line score's box, each by its own scrollLeft, never scrolling the page", () =>
+	{
+		const into = vi.spyOn(Element.prototype, "scrollIntoView");
+		const scrolled = vi.spyOn(Element.prototype, "scrollLeft", "set");
+		// Every box is 300px wide on screen; the line score's header cells sit 30px apart after the 56px
+		// team column, and the strip's items 40px apart after its 16px inset.
+		vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element)
+		{
+			const siblings = this.parentElement ? [...this.parentElement.children] : [];
+			const header = this.tagName === "TH";
+			const item = this.tagName === "BUTTON" && this.closest("nav") !== null;
+			const left = header ? 56 + (siblings.indexOf(this) - 1) * 30 : item ? 16 + siblings.indexOf(this) * 40 : 0;
+			return {
+				left,
+				right: header ? left + 30 : item ? left + 36 : 300,
+				top: 0,
+				bottom: 0,
+				width: 0,
+				height: 0,
+			} as DOMRect;
+		});
+		wrap(<PlaysPanel game={extraInnings()} variant="mobile" />);
+		const box = screen.getByRole("table", {
+			name: "Linescore",
+		}).parentElement!;
+		const row = within(screen.getByRole("navigation", {
+			name: "Inning picker",
+		})).getByRole("button", {
+			name: "11",
+		}).parentElement!;
+		// Where the default inning already scrolled each.
+		const [boxBefore, rowBefore] = [box.scrollLeft, row.scrollLeft];
+		scrolled.mockClear();
+		fireEvent.click(screen.getByRole("button", {
+			name: "Inning 11",
+		}));
+		// Column 11's header ends at 56 + 11 * 30 = 386px, 86px past the box's 300px edge; the strip's
+		// 11 (its 11th child) ends at 16 + 10 * 40 + 36 = 452px, 152px past.
+		expect(scrolled.mock.calls.map(([value]) => value)).toEqual(expect.arrayContaining([boxBefore + 86, rowBefore + 152]));
+		expect(into).not.toHaveBeenCalled();
+	});
+
+	it("S202 AC 2 medium: the picker column never scrolls the page, on mount or on a new inning", () =>
+	{
+		const into = vi.spyOn(Element.prototype, "scrollIntoView");
+		const scrollTo = vi.fn();
+		const scrollBy = vi.fn();
+		vi.stubGlobal("scrollTo", scrollTo);
+		vi.stubGlobal("scrollBy", scrollBy);
+		wrap(<PlaysPanel game={extraInnings()} variant="medium" />);
+		fireEvent.click(within(screen.getByRole("navigation", {
+			name: "Inning picker",
+		})).getByRole("button", {
+			name: "11",
+		}));
+		fireEvent.click(screen.getByRole("button", {
+			name: "Inning 3",
+		}));
+		expect(into).not.toHaveBeenCalled();
+		expect(scrollTo).not.toHaveBeenCalled();
+		expect(scrollBy).not.toHaveBeenCalled();
+	});
+
+	it("S202 AC 2 mobile: the strip publishes its reach (--bt-bottom-bar) while mounted, and clears it when it goes", () =>
+	{
+		vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement)
+		{
+			const strip = this.getAttribute("data-testid") === "inning-strip";
+			return {
+				top: strip ? window.innerHeight - 52 : 0,
+				bottom: strip ? window.innerHeight : 0,
+				height: strip ? 52 : 0,
+				left: 0,
+				right: 0,
+				width: 0,
+			} as DOMRect;
+		});
+		wrap(<PlaysPanel game={game()} variant="mobile" />);
+		expect(document.documentElement.style.getPropertyValue("--bt-bottom-bar")).toBe("52px");
+		cleanup();
+		expect(document.documentElement.style.getPropertyValue("--bt-bottom-bar")).toBe("");
+	});
+
+	it("S202 AC 1 column: an unplayed inning's column keeps its two half headers and says \"No plays yet.\"", () =>
+	{
+		wrap(<PlaysPanel game={extraInnings()} variant="mobile" />);
+		fireEvent.click(screen.getByRole("button", {
+			name: "Inning 11",
+		}));
+		expect(screen.getByText("Top 11th · CHC")).toBeInTheDocument();
+		expect(screen.getByText("Bottom 11th · MIA")).toBeInTheDocument();
+		expect(screen.getByText("No plays yet.")).toBeInTheDocument();
+		expect(screen.queryByText("No scoring plays yet.")).toBeNull();
+	});
+
+	it("S202 AC 5 Hide Scores: every inning box and R·H·E read \"–\", and the columns still choose their innings", async () =>
+	{
+		vi.stubGlobal("fetch", vi.fn(() => Promise.resolve(jsonResponse({
+			...DEFAULT_SETTINGS,
+			hideScores: true,
+			version: 1,
+		}))));
+		await hydrateSettings("test-user");
+		wrap(<PlaysPanel game={game()} variant="mobile" />);
+		const panel = document.body;
+		const { table } = column(panel, 1);
+		for (const row of within(table).getAllByTestId("linescore-row"))
+		{
+			const boxes = within(row).getAllByTestId("inning-cell");
+			expect(boxes.map((c) => c.textContent)).toEqual(Array(9).fill("–"));
+			expect([...row.querySelectorAll("td")].slice(-3).map((td) => td.textContent)).toEqual(["–", "–", "–"]);
+		}
+		fireEvent.click(column(panel, 4).control);
+		expect(screen.getByText("Top 4th · CHC")).toBeInTheDocument();
+		expectMarked(panel, 4);
 	});
 });

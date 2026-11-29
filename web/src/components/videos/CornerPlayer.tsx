@@ -8,6 +8,7 @@ import type { RefObject } from "react";
 import {
 	useEffect, useRef, useState,
 } from "react";
+import { bottomBarClearance, onBottomBar } from "../../layout/bottomBar.js";
 import type { LayoutVariant } from "../../layout/variant.js";
 
 /** The corner player's width (S198 AC 4): about a third of the screen on a phone, 400px wider up. */
@@ -53,12 +54,13 @@ export function bottomFloat(element: HTMLElement | null): () => void
 }
 
 /**
- * How far up the corner sits, in px from the screen's bottom: above every `bottomFloat` box showing,
- * with a gap, or 0 (its own inset) when none shows.
+ * How far up the corner sits, in px from the screen's bottom: above every `bottomFloat` box showing and
+ * the bar a page docks at the bottom (`bottomBar`, the Plays room's inning strip, S202), with a gap, or 0
+ * (its own inset) when none shows.
  */
 function liftAboveFloats(): number
 {
-	let clear = 0;
+	let clear = bottomBarClearance();
 	for (const float of floats)
 	{
 		const box = float.getBoundingClientRect();
@@ -77,9 +79,9 @@ function liftAboveFloats(): number
  *
  * It is always mounted, hidden while it holds nothing, so a host unmounting mid-commit always has
  * somewhere to hand a playing clip. It sits above the update notice and the after-update notice
- * (`bottomFloat`), re-measured as boxes come and go or resize and as the window resizes, and the shell leaves
- * room after the footer (`CornerSpace`) so the footer's Live strip scrolls clear of it. Its z-index
- * matches the notices' (150): above the page, below Mantine's modals and drawers (200).
+ * (`bottomFloat`) and a docked bottom bar (`bottomBar`, S202), re-measured as boxes come and go or
+ * resize, as the bar moves and as the window resizes, and the shell leaves room after the footer
+ * (`CornerSpace`) so the footer's Live strip scrolls clear of it. Its z-index matches the notices' (150): above the page, below Mantine's modals and drawers (200).
  *
  * It sits last in the tab order. When a press put it there (the tool row's Mini player button, whose
  * own button goes with the dialog), each new `focusRequest` moves focus to its first control, so a
@@ -139,10 +141,13 @@ export function CornerPlayer({
 		};
 		measure();
 		listeners.add(measure);
+		// The docked bar moves as the page scrolls, and the notices with it: measure again each time.
+		const offBar = onBottomBar(measure);
 		window.addEventListener("resize", measure);
 		return () =>
 		{
 			listeners.delete(measure);
+			offBar();
 			sizes.disconnect();
 			window.removeEventListener("resize", measure);
 		};

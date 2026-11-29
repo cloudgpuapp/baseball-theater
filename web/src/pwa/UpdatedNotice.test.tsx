@@ -185,6 +185,16 @@ describe("the notice where the pointer can't aim (S193 AC 1)", () =>
 		expect(shown.style.right).toBe("16px");
 	});
 
+	it("S202 AC 2: the after-update notice floats 12px above a bar the page docks at the bottom (--bt-bottom-bar), its old 16px inset the floor", async () =>
+	{
+		serve();
+		updatedLoad();
+		renderShell();
+		const bottom = screen.getByTestId("after-update-notice").style.bottom;
+		expect(bottom).toContain("var(--bt-bottom-bar, 0px) + 12px");
+		expect(bottom).toContain("calc(16px + env(safe-area-inset-bottom, 0px))");
+	});
+
 	it("S193 AC 1: a game page at a tablet (medium) width shows the notice too, 24px from the edges", async () =>
 	{
 		serve();
