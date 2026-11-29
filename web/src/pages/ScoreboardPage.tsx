@@ -31,7 +31,8 @@ import { SectionHeading } from "../components/SectionHeading.js";
 
 /**
  * The grid width from which desktop draws three games across: where the longest team name (DIAMONDBACKS)
- * first fits beside the Win Probability slot, about a 1400px window (S108 AC 7; owner, 2026-11-29: "It
+ * first fits beside the Win Probability slot: a 1130px grid is a window of about 1402px, past the desktop rail
+ * (240px) and `main`'s padding (16px each side) (S108 AC 7; owner, 2026-11-29: "It
  * should not be 3 wide at that size" of the 1200px capture, then "~1400px, every name fits (Recommended)").
  */
 const THREE_ACROSS_FROM = "1130px";
