@@ -390,26 +390,28 @@ export type GameSnapshot = {
 	 * over (`playerOfTheGameExpected`), while BT still refreshes it (its ingest window, a cold read, a re-check), and only
 	 * until both sides are stored. Each side, once stored, is kept (`keepPlayerOfTheGame`): a later failed or slow request
 	 * never clears it. Absent until MLB names a pick BT has asked for (an older finished game that BT no longer refreshes
-	 * gets none here; filling those is #619's), and then the game is served as before.
+	 * gets one from the paced extras repair pass, `repairStoredExtras`, S260), and then the game is served as before.
 	 */
 	playerOfTheGame?: PlayerOfTheGame;
 	/**
-	 * What each team wore (S101), asked by ingest off the game fetch (`withAskedExtras`) while none is stored, when it
-	 * first stores the game, sees its status change, or writes a final game (`askedExtraDue`), so a live poll at an
-	 * unchanged status never asks again for a value settled before first pitch. Once stored it is kept
-	 * (`keepStoredExtras`): a later write that didn't ask, or whose ask failed or ran past its limit, never clears it.
-	 * Absent until MLB lists one BT has asked for, and then the game is served as before. A final game BT no longer
-	 * refreshes (past its re-check window, which the backfill skips as already stored) gets none here: #619's scope.
+	 * What each team wore (S101), asked by ingest after its write or response (S260: `storeExtrasAfterWrite`, a digest's
+	 * `askAfterResponse`, both through `askDueExtras`) while none is stored, when it first stores the game, sees its status
+	 * change, or writes a final game (`askedExtraDue`), so a live poll at an unchanged status never asks again for a value
+	 * settled before first pitch. Once stored it is kept (`keepStoredExtras`): a later write that didn't ask, or whose ask
+	 * failed or ran past its limit, never clears it. Absent until MLB lists one BT has asked for, and then the game is
+	 * served as before. A final game BT no longer refreshes (past its re-check window, which the backfill skips as already
+	 * stored) gets it from the paced extras repair pass (`repairStoredExtras`, S260).
 	 */
 	uniforms?: GameUniforms;
 	/**
 	 * The rules the game was played under (S100), in MLB's order: the strike zone its ABS challenges were judged against
 	 * (`strikeZoneTopFactor` and `strikeZoneBottomFactor` as a share of the batter's height, `strikeZoneWidth` in inches)
 	 * and its other settings (designated hitter, pitch timer, challenges…). Asked and kept as the uniforms are: by ingest
-	 * off the game fetch (`withAskedExtras`) while none is stored, when it first stores the game, sees its status change,
-	 * or writes a final game (`askedExtraDue`), and kept once stored (`keepStoredExtras`). Absent until MLB lists any BT
-	 * has asked for, and then the game is served as before. A final game BT no longer refreshes (past its re-check
-	 * window, which the backfill skips as already stored) gets none here: #619's scope.
+	 * after its write or response (`storeExtrasAfterWrite`, `askAfterResponse`, through `askDueExtras`) while none is
+	 * stored, when it first stores the game, sees its status change, or writes a final game (`askedExtraDue`), and kept
+	 * once stored (`keepStoredExtras`). Absent until MLB lists any BT has asked for, and then the game is served as
+	 * before. A final game BT no longer refreshes (past its re-check window, which the backfill skips as already stored)
+	 * gets them from the paced extras repair pass (`repairStoredExtras`, S260).
 	 */
 	ruleSettings?: GameRuleSetting[];
 	/**
