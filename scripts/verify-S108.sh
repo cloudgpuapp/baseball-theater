@@ -109,17 +109,20 @@ grep -q 'strokeDasharray' web/src/components/game/WinProbabilityCard.tsx && bad 
 # ADR-026's budget): that file must render WinProbabilityLine and call slotWinProbability in code, not a comment,
 # and GameRowSlot must load it.
 OCC=web/src/components/scoreboard/SlotWinProbability.tsx
+# Its readers end in `grep -E … >/dev/null`, never `grep -q`: under pipefail a `grep -q` that matches and exits early
+# can kill code_of's grep with SIGPIPE on a file bigger than one pipe write, so the pipeline fails at random (it failed
+# check 3 in S108's finishing run, and 27 of 300 runs on GameRowSlot.tsx).
 code_of() { grep -vE '^[[:space:]]*(//|/?\*)' "$1"; }
 if [ ! -f "$OCC" ]; then
 	bad 3 "$OCC (the Win Probability occupant) missing"
 else
-	code_of "$OCC" | grep -qE '<WinProbabilityLine\b' || bad 3 "$OCC does not draw through WinProbabilityLine"
-	code_of "$OCC" | grep -qE '\bslotWinProbability\(' || bad 3 "$OCC does not read slotWinProbability"
+	code_of "$OCC" | grep -E '<WinProbabilityLine\b' >/dev/null || bad 3 "$OCC does not draw through WinProbabilityLine"
+	code_of "$OCC" | grep -E '\bslotWinProbability\(' >/dev/null || bad 3 "$OCC does not read slotWinProbability"
 fi
 # Loaded lazily, never statically: a static import would put the occupant back in the entry bundle.
-code_of web/src/components/scoreboard/GameRowSlot.tsx | grep -qE '\blazy\(' || bad 3 "GameRowSlot does not load SlotWinProbability through lazy("
-code_of web/src/components/scoreboard/GameRowSlot.tsx | grep -qE 'import\("\./SlotWinProbability\.js"\)' || bad 3 "GameRowSlot does not import(\"./SlotWinProbability.js\") dynamically"
-code_of web/src/components/scoreboard/GameRowSlot.tsx | grep -vE '^[[:space:]]*import type\b' | grep -qE 'from "\./SlotWinProbability\.js"' && bad 3 "GameRowSlot imports SlotWinProbability statically (it belongs out of the entry bundle)"
+code_of web/src/components/scoreboard/GameRowSlot.tsx | grep -E '\blazy\(' >/dev/null || bad 3 "GameRowSlot does not load SlotWinProbability through lazy("
+code_of web/src/components/scoreboard/GameRowSlot.tsx | grep -E 'import\("\./SlotWinProbability\.js"\)' >/dev/null || bad 3 "GameRowSlot does not import(\"./SlotWinProbability.js\") dynamically"
+code_of web/src/components/scoreboard/GameRowSlot.tsx | grep -vE '^[[:space:]]*import type\b' | grep -E 'from "\./SlotWinProbability\.js"' >/dev/null && bad 3 "GameRowSlot imports SlotWinProbability statically (it belongs out of the entry bundle)"
 for name in "S108 AC 3 live" "S108 AC 3 final" "S108 AC 3 hidden live" "S108 AC 3 hidden final" "S108 AC 3 null final" "S108 AC 3 null live"; do
 	passed "$TMP/web.json" "$name\\b" || bad 3 "no passing web test named '$name'"
 done
@@ -198,9 +201,9 @@ done
 
 # --- Check 8 (AC 7): three across only from a 1130px grid, read from the grid's own width ---
 passed "$TMP/web.json" "S108 AC 7\\b" || bad 8 "no passing web test named 'S108 AC 7' (web/src/pages/ScoreboardPage.test.tsx: grid and skeleton at 1129px and 1130px)"
-code_of web/src/pages/ScoreboardPage.tsx | grep -qE '<SimpleGrid\b[^>]*\btype="container"' || bad 8 "the scoreboard grid is not a container query (SimpleGrid type=\"container\")"
-code_of web/src/components/ViewState.tsx | grep -qE '<SimpleGrid\b[^>]*\btype="container"[^>]*data-testid="skeleton-grid"' || bad 8 "the games skeleton's grid is not a container query (SimpleGrid type=\"container\")"
-code_of web/src/pages/ScoreboardPage.tsx | grep -qE '"1130px"' || bad 8 "ScoreboardPage.tsx names no 1130px breakpoint"
+code_of web/src/pages/ScoreboardPage.tsx | grep -E '<SimpleGrid\b[^>]*\btype="container"' >/dev/null || bad 8 "the scoreboard grid is not a container query (SimpleGrid type=\"container\")"
+code_of web/src/components/ViewState.tsx | grep -E '<SimpleGrid\b[^>]*\btype="container"[^>]*data-testid="skeleton-grid"' >/dev/null || bad 8 "the games skeleton's grid is not a container query (SimpleGrid type=\"container\")"
+code_of web/src/pages/ScoreboardPage.tsx | grep -E '"1130px"' >/dev/null || bad 8 "ScoreboardPage.tsx names no 1130px breakpoint"
 
 # --- Check 7: fence ---
 fence='^(web/src/|web/vitest\.config\.ts$|packages/domain/|functions/src/|functions/vitest\.config\.ts$|openapi/|docs/v3/backlog/|docs/v3/audit/|changelog\.d/S108\.md$|e2e/design/|docs/v3/design-checks/|\.size-limit\.json$|docs/v3/ARCHITECTURE\.md$|docs/v3/LAWS\.md$|tools/size-limit/size-limit\.test\.js$|scripts/verify-S108\.sh$)'
