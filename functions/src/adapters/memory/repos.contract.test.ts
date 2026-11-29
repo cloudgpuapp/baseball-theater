@@ -11,7 +11,8 @@ import {
 	DOWNLOADS_STORE, MAIL_STORE, personalDataStores,
 } from "../../services/personal-data.js";
 import {
-	describeClipEngagementContract, describeGameHighlightContract, describeExtrasRepairContract, describeGameRecheckContract, describeGameStateContract,
+	describeClipEngagementContract, describeGameActionsContract, describeGameHighlightContract,
+	describeExtrasRepairContract, describeGameRecheckContract, describeGameStateContract,
 	describeLateAsksMarkContract, describeOwedEdgePurgeContract,
 	describePersonalDataStoreContract, describePlayerIdContract, describeServedBaseContract,
 } from "../repository-contract.js";
@@ -61,6 +62,8 @@ describePlayerIdContract("InMemoryPlayerIdRepository", () => new InMemoryPlayerI
 
 // S174 AC 3: the clip counts' one contract, which the Postgres adapter runs on PGlite too.
 describeGameHighlightContract("S174 AC 4 InMemoryGameRepository", () => new InMemoryGameRepository(), contractGame);
+// S266 AC 5: an at-bat's actions survive the in-memory double's writes, as they do Postgres's.
+describeGameActionsContract("S266 AC 5 InMemoryGameRepository", () => new InMemoryGameRepository(), contractGame);
 describeClipEngagementContract("S174 AC 3 InMemoryClipEngagementRepository", () => new InMemoryClipEngagementRepository());
 
 type RegistryDeps = {
