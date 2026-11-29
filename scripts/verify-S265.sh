@@ -18,10 +18,10 @@ source "$(dirname "$0")/lib/checks.sh"
 
 check 1 "a shell-scoreboard amendment headed '(S265)' quotes the owner ('The Dodgers game is taller for some reason', 'Matches; amend the frame'), has **Adds:**, **Overrides:**, **Repeals:** and the sections ## Frames, ## Heights, ## Components, ## Decisions, ## Open questions, ## Ratification and ## Manifest, and says it is a draft until the owner ratifies it"
 check 2 "its ## Frames draws the live card (LAD–SD, Bot 7) with its status on the R H E line at mobile, medium and desktop (scoreboard-card-height-{mobile,medium,desktop}.png, each listed, paired and present), and every PNG it adds is listed"
-check 3 "its ## Heights table gives, for each of the three frames, the live card's and the final card's height measured on the exported PNG, and they are equal (and, where python3 has PIL, the PNG measures the same)"
+check 3 "its ## Heights table gives, for each of the three frames, the live, final and scheduled cards' heights measured on the exported PNG, and all three are equal (the owner, 2026-11-29: \"Make it 126px too\"; where python3 has PIL, the PNG measures the same)"
 check 4 "the game card is one component: ## Components names the 'Rich Scoreboard Module' component set (207:1983) with its Live, Final and Scheduled variants placed as instances, says no copy of the card was found or which copies were swapped, and names the frames its edit reaches"
 check 5 "a ## Supersedes section names A7's three frames by path (amendments/scoreboard-slot-winprob-mobile.png, -medium.png, -desktop.png), and every .png path it names is a file under docs/v3/visual/"
-check 6 "ratified by the owner, quoted: its ## Ratification has a 'Go-ahead: \"…\"' line (rule 18; never written without the owner's words), and its ## Manifest hashes exactly its own PNGs"
+check 6 "ratified by the owner, quoted: its ## Ratification has the line 'Go-ahead: \"Ratify it\"' (the owner's words, 2026-11-29; rule 18), records the scheduled-card answer 'Make it 126px too', no longer calls itself a draft, and its ## Manifest hashes exactly its own PNGs"
 check 7 "S265's snapshot records Status done (story_snapshot_status)"
 check 8 "no sealed file changed: shell-scoreboard's RATIFIED.md and its PNGs, the other amendments and the PNGs their manifests seal"
 check 9 "S265 changed no file outside its fence (shell-scoreboard amendments, docs/v3/VISUAL-DESIGN.md, docs/v3/backlog/, docs/v3/audit/, changelog.d/, plus creating scripts/verify-S265.sh) and nothing else under scripts/ or test/"
@@ -106,15 +106,17 @@ else
 		fi
 		live=$(awk -F'|' '{gsub(/[^0-9]/,"",$3); print $3}' <<<"$row")
 		final=$(awk -F'|' '{gsub(/[^0-9]/,"",$4); print $4}' <<<"$row")
-		[ -n "$live" ] && [ -n "$final" ] || {
-			bad 3 "## Heights row for $f has no live and final heights"
+		sched=$(awk -F'|' '{gsub(/[^0-9]/,"",$5); print $5}' <<<"$row")
+		[ -n "$live" ] && [ -n "$final" ] && [ -n "$sched" ] || {
+			bad 3 "## Heights row for $f has no live, final and scheduled heights"
 			continue
 		}
-		[ "$live" = "$final" ] || bad 3 "$f: live card ${live}px, final card ${final}px"
+		[ "$live" = "$final" ] && [ "$sched" = "$final" ] || bad 3 "$f: live card ${live}px, final card ${final}px, scheduled card ${sched}px"
 		# Measure the PNG itself when python3 with PIL is here (it is optional, so CI without it still
 		# grades the table): in a column 4px inside a card's left edge, each card is a run of pixels that
 		# differ from the page's ground. Card columns are where A7's frames, which these copy, place them:
-		# mobile stacks final then live in one column; medium and desktop put final left, live right.
+		# mobile stacks final, live, scheduled in one column; medium and desktop put final left, live
+		# right, and scheduled left in the second row.
 		[ -f "$DIR/$f" ] || continue
 		python3 -I -c 'import PIL' 2>/dev/null || continue
 		measured=$(python3 -I - "$DIR/$f" "$w" <<'PY'
@@ -134,16 +136,18 @@ def runs(x, y0=130, y1=560):
             out.append(y - start)
             start = None
     return out
-cols = {"mobile": (20, 20, 1), "medium": (20, 394, 0), "desktop": (260, 634, 0)}[width]
-final = runs(cols[0])[0]
+cols = {"mobile": (20, 20, 1, 2), "medium": (20, 394, 0, 1), "desktop": (260, 634, 0, 1)}[width]
+left = runs(cols[0])
+final = left[0]
 live = runs(cols[1])[cols[2]]
-print(live, final)
+sched = left[cols[3]]
+print(live, final, sched)
 PY
 		) || {
 			bad 3 "$f: could not measure its cards"
 			continue
 		}
-		[ "$measured" = "$live $final" ] || bad 3 "$f: measured live and final ${measured// /px, }px, the ## Heights row says ${live}px, ${final}px"
+		[ "$measured" = "$live $final $sched" ] || bad 3 "$f: measured live, final and scheduled ${measured// /px, }px, the ## Heights row says ${live}px, ${final}px, ${sched}px"
 	done
 
 	# --- Check 4: one component set, placed as instances -------------------------------------------------
@@ -171,7 +175,9 @@ PY
 
 	# --- Check 6: ratified in the owner's words, manifest ------------------------------------------------
 	rat=$(section "$A" Ratification)
-	hasre "$rat" '^Go-ahead:[[:space:]]*".+"' || bad 6 "## Ratification has no quoted 'Go-ahead: \"…\"' line (the owner has not ratified it)"
+	hasre "$rat" '^Go-ahead: "Ratify it"$' || bad 6 "## Ratification has no line 'Go-ahead: \"Ratify it\"', the owner's words"
+	has "$body" 'Make it 126px too' || bad 6 "$A does not record the owner's answer 'Make it 126px too'"
+	hasre "$body" '\*\*Draft|not (yet )?ratified' && bad 6 "$A still calls itself a draft"
 	manifest=$(section "$A" Manifest | grep -E '^[0-9a-f]{64}  ')
 	want=$(own_frames | sort)
 	got=$(printf '%s\n' "$manifest" | sed -E 's/^[0-9a-f]{64}  //' | sed '/^$/d' | sort)
