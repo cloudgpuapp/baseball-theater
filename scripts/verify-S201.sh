@@ -8,6 +8,8 @@
 # the next free number) and ratified by the owner (rule 18). A design story writes no code.
 # Contract: frame note 00, "Verify-script contract". No network. No writes outside /tmp. Does its own
 # checking (never `pnpm verify`).
+# Every match reads a here-string (`grep -q … <<<"$x"`), never `… | grep -q`: under pipefail an early-exiting
+# grep -q gives the writer SIGPIPE, so a present match could report as missing (S201 pre-PR review).
 
 set -uo pipefail
 cd "$(dirname "$0")/.."
@@ -54,7 +56,7 @@ own_frames() {
 		other=0
 		for a in "$DIR"/A[0-9]*.md; do
 			[ "$a" = "$A" ] && continue
-			section "$a" Manifest | grep -qE "^[0-9a-f]{64}  $f\$" && other=1
+			grep -qE "^[0-9a-f]{64}  $f\$" <<<"$(section "$a" Manifest)" && other=1
 		done
 		[ "$other" = 0 ] && echo "$f"
 	done
@@ -63,12 +65,22 @@ own_frames() {
 # --- Check 1: AC 1's owner answer ---------------------------------------------------------------------
 node scripts/backlog-vault/text-records.ts newest S201 >"$TMP/story.md" 2>/dev/null || bad 1 "no text record for S201"
 grep -E '^\*\*Owner answer:\*\*' "$TMP/story.md" >"$TMP/answers.txt"
-grep -E 'Live' "$TMP/answers.txt" | grep -iE 'pitch' | grep -qE '"[^"]+"' ||
+ac1=$(grep -E 'Live' "$TMP/answers.txt" | grep -iE 'pitch')
+grep -qE '"[^"]+"' <<<"$ac1" ||
 	bad 1 "S201's story text has no **Owner answer:** line naming Live and the pitch view with the owner's words quoted"
+# The chosen options themselves, so a line quoting only the questions doesn't pass (AC 1, and A9's open
+# question 3, which the owner answered after AC 1's Live answer left Live's layout open).
+for o in "Keep it, end unchosen" "Every pitch's flight" "Live keeps the newest open" "Same layout as Plays" "Stay on theirs"; do
+	grep -qF "$o" "$TMP/answers.txt" || bad 1 "no **Owner answer:** line records the owner's choice \"$o\""
+done
 
 # --- Check 2: AC 2's owner answer ---------------------------------------------------------------------
 [ "$(grep -c . "$TMP/answers.txt")" -ge 2 ] || bad 2 "S201's story text has fewer than two **Owner answer:** lines"
-grep -iE 'scor' "$TMP/answers.txt" | grep -iE 'runs?' | grep -vE 'Live' | grep -qE '"[^"]+"' ||
+ac2=$(grep -iE 'scor' "$TMP/answers.txt" | grep -iE 'runs?' | grep -vE 'Live')
+for o in "Show it" "Right side of the row" "Its own row"; do
+	grep -qF "$o" <<<"$ac2" || bad 2 "AC 2's **Owner answer:** line does not record the owner's choice \"$o\""
+done
+grep -qE '"[^"]+"' <<<"$ac2" ||
 	bad 2 "S201's story text has no **Owner answer:** line (apart from AC 1's) on scoring plays' runs with the owner's words quoted"
 
 A=$(grep -lE '^# A[0-9]+ .*\(S201\)$' "$DIR"/A[0-9]*.md 2>/dev/null | head -1)
@@ -91,58 +103,58 @@ else
 	for kind in plays-innings plays-innings-hidden plays-scoring-grouped plays-scoring-grouped-hidden plays-atbat plays-atbat-pitch live-newpitch; do
 		for w in mobile medium desktop; do
 			f="$kind-$w.png"
-			echo "$frames_table" | grep -qE "^\| \`$f\` \| $w \|" || bad 3 "## Frames has no \`$f\` row paired with $w"
+			grep -qE "^\| \`$f\` \| $w \|" <<<"$frames_table" || bad 3 "## Frames has no \`$f\` row paired with $w"
 			[ -f "$DIR/$f" ] || bad 3 "frame $f is missing"
 		done
 	done
 	for f in $(own_frames); do
-		echo "$frames_table" | grep -qF "\`$f\`" || bad 3 "$f is not listed in ## Frames"
+		grep -qF "\`$f\`" <<<"$frames_table" || bad 3 "$f is not listed in ## Frames"
 	done
 	for l in "The line score" "The inning picker" "Runs" "The play row" "The opened at-bat" "The Live room" "Hide Scores"; do
 		[ -n "$(rule "$l")" ] || bad 3 "## Rules has no '- **$l:**' bullet"
 	done
 	# (a) the line score and the inning picker
 	ls_rule=$(rule "The line score")
-	echo "$ls_rule" | grep -qiE 'column' && echo "$ls_rule" | grep -qiE 'select' ||
+	grep -qiE 'column' <<<"$ls_rule" && grep -qiE 'select' <<<"$ls_rule" ||
 		bad 3 "The line score: does not say each inning's column selects that inning"
-	echo "$ls_rule" | grep -qiE 'marked|mark' || bad 3 "The line score: does not say how the selected inning is marked in it"
-	echo "$ls_rule" | grep -qF 'baseball.theater' || bad 3 "The line score: does not say what it took from the live baseball.theater's spacing"
+	grep -qiE 'marked|mark' <<<"$ls_rule" || bad 3 "The line score: does not say how the selected inning is marked in it"
+	grep -qF 'baseball.theater' <<<"$ls_rule" || bad 3 "The line score: does not say what it took from the live baseball.theater's spacing"
 	grep -qF 'amount of width it requires' "$A" ||
 		bad 3 "$A does not say whether it supersedes the owner's 2026-10-29 'only take up the amount of width it requires' line score rule"
 	ip=$(rule "The inning picker")
-	echo "$ip" | grep -qiE 'left' && echo "$ip" | grep -qiE 'desktop' || bad 3 "The inning picker: does not dock it on the left at desktop"
-	echo "$ip" | grep -qiE 'mobile' && echo "$ip" | grep -qiE 'bottom|top' || bad 3 "The inning picker: does not dock it at the bottom or top at mobile"
-	echo "$ip" | grep -qiE 'because|so that|why' || bad 3 "The inning picker: does not say why it picks the mobile edge it does"
-	echo "$ip" | grep -qF 'Runs' || bad 3 "The inning picker: does not keep Runs in it"
+	grep -qiE 'left' <<<"$ip" && grep -qiE 'desktop' <<<"$ip" || bad 3 "The inning picker: does not dock it on the left at desktop"
+	grep -qiE 'mobile' <<<"$ip" && grep -qiE 'bottom|top' <<<"$ip" || bad 3 "The inning picker: does not dock it at the bottom or top at mobile"
+	grep -qiE 'because|so that|why' <<<"$ip" || bad 3 "The inning picker: does not say why it picks the mobile edge it does"
+	grep -qF 'Runs' <<<"$ip" || bad 3 "The inning picker: does not keep Runs in it"
 	# (b) Runs and the play row
 	runs=$(rule "Runs")
-	echo "$runs" | grep -qE '(Top|Bottom) [0-9]+ · [A-Z]' || bad 3 "Runs: has no half-inning header example such as 'Top 4 · Chicago Cubs'"
-	echo "$runs" | grep -qiE 'batting team' || bad 3 "Runs: does not say the header names the batting team"
+	grep -qE '(Top|Bottom) [0-9]+ · [A-Z]' <<<"$runs" || bad 3 "Runs: has no half-inning header example such as 'Top 4 · Chicago Cubs'"
+	grep -qiE 'batting team' <<<"$runs" || bad 3 "Runs: does not say the header names the batting team"
 	pr=$(rule "The play row")
-	echo "$pr" | grep -qF 'event' && echo "$pr" | grep -qiE 'title' || bad 3 "The play row: does not make MLB's event the title"
-	echo "$pr" | grep -qiE 'description' && echo "$pr" | grep -qiE 'in full' || bad 3 "The play row: does not make MLB's description in full the subtitle"
-	echo "$pr" | grep -qiE 'out of room|not enough room|room' || bad 3 "The play row: does not say names are shortened only when the row is out of room"
-	echo "$pr" | grep -qiE 'inning view' && echo "$pr" | grep -qF 'Runs' || bad 3 "The play row: does not say it is the row of the inning view and of Runs alike"
-	echo "$pr" | grep -qiE 'closed' || bad 3 "The play row: does not say the closed row shows the description"
+	grep -qF 'event' <<<"$pr" && grep -qiE 'title' <<<"$pr" || bad 3 "The play row: does not make MLB's event the title"
+	grep -qiE 'description' <<<"$pr" && grep -qiE 'in full' <<<"$pr" || bad 3 "The play row: does not make MLB's description in full the subtitle"
+	grep -qiE 'out of room|not enough room|room' <<<"$pr" || bad 3 "The play row: does not say names are shortened only when the row is out of room"
+	grep -qiE 'inning view' <<<"$pr" && grep -qF 'Runs' <<<"$pr" || bad 3 "The play row: does not say it is the row of the inning view and of Runs alike"
+	grep -qiE 'closed' <<<"$pr" || bad 3 "The play row: does not say the closed row shows the description"
 	# (c) the opened at-bat and Live
 	ab=$(rule "The opened at-bat")
-	echo "$ab" | grep -qiE 'no pitch' || bad 3 "The opened at-bat: does not open with no pitch chosen"
-	echo "$ab" | grep -qiE 'dim' || bad 3 "The opened at-bat: does not dim the other pitches when one is chosen"
-	echo "$ab" | grep -qiE 'side and top' && echo "$ab" | grep -qiE 'one view|together' || bad 3 "The opened at-bat: does not make the side and top views one view that opens together"
-	echo "$ab" | grep -qiE 'right' && echo "$ab" | grep -qiE 'desktop' || bad 3 "The opened at-bat: does not put the pitch list on the right at desktop"
-	echo "$ab" | grep -qiE 'height' || bad 3 "The opened at-bat: does not say choosing a pitch doesn't change its height"
-	echo "$ab" | grep -qiE 'replay' || bad 3 "The opened at-bat: does not say what the opening replay does (AC 1's answer)"
-	echo "$ab" | grep -qiE 'mobile' && echo "$ab" | grep -qiE 'order' || bad 3 "The opened at-bat: does not give the order at mobile"
-	rule "The Live room" | grep -qiE 'new (live )?pitch' || bad 3 "The Live room: does not say what a new live pitch does"
-	rule "Hide Scores" | grep -qF 'A3' || bad 3 "Hide Scores: does not say how game-rooms A3's Hide Scores applies"
+	grep -qiE 'no pitch' <<<"$ab" || bad 3 "The opened at-bat: does not open with no pitch chosen"
+	grep -qiE 'dim' <<<"$ab" || bad 3 "The opened at-bat: does not dim the other pitches when one is chosen"
+	grep -qiE 'side and top' <<<"$ab" && grep -qiE 'one view|together' <<<"$ab" || bad 3 "The opened at-bat: does not make the side and top views one view that opens together"
+	grep -qiE 'right' <<<"$ab" && grep -qiE 'desktop' <<<"$ab" || bad 3 "The opened at-bat: does not put the pitch list on the right at desktop"
+	grep -qiE 'height' <<<"$ab" || bad 3 "The opened at-bat: does not say choosing a pitch doesn't change its height"
+	grep -qiE 'replay' <<<"$ab" || bad 3 "The opened at-bat: does not say what the opening replay does (AC 1's answer)"
+	grep -qiE 'mobile' <<<"$ab" && grep -qiE 'order' <<<"$ab" || bad 3 "The opened at-bat: does not give the order at mobile"
+	grep -qiE 'new (live )?pitch' <<<"$(rule "The Live room")" || bad 3 "The Live room: does not say what a new live pitch does"
+	grep -qF 'A3' <<<"$(rule "Hide Scores")" || bad 3 "Hide Scores: does not say how game-rooms A3's Hide Scores applies"
 
 	# --- Check 4: components -------------------------------------------------------------------------
 	cs=$(section "$A" Components)
-	echo "$cs" | grep -qiE 'instance' || bad 4 "## Components does not say the shared pieces are placed as instances"
+	grep -qiE 'instance' <<<"$cs" || bad 4 "## Components does not say the shared pieces are placed as instances"
 	for p in "line score" "inning picker" "play row" "pitch view"; do
-		echo "$cs" | grep -qiF "$p" || bad 4 "## Components does not name the $p"
+		grep -qiF "$p" <<<"$cs" || bad 4 "## Components does not name the $p"
 	done
-	echo "$cs" | grep -qiF 'line score' && echo "$cs" | grep -qF 'Box' || bad 4 "## Components does not say the line score is shared with the Box room's frames"
+	grep -qiF 'line score' <<<"$cs" && grep -qF 'Box' <<<"$cs" || bad 4 "## Components does not say the line score is shared with the Box room's frames"
 	grep -qiE 'live (Figma )?file is (never|not) evidence' "$A" || bad 4 "$A does not say the live file is never evidence of what is ratified"
 
 	# --- Check 5: ratified, quoted, manifest ---------------------------------------------------------
@@ -155,7 +167,7 @@ else
 		[ "$(echo "$oq" | grep -cE '^[0-9]+\. ')" -gt 0 ] || bad 5 "## Open questions is neither 'None.' nor a numbered list"
 		while IFS= read -r q; do
 			[ -z "$q" ] && continue
-			echo "$q" | grep -qE '\*\*Answered [0-9]{4}-[0-9]{2}-[0-9]{2}:\*\* \*".+"\*' ||
+			grep -qE '\*\*Answered [0-9]{4}-[0-9]{2}-[0-9]{2}:\*\* \*".+"\*' <<<"$q" ||
 				bad 5 "unanswered or unquoted: $(echo "$q" | cut -c1-60)…"
 		done <<<"$(echo "$oq" | grep -E '^[0-9]+\. ')"
 	fi
@@ -180,7 +192,7 @@ else
 		bad 6 "$A has no **Supersedes:** section"
 	else
 		for n in plays-mobile.png plays-medium.png plays-desktop.png plays-scoring-mobile.png plays-opened-desktop.png "floats at the right edge" "batter — result" "mobile width"; do
-			echo "$sup" | grep -qF "$n" || bad 6 "**Supersedes:** does not name '$n'"
+			grep -qF "$n" <<<"$sup" || bad 6 "**Supersedes:** does not name '$n'"
 		done
 	fi
 fi
