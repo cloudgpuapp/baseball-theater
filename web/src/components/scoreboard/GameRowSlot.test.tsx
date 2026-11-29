@@ -30,7 +30,9 @@ import { DEV_SIGN_IN_TOKEN } from "../../session/session.js";
 import { SessionProvider } from "../../session/SessionProvider.js";
 import { setSessionToken } from "../../session/token.js";
 import { SettingsSync } from "../../settings/SettingsSync.js";
-import { resetSettings } from "../../settings/store.js";
+import {
+	resetSettings, setGameRowSlot, setHideScores,
+} from "../../settings/store.js";
 import { clearPersonalData } from "../../storage/storage.js";
 import { jsonResponse } from "../../test/jsonResponse.js";
 import { DEV_ACCOUNT } from "../../test/meApi.js";
@@ -54,15 +56,33 @@ const GAMES: Record<"final" | "live" | "pregame", ScoreboardGame> = {
 	pregame: MOMENTS.pregame,
 };
 
-function renderSlot(game: ScoreboardGame, setting: Setting)
+function renderSlot(game: ScoreboardGame, setting: Setting, scoresHidden = false)
 {
 	return render(
 		<MantineProvider>
 			<MemoryRouter>
-				<GameRowSlot game={game} setting={setting} />
+				<GameRowSlot game={game} setting={setting} scoresHidden={scoresHidden} />
 			</MemoryRouter>
 		</MantineProvider>,
 	);
+}
+
+/** `game` carrying S161's line: the home team's chance after each at-bat, the last one current. */
+function withLine(game: ScoreboardGame, home: number[]): ScoreboardGame
+{
+	return {
+		...game,
+		winProbability: {
+			points: home,
+			current: home.at(-1)!,
+		},
+	};
+}
+
+/** The y of the last point of an SVG path (`M x,y L x,y …`). */
+function lastY(path: Element): number
+{
+	return Number(path.getAttribute("d")!.trim().split(/[ML]/).at(-1)!.split(",")[1]);
 }
 
 afterEach(() =>
@@ -125,12 +145,164 @@ describe("GameRowSlot Room Menu (S67)", () =>
 	});
 });
 
+describe("GameRowSlot Win Probability (S108, shell-scoreboard A7)", () =>
+{
+	it("S108 AC 2 scheduled: with Win Probability chosen a scheduled row has both probables in its body and no slot box", async () =>
+	{
+		vi.stubGlobal("fetch", vi.fn(async () =>
+		{
+			throw new Error("offline");
+		}));
+		await setGameRowSlot("winProbability");
+		// A line on the payload changes nothing before first pitch.
+		render(
+			<MantineProvider>
+				<MemoryRouter>
+					<ScoreboardModule game={withLine(GAMES.pregame, [50])} />
+				</MemoryRouter>
+			</MantineProvider>,
+		);
+		const card = screen.getByTestId("scoreboard-module");
+		expect(card).toHaveAttribute("data-phase", "pregame");
+		expect(within(card).queryByTestId("game-row-slot")).toBeNull();
+		expect(within(card).getByTestId("game-row-slot-space")).toBeInTheDocument();
+		expect(within(card).getAllByTestId("row-probable").map((cell) => cell.querySelector("p")?.textContent)).toEqual(["J. Assad (R)", "R. Gusto (R)"]);
+	});
+
+	it("S108 AC 3 live: the line so far rising toward the away team, each team's chance beside its name, no other text", async () =>
+	{
+		// The home team's chance falls to 22, so the away team's line ends at 78, above the 50% line.
+		renderSlot(withLine(GAMES.live, [50, 44, 30, 22]), "winProbability");
+		// The occupant loads lazily (ADR-026): wait for it.
+		await screen.findByTestId("slot-win-probability");
+		const slot = screen.getByTestId("game-row-slot");
+		expect(slot).toHaveAttribute("data-occupant", "winProbability");
+		expect(within(slot).getByTestId("slot-win-probability-away").textContent).toBe("CHC 78%");
+		expect(within(slot).getByTestId("slot-win-probability-home").textContent).toBe("MIA 22%");
+		// The away label above the line, the home label below it.
+		const away = within(slot).getByTestId("slot-win-probability-away");
+		const chart = within(slot).getByTestId("slot-win-probability-chart");
+		const home = within(slot).getByTestId("slot-win-probability-home");
+		expect(away.compareDocumentPosition(chart) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+		expect(chart.compareDocumentPosition(home) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+		const line = within(slot).getByTestId("slot-win-probability-line");
+		expect(line).toHaveAttribute("data-points", "4");
+		const midline = Number(within(slot).getByTestId("slot-win-probability-midline").getAttribute("y1"));
+		expect(lastY(line)).toBeLessThan(midline);
+		expect(within(slot).getByTestId("slot-win-probability-area")).toBeInTheDocument();
+		expect(slot.textContent).toBe("CHC 78%MIA 22%");
+	});
+
+	it("S108 AC 3 live: an away chance under 50 ends the line under the 50% line", async () =>
+	{
+		renderSlot(withLine(GAMES.live, [50, 70]), "winProbability");
+		// The occupant loads lazily (ADR-026): wait for it.
+		await screen.findByTestId("slot-win-probability");
+		const slot = screen.getByTestId("game-row-slot");
+		const midline = Number(within(slot).getByTestId("slot-win-probability-midline").getAttribute("y1"));
+		expect(lastY(within(slot).getByTestId("slot-win-probability-line"))).toBeGreaterThan(midline);
+		expect(within(slot).getByTestId("slot-win-probability-away").textContent).toBe("CHC 30%");
+	});
+
+	it("S108 AC 3 final: the whole game's line with the names only, no % anywhere", async () =>
+	{
+		renderSlot(withLine(GAMES.final, [50, 62, 81, 100]), "winProbability");
+		// The occupant loads lazily (ADR-026): wait for it.
+		await screen.findByTestId("slot-win-probability");
+		const slot = screen.getByTestId("game-row-slot");
+		expect(slot).toHaveAttribute("data-occupant", "winProbability");
+		expect(within(slot).getByTestId("slot-win-probability-line")).toHaveAttribute("data-points", "4");
+		expect(within(slot).getByTestId("slot-win-probability-away").textContent).toBe("SF");
+		expect(within(slot).getByTestId("slot-win-probability-home").textContent).toBe("NYM");
+		expect(slot.textContent).toBe("SFNYM");
+		expect(slot.textContent).not.toContain("%");
+	});
+
+	it("S108 AC 3 hidden live: both names stay, each chance reads –, and Hidden with scores stands where the line was", async () =>
+	{
+		renderSlot(withLine(GAMES.live, [50, 22]), "winProbability", true);
+		// The occupant loads lazily (ADR-026): wait for it.
+		await screen.findByTestId("slot-win-probability");
+		const slot = screen.getByTestId("game-row-slot");
+		expect(within(slot).getByTestId("slot-win-probability-away").textContent).toBe("CHC –");
+		expect(within(slot).getByTestId("slot-win-probability-home").textContent).toBe("MIA –");
+		expect(within(slot).getAllByTestId("hidden-score")).toHaveLength(2);
+		expect(within(slot).getByText("Hidden with scores")).toBeInTheDocument();
+		expect(within(slot).queryByTestId("slot-win-probability-chart")).toBeNull();
+		expect(slot.textContent).not.toContain("%");
+	});
+
+	it("S108 AC 3 hidden final: both names stay and Hidden with scores stands where the line was", async () =>
+	{
+		renderSlot(withLine(GAMES.final, [50, 81]), "winProbability", true);
+		// The occupant loads lazily (ADR-026): wait for it.
+		await screen.findByTestId("slot-win-probability");
+		const slot = screen.getByTestId("game-row-slot");
+		expect(within(slot).getByTestId("slot-win-probability-away").textContent).toBe("SF");
+		expect(within(slot).getByTestId("slot-win-probability-home").textContent).toBe("NYM");
+		expect(within(slot).getByText("Hidden with scores")).toBeInTheDocument();
+		expect(within(slot).queryByTestId("slot-win-probability-chart")).toBeNull();
+	});
+
+	it("S108 AC 3 hidden module: with Hide Scores on, the scoreboard row hands it to the occupant, so each chance reads –", async () =>
+	{
+		vi.stubGlobal("fetch", vi.fn(async () =>
+		{
+			throw new Error("offline");
+		}));
+		await setGameRowSlot("winProbability");
+		await setHideScores(true);
+		render(
+			<MantineProvider>
+				<MemoryRouter>
+					<ScoreboardModule game={withLine(GAMES.live, [50, 22])} />
+				</MemoryRouter>
+			</MantineProvider>,
+		);
+		// The occupant loads lazily (ADR-026): wait for it.
+		await screen.findByTestId("slot-win-probability");
+		const slot = screen.getByTestId("game-row-slot");
+		expect(within(slot).getByTestId("slot-win-probability-away").textContent).toBe("CHC –");
+		expect(within(slot).getByTestId("slot-win-probability-home").textContent).toBe("MIA –");
+		expect(within(slot).getByText("Hidden with scores")).toBeInTheDocument();
+		expect(slot.textContent).not.toContain("%");
+	});
+
+	it("S108 AC 3 null final: a final with no line shows its pitchers of record (Status instead)", () =>
+	{
+		renderSlot({
+			...GAMES.final,
+			winProbability: null,
+		}, "winProbability");
+		expect(screen.getByTestId("game-row-slot")).toHaveAttribute("data-occupant", "pitchersOfRecord");
+		expect(within(screen.getByTestId("slot-pitchers")).getByText("W: A. Molina")).toBeInTheDocument();
+		cleanup();
+		// A row cached before S161 has no winProbability key at all: the same fallback.
+		const { winProbability: _absent, ...cached } = GAMES.final;
+		renderSlot(cached, "winProbability");
+		expect(screen.getByTestId("game-row-slot")).toHaveAttribute("data-occupant", "pitchersOfRecord");
+	});
+
+	it("S108 AC 3 null live: a live game with no line shows its count (Status instead)", () =>
+	{
+		renderSlot({
+			...GAMES.live,
+			winProbability: null,
+		}, "winProbability");
+		expect(screen.getByTestId("game-row-slot")).toHaveAttribute("data-occupant", "count");
+		expect(within(screen.getByTestId("slot-count")).getByText("2-2, 2 out")).toBeInTheDocument();
+	});
+});
+
 describe("Game-Row Slot setting (S67)", () =>
 {
-	it("setting: Status (default) and Room Menu only; choosing Room Menu re-renders the mounted scoreboard and saves to the account", async () =>
+	/** The scoreboard for `games` beside the Settings page, signed in; returns the account's PUTs and stored document. */
+	function renderScoreboardAndSettings(games: ScoreboardGame[])
 	{
-		let stored: AccountSettings = DEFAULT_SETTINGS;
-		const puts: AccountSettings[] = [];
+		const account = {
+			stored: DEFAULT_SETTINGS,
+			puts: [] as AccountSettings[],
+		};
 		vi.stubGlobal("fetch", vi.fn(async (request: Request) =>
 		{
 			const { pathname } = new URL(request.url);
@@ -145,7 +317,7 @@ describe("Game-Row Slot setting (S67)", () =>
 			});
 			if (pathname === "/api/v1/schedule") return jsonResponse({
 				...SCHEDULE,
-				games: [GAMES.final],
+				games,
 				fetchedAt: "2026-09-05T20:57:20.000Z",
 				windowMode: "cache",
 				version: 1,
@@ -154,10 +326,10 @@ describe("Game-Row Slot setting (S67)", () =>
 			if (request.method === "PUT")
 			{
 				const body = await request.json() as AccountSettings;
-				puts.push(body);
-				if (body.version > stored.version) stored = body;
+				account.puts.push(body);
+				if (body.version > account.stored.version) account.stored = body;
 			}
-			return jsonResponse(stored);
+			return jsonResponse(account.stored);
 		}));
 		setSessionToken(DEV_SIGN_IN_TOKEN);
 		render(
@@ -175,13 +347,36 @@ describe("Game-Row Slot setting (S67)", () =>
 				</QueryClientProvider>
 			</MantineProvider>,
 		);
+		return account;
+	}
+
+	it("S108 AC 1: Win Probability is offered third, labeled as the Settings frame lists it; choosing it re-renders the mounted scoreboard and saves to the account", async () =>
+	{
+		const account = renderScoreboardAndSettings([withLine(GAMES.final, [50, 60, 72])]);
+		expect(await screen.findByTestId("game-row-slot")).toHaveAttribute("data-occupant", "pitchersOfRecord");
+		const group = within(screen.getByRole("radiogroup", {
+			name: "Game-Row Slot",
+		}));
+		expect(group.getAllByRole("radio").map((r) => r.getAttribute("value"))).toEqual(["status", "roomMenu", "winProbability"]);
+		expect(group.getAllByRole("radio").map((r) => r.closest(".mantine-Radio-root")?.textContent)).toEqual(["Status", "Room Menu", "Win Probability"]);
+		await userEvent.click(group.getByRole("radio", {
+			name: "Win Probability",
+		}));
+		expect(screen.getByTestId("game-row-slot")).toHaveAttribute("data-occupant", "winProbability");
+		await waitFor(() => expect(account.puts.at(-1)?.gameRowSlot).toBe("winProbability"));
+		expect(account.stored.gameRowSlot).toBe("winProbability");
+	});
+
+	it("setting: Status (default), Room Menu and Win Probability; choosing Room Menu re-renders the mounted scoreboard and saves to the account", async () =>
+	{
+		const account = renderScoreboardAndSettings([GAMES.final]);
 		const slot = await screen.findByTestId("game-row-slot");
 		expect(slot).toHaveAttribute("data-occupant", "pitchersOfRecord");
 
 		const group = within(screen.getByRole("radiogroup", {
 			name: "Game-Row Slot",
 		}));
-		expect(group.getAllByRole("radio").map((r) => r.getAttribute("value"))).toEqual(["status", "roomMenu"]);
+		expect(group.getAllByRole("radio").map((r) => r.getAttribute("value"))).toEqual(["status", "roomMenu", "winProbability"]);
 		expect(group.getByRole("radio", {
 			name: "Status",
 		})).toBeChecked();
@@ -190,8 +385,8 @@ describe("Game-Row Slot setting (S67)", () =>
 			name: "Room Menu",
 		}));
 		expect(screen.getByTestId("game-row-slot")).toHaveAttribute("data-occupant", "roomMenu");
-		await waitFor(() => expect(puts.at(-1)?.gameRowSlot).toBe("roomMenu"));
-		expect(stored.gameRowSlot).toBe("roomMenu");
+		await waitFor(() => expect(account.puts.at(-1)?.gameRowSlot).toBe("roomMenu"));
+		expect(account.stored.gameRowSlot).toBe("roomMenu");
 	});
 });
 

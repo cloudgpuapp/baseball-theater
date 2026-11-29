@@ -590,7 +590,7 @@ export interface components {
             text: string;
         };
         /** @enum {string} */
-        GameRowSlot: "status" | "roomMenu";
+        GameRowSlot: "status" | "roomMenu" | "winProbability";
         /** @description One rule a game was played under (S100), from MLB's `ruleSettings`: its stable `name` (`strikeZoneTopFactor`), MLB's `label` ("Strike Zone Top") and description, its value and the unit to read the value in. */
         GameRuleSetting: {
             description: string;

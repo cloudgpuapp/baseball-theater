@@ -1328,7 +1328,7 @@ Owner, 2026-10-19: *"I prioritize intuitive code that is highly maintainable, an
 
 | Metric | Budget | How it is measured |
 |--------|--------|--------------------|
-| JavaScript before the page is usable | ≤ **200 KB** gzipped | `size-limit` on the build, in `pnpm verify` (deterministic) |
+| JavaScript before the page is usable | ≤ **210 KB** gzipped (raised from 200 KB; owner, 2026-11-28, asked whether the entry-JavaScript budget should go above 200 KB gzipped when S108 landed about 40 bytes over: "Raise to 210 KB (Recommended)", "Room for S108 and the next several web stories; keep watching it.") | `size-limit` on the build, in `pnpm verify` (deterministic) |
 | Largest Contentful Paint | < **2.5 s** | Lighthouse CI, median of 3–5 runs, in CI |
 | Interaction to Next Paint | < **200 ms** | Lab proxy: Total Blocking Time in Lighthouse CI, failing over 400 ms on the median of 3 runs (owner, 2026-11-24, after the 200 ms limit kept failing on slow CI runners: "Median of several and raise the budget to 400"); real INP from production Web Vitals later |
 | Cumulative Layout Shift | < **0.1** | Lighthouse CI |

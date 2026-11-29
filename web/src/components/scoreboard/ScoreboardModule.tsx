@@ -157,7 +157,7 @@ function ProbableCell({ pitcher }: { pitcher: Probable | undefined })
  * pitcher beside its team (S171; A16). Team color is a 4px
  * edge only; names and numbers stay Light. Every label comes from `packages/domain`
  * (phase, inning, record, start time); this only lays them out. The right-hand slot
- * (S67) shows what the user's Game-Row Slot setting picks; where it picks none (Status
+ * (S67) shows what the user's Game-Row Slot setting picks; where it picks none (Status or Win Probability
  * on a scheduled row) the box's width stays empty, so the row's left area is the same
  * width with and without it (A16: "the space the box took stays empty"). The whole module is the link
  * to the game (owner, 2026-11-12: "the entire game card should be clickable in the games
@@ -178,7 +178,7 @@ export function ScoreboardModule({ game }: { game: ScoreboardGame })
 	const probables = [game.probablePitchers?.away, game.probablePitchers?.home];
 	const scored = phase !== "pregame";
 	const { gameRowSlot } = useSettings();
-	const slotless = slotOccupant(gameRowSlot, phase) === null;
+	const slotless = slotOccupant(gameRowSlot, phase, game.winProbability) === null;
 	const hidden = useScoresHidden(game);
 	return (
 		<Paper

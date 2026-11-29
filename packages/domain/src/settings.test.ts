@@ -54,7 +54,6 @@ describe("parseAccountSettings", () =>
 
 	it("gameRowSlot: Status is the default, and a document saved before S67 (no gameRowSlot) reads as it", () =>
 	{
-		expect(GAME_ROW_SLOTS).toEqual(["status", "roomMenu"]);
 		expect(DEFAULT_SETTINGS.gameRowSlot).toBe("status");
 		expect(parseAccountSettings({
 			favoriteTeamIds: [],
@@ -70,6 +69,35 @@ describe("parseAccountSettings", () =>
 			statsProvider: "mlb",
 			version: 2,
 		});
+	});
+
+	it("S108 AC 1: Win Probability is offered third, after Status and Room Menu, and is kept when saved; documents saved before S108 still parse", () =>
+	{
+		expect(GAME_ROW_SLOTS).toEqual(["status", "roomMenu", "winProbability"]);
+		const saved = {
+			favoriteTeamIds: [],
+			opensFirst: "videos",
+			gameRowSlot: "winProbability",
+			collapseNonFavorites: false,
+			hideScores: false,
+			videoPlayer: "dialog",
+			statsProvider: "mlb",
+			version: 4,
+		};
+		expect(parseAccountSettings(saved)?.gameRowSlot).toBe("winProbability");
+		for (const older of ["status", "roomMenu"])
+		{
+			expect(parseAccountSettings({
+				...saved,
+				gameRowSlot: older,
+			})?.gameRowSlot).toBe(older);
+		}
+		// Saved before S67: no gameRowSlot at all reads as Status.
+		expect(parseAccountSettings({
+			favoriteTeamIds: [],
+			opensFirst: "box",
+			version: 2,
+		})?.gameRowSlot).toBe("status");
 	});
 
 	it("collapseNonFavorites and hideScores: off by default, kept when given, booleans only (S68)", () =>
@@ -144,7 +172,7 @@ describe("parseAccountSettings", () =>
 			},
 			{
 				...good,
-				gameRowSlot: "winProbability",
+				gameRowSlot: "odds",
 			},
 			{
 				...good,

@@ -4,7 +4,7 @@ import type { PlayerDialog as Dialog } from "./PlayerDialog.js";
 
 /**
  * The dialog loads when a clip is first chosen, so it stays out of the entry bundle
- * (200,000-byte budget, `pnpm size`); nothing shows until a clip is chosen anyway.
+ * (ADR-026's entry budget, `pnpm size`); nothing shows until a clip is chosen anyway.
  */
 const PlayerDialog = lazy(() => import("./PlayerDialog.js").then((m) => ({
 	default: m.PlayerDialog,

@@ -43,10 +43,11 @@ const filterTeams: OptionsFilter = ({ options, search }) =>
 	return options.filter((option) => "value" in option && (TEAM_FULL_NAMES.get(option.value) ?? option.label).toLowerCase().includes(typed));
 };
 
-/** The Game-Row Slot choices as the Settings frame labels them; the frame's third choice is left out at launch (owner, 2026-10-19). */
+/** The Game-Row Slot choices as the Settings frame labels them, in its order: Status / Room Menu / Win Probability (S108). */
 const SLOT_LABELS: Readonly<Record<GameRowSlot, string>> = {
 	status: "Status",
 	roomMenu: "Room Menu",
+	winProbability: "Win Probability",
 };
 
 /** The Video Player choices as the Settings frame labels them, Dialog first (S70). */

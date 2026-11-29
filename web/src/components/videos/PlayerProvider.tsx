@@ -15,7 +15,7 @@ import type { VideoPlayer as Player } from "./VideoPlayer.js";
 
 /**
  * The player, loaded as its own chunk once the shell has mounted, so it stays out of the entry bundle
- * (200,000-byte budget, `pnpm size`) now that the provider holding it sits in the shell. Kept here once
+ * (ADR-026's entry budget, `pnpm size`) now that the provider holding it sits in the shell. Kept here once
  * loaded, so every later provider has it from its first render. A clip chosen before it arrives waits
  * in state and plays once it does. `loadPlayer` is exported for the tests' setup, which loads it first.
  */
