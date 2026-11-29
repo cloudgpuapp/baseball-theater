@@ -571,7 +571,7 @@ describe("the Box room against the live baseball.theater (S207 AC 3)", () =>
 			name: "Linescore",
 		});
 		expect(within(linescore).queryAllByRole("button")).toHaveLength(0);
-		expect(linescore.querySelectorAll("[aria-current]")).toHaveLength(0);
+		expect(linescore.querySelectorAll("[aria-current], [data-selected]")).toHaveLength(0);
 		expect(within(linescore).getAllByTestId("linescore-column")).toHaveLength(12);
 	});
 

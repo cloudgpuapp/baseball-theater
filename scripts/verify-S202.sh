@@ -54,10 +54,24 @@ BX=components/game/BoxRoom.test.tsx
 F=e2e/flows/plays-innings.spec.ts
 PANEL=web/src/components/pitch/PlaysPanel.tsx
 
-# has_title <file> <title> — the spec names a test with exactly this title (at the start of its title string).
+# code_lines <file> — the file without its comment lines: those starting, after indentation, with //, /*
+# or *. A line inside a block comment that starts with none of these (a bare `test("…",` line between
+# `/*` and `*/`) is still read as code; the specs this grader reads write block comments with a leading
+# `*` on each line, as the repo's other specs do.
+code_lines() {
+	grep -vE '^[[:space:]]*(//|/\*|\*)' "$1" || true
+}
+
+# has_title <file> <title> — the spec's code names a test with this title (at the start of its title string).
 has_title() {
 	[ -f "$1" ] || return 1
-	grep -F "test(\"$2" "$1" >/dev/null
+	code_lines "$1" | grep -F "test(\"$2" >/dev/null
+}
+
+# has_exact_title <file> <title> — the spec's code names a test with exactly this title (the string closes after it).
+has_exact_title() {
+	[ -f "$1" ] || return 1
+	code_lines "$1" | grep -F "test(\"$2\"," >/dev/null
 }
 
 # --- Check 1: an inning's column selects it ---
@@ -76,12 +90,17 @@ fi
 if [ ! -f "$F" ]; then
 	bad 2 "$F missing"
 else
-	for t in "S202 AC 2 picker pinned at 390" "S202 AC 2 picker at rest above the footer at 390" "S202 AC 2 picker column beside the plays" "S202 AC 2 picker column stays in view" "S202 AC 2 floats above the strip"; do
+	for t in "S202 AC 2 picker pinned at 390" "S202 AC 2 picker at rest above the footer at 390" "S202 AC 2 picker column beside the plays" "S202 AC 2 picker column stays in view"; do
 		has_title "$F" "$t" || bad 2 "$F has no test titled '$t'"
 	done
-	grep -F 'scrollY' "$F" >/dev/null || bad 2 "$F never reads scrollY (each scroll must be asserted)"
-	grep -F 'notice-float' "$F" >/dev/null || bad 2 "$F never shows the update notice (notice-float) over the strip"
-	grep -F 'corner-player' "$F" >/dev/null || bad 2 "$F never shows the corner player (corner-player) over the strip"
+	# AC 2's "floats above the strip", once for each floating box, each title whole.
+	for t in "S202 AC 2 floats above the strip: the update notice" "S202 AC 2 floats above the strip: the after-update notice" "S202 AC 2 floats above the strip: the corner player"; do
+		has_exact_title "$F" "$t" || bad 2 "$F has no test titled exactly '$t'"
+	done
+	code_lines "$F" | grep -F 'scrollY' >/dev/null || bad 2 "$F never reads scrollY in code (each scroll must be asserted)"
+	code_lines "$F" | grep -F 'getByTestId("notice-float")' >/dev/null || bad 2 "$F never finds the update notice (notice-float) in code"
+	code_lines "$F" | grep -F 'getByTestId("after-update-notice")' >/dev/null || bad 2 "$F never finds the after-update notice in code"
+	code_lines "$F" | grep -F 'getByTestId("corner-player")' >/dev/null || bad 2 "$F never finds the corner player in code"
 fi
 
 # --- Check 3: one line score, spread out ---

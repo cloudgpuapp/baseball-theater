@@ -6,8 +6,8 @@
  *
  * - AC 2: at 390 × 844 the strip stays at the screen's bottom while the plays scroll, and at the page's
  *   end rests above the footer, never over it or the last play; at 768 and 1200 the picker is a column
- *   left of the plays that stays in view on a short screen; the update notice and the corner player
- *   float above the strip (owner, 2026-11-29, A9-Q7: "Above the strip (Recommended)").
+ *   left of the plays that stays in view on a short screen; the update notice, the after-update notice
+ *   and the corner player float above the strip (owner, 2026-11-29, A9-Q7: "Above the strip (Recommended)").
  * - AC 3: in Plays and in Box, at every pairing, the line score fills its container, its innings and
  *   R · H · E are twelve equal columns, and its team column is 56px.
  *
@@ -91,11 +91,14 @@ async function maxScroll(page: Page): Promise<number>
 	return page.evaluate(() => document.documentElement.scrollHeight - window.innerHeight);
 }
 
-/** Scrolls to `y` and waits until the page is there, returning `scrollY`. */
+/**
+ * Scrolls to `y` and asserts the page got there (within 1px: a fractional page height can leave the
+ * furthest scroll a pixel short of `y`), returning `scrollY`.
+ */
 async function scrollTo(page: Page, y: number): Promise<number>
 {
 	await page.evaluate((top) => window.scrollTo(0, top), y);
-	await expect.poll(() => page.evaluate(() => Math.round(window.scrollY))).toBe(Math.round(y));
+	await expect.poll(async () => Math.abs(await page.evaluate(() => window.scrollY) - y)).toBeLessThanOrEqual(1);
 	return page.evaluate(() => window.scrollY);
 }
 
@@ -127,7 +130,7 @@ test("S202 AC 2 picker at rest above the footer at 390: scrolled to the end, the
 	const strip = await openPlays(page);
 	const max = await maxScroll(page);
 	expect(max).toBeGreaterThan(0);
-	expect(await scrollTo(page, max)).toBe(max);
+	await scrollTo(page, max);
 	const bar = await box(strip);
 	const footer = await box(page.getByTestId("site-footer"));
 	expect(bar.y + bar.height).toBeLessThanOrEqual(footer.y + 0.5);
@@ -165,26 +168,49 @@ test("S202 AC 2 picker column stays in view: on a short 1200 × 500 screen, scro
 	expect(top).toBeLessThan(500);
 });
 
-test("S202 AC 2 floats above the strip: the update notice (notice-float) sits above the strip, pinned and at rest", async ({ page }, testInfo) =>
+/**
+ * Checks `floating` sits above the strip, the plays scrolled part way (the strip pinned) and to the end (at
+ * rest). `show`, when given, raises it after the first scroll, so a box with a time limit (the after-update
+ * notice's 10 seconds) is measured soon after it appears.
+ */
+async function expectAboveStrip(page: Page, strip: Locator, floating: Locator, show?: () => Promise<void>): Promise<void>
+{
+	const max = await maxScroll(page);
+	expect(max).toBeGreaterThan(0);
+	for (const [index, y] of [Math.round(max / 2), max].entries())
+	{
+		await scrollTo(page, y);
+		if (index === 0 && show) await show();
+		await expect(floating).toBeVisible();
+		await expect.poll(async () =>
+		{
+			const above = await box(floating);
+			return above.y + above.height <= (await box(strip)).y + 0.5;
+		}).toBe(true);
+	}
+}
+
+// The update notice (shell-scoreboard A6, test id `notice-float`), raised through the app's development trigger.
+test("S202 AC 2 floats above the strip: the update notice", async ({ page }, testInfo) =>
 {
 	test.skip(testInfo.project.name !== "mobile", "the strip is the mobile picker");
 	const strip = await openPlays(page);
 	await page.evaluate(() => (window as { btShowUpdate?: () => void }).btShowUpdate?.());
-	const notice = page.getByTestId("notice-float");
-	await expect(notice).toBeVisible();
-	const max = await maxScroll(page);
-	for (const y of [Math.round(max / 2), max])
-	{
-		expect(await scrollTo(page, y)).toBe(y);
-		await expect.poll(async () =>
-		{
-			const floating = await box(notice);
-			return floating.y + floating.height <= (await box(strip)).y + 0.5;
-		}).toBe(true);
-	}
+	await expectAboveStrip(page, strip, page.getByTestId("notice-float"));
 });
 
-test("S202 AC 2 floats above the strip: the corner player (corner-player) sits above the strip, pinned and at rest", async ({ page }, testInfo) =>
+// The after-update notice (shell-scoreboard A17), which a game page shows below desktop width.
+test("S202 AC 2 floats above the strip: the after-update notice", async ({ page }, testInfo) =>
+{
+	test.skip(testInfo.project.name !== "mobile", "the strip is the mobile picker");
+	const strip = await openPlays(page);
+	await expectAboveStrip(page, strip, page.getByTestId("after-update-notice"), async () =>
+	{
+		await page.evaluate(() => (window as { btShowUpdated?: (release: string) => void }).btShowUpdated?.("v3.2.0"));
+	});
+});
+
+test("S202 AC 2 floats above the strip: the corner player", async ({ page }, testInfo) =>
 {
 	test.skip(testInfo.project.name !== "mobile", "the strip is the mobile picker");
 	// A clip in the corner: played in the Videos room, sent to the corner, carried to the Plays room.
@@ -212,21 +238,14 @@ test("S202 AC 2 floats above the strip: the corner player (corner-player) sits a
 	}).click();
 	const strip = picker(page);
 	await strip.waitFor();
-	await expect(corner).toBeVisible();
-	const max = await maxScroll(page);
-	expect(max).toBeGreaterThan(0);
-	for (const y of [Math.round(max / 2), max])
-	{
-		expect(await scrollTo(page, y)).toBe(y);
-		await expect.poll(async () =>
-		{
-			const floating = await box(corner);
-			return floating.y + floating.height <= (await box(strip)).y + 0.5;
-		}).toBe(true);
-	}
+	await expectAboveStrip(page, strip, corner);
 });
 
-/** Checks the line score in `room`: as wide as its container, a 56px team column, then twelve equal columns. */
+/**
+ * Checks the line score in `room`: the box as wide as its container, the table as wide as the box's
+ * content (its width less its padding: an equal but narrow column rule fails here), the head cells
+ * summing to that width, a 56px team column, then twelve equal columns.
+ */
 async function expectSpread(page: Page, room: "plays" | "box"): Promise<void>
 {
 	await page.goto(`/game/823823/${room}`);
@@ -237,14 +256,19 @@ async function expectSpread(page: Page, room: "plays" | "box"): Promise<void>
 	const measured = await table.evaluate((element) =>
 	{
 		const paper = element.parentElement!;
+		const style = getComputedStyle(paper);
 		const heads = [...element.querySelectorAll("thead th")].map((th) => th.getBoundingClientRect().width);
 		return {
 			width: paper.getBoundingClientRect().width,
 			container: paper.parentElement!.getBoundingClientRect().width,
+			content: paper.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight),
+			table: element.getBoundingClientRect().width,
 			heads,
 		};
 	});
 	expect(Math.abs(measured.width - measured.container)).toBeLessThanOrEqual(1);
+	expect(Math.abs(measured.table - measured.content)).toBeLessThanOrEqual(1);
+	expect(Math.abs(measured.heads.reduce((sum, width) => sum + width, 0) - measured.content)).toBeLessThanOrEqual(1);
 	const [team, ...columns] = measured.heads;
 	expect(Math.abs(team! - 56)).toBeLessThanOrEqual(1);
 	expect(columns).toHaveLength(12);

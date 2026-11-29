@@ -2,6 +2,7 @@ import { Paper, Transition } from "@mantine/core";
 import { useReducedMotion } from "@mantine/hooks";
 import { useState } from "react";
 import { bottomFloat } from "../components/videos/CornerPlayer.js";
+import { BOTTOM_BAR_VAR } from "../layout/bottomBar.js";
 import type { LayoutVariant } from "../layout/variant.js";
 import type { AfterUpdate } from "./afterUpdate.js";
 import { PointerBody } from "./afterUpdate.js";
@@ -54,7 +55,7 @@ export function UpdatedNotice({
 						...styles,
 						position: "fixed",
 						right: inset,
-						bottom: `calc(${inset}px + env(safe-area-inset-bottom, 0px))`,
+						bottom: `max(calc(${inset}px + env(safe-area-inset-bottom, 0px)), calc(var(${BOTTOM_BAR_VAR}, 0px) + 12px))`,
 						zIndex: 150,
 					}}
 				>

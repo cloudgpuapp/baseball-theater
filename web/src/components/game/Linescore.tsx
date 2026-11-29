@@ -2,6 +2,7 @@ import {
 	Box, Paper, UnstyledButton, VisuallyHidden,
 } from "@mantine/core";
 import type { CSSProperties } from "react";
+import { useEffect, useRef } from "react";
 import { linescoreCells } from "@bt/domain";
 import type { GamePayload } from "../../api/game.js";
 import { HiddenValue } from "../HiddenValue.js";
@@ -62,9 +63,13 @@ const COLUMN = `calc((100cqw - ${TEAM_PX}px) / 12)`;
  * to like click on the sixth inning as a whole column"): its header is the one control, a button
  * named `Inning N`, and a click on either team's box chooses it too, so the whole column answers the
  * pointer while the keyboard and screen readers meet one control per inning. `chosen` marks that
- * inning's column (`aria-current`, the attribute the Plays room's inning picker marks its chosen item
- * with): its number in Primary, bold, and both boxes Raised current with a Primary border. Plays passes
- * both (null while Runs is chosen, which marks nothing); Box passes neither, so it has no targets or mark.
+ * inning's column: its header and both boxes carry `data-selected`, the attribute the Plays room's
+ * inning picker marks its chosen item with too, and the header's button alone carries `aria-current`,
+ * so a screen reader hears "current" once per column; its number is in Primary, bold, and both boxes
+ * Raised current with a Primary border. Plays passes both (null while Runs is chosen, which marks
+ * nothing); Box passes neither, so it has no targets or mark. When the chosen column is scrolled out
+ * of the box (extra innings on a phone), the box scrolls sideways to it, by its own `scrollLeft` only,
+ * never the page's.
  */
 export function Linescore({
 	linescore, away, home, hidden = false, chosen = null, onChoose,
@@ -96,8 +101,20 @@ export function Linescore({
 	// Every column after the team's: the innings, then R, H and E.
 	const columns = cells.innings.length + 3;
 	const current = (inning: number) => (onChoose && chosen === inning ? "true" : undefined);
+	const scroller = useRef<HTMLDivElement>(null);
+	useEffect(() =>
+	{
+		const box = scroller.current;
+		const column = box?.querySelector<HTMLElement>("th [data-selected]")?.parentElement;
+		if (!box || !column) return;
+		const outer = box.getBoundingClientRect();
+		const inner = column.getBoundingClientRect();
+		if (inner.right > outer.right) box.scrollLeft += inner.right - outer.right;
+		else if (inner.left < outer.left) box.scrollLeft -= outer.left - inner.left;
+	}, [chosen]);
 	return (
 		<Paper
+			ref={scroller}
 			bg="var(--bt-raised)"
 			radius="md"
 			p={12}
@@ -138,6 +155,7 @@ export function Linescore({
 									<UnstyledButton
 										aria-label={`Inning ${num}`}
 										aria-current={current(num)}
+										data-selected={current(num)}
 										onClick={() => onChoose(num)}
 										w="100%"
 										fz={11}
@@ -180,7 +198,7 @@ export function Linescore({
 									>
 										<Box
 											data-testid="inning-cell"
-											aria-current={current(inning)}
+											data-selected={current(inning)}
 											h={26}
 											fz={13}
 											style={{

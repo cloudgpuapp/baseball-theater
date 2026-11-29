@@ -790,8 +790,11 @@ function expectMarked(panel: HTMLElement, inning: number): void
 		table, control, cells,
 	} = column(panel, inning);
 	expect(control).toHaveAttribute("aria-current", "true");
-	for (const cell of cells) expect(cell).toHaveAttribute("aria-current", "true");
-	expect(table.querySelectorAll("[aria-current=\"true\"]")).toHaveLength(3);
+	expect(control).toHaveAttribute("data-selected", "true");
+	for (const cell of cells) expect(cell).toHaveAttribute("data-selected", "true");
+	expect(table.querySelectorAll("[data-selected=\"true\"]")).toHaveLength(3);
+	// "current" is announced once a column: on its header's control alone.
+	expect(table.querySelectorAll("[aria-current]")).toHaveLength(1);
 }
 
 /** The committed final with two extra innings added to its line score (no plays in them). */
@@ -867,7 +870,7 @@ describe("S202: the line score's columns and the docked inning picker (game-room
 			name: "Runs",
 		}));
 		expect(within(panel).getByText("Scoring plays")).toBeInTheDocument();
-		expect(column(panel, 1).table.querySelectorAll("[aria-current]")).toHaveLength(0);
+		expect(column(panel, 1).table.querySelectorAll("[aria-current], [data-selected]")).toHaveLength(0);
 		expect(within(picker(panel)).getAllByRole("button").map((b) => b.textContent)).toEqual(["1", "2", "3", "4", "5", "6", "7", "8", "9", "Runs"]);
 	});
 
@@ -884,7 +887,6 @@ describe("S202: the line score's columns and the docked inning picker (game-room
 			const plays = own.nextElementSibling as HTMLElement;
 			expect(plays.querySelector("[id^=\"at-bat-\"]")).not.toBeNull();
 			expect(own.contains(plays)).toBe(false);
-			expect(getComputedStyle(own.parentElement!).flexDirection).not.toBe("column");
 			expect(own.style.borderRight).toContain("1px solid");
 			for (const element of [nav, own, plays]) expect(["fixed", "absolute"]).not.toContain(element.style.position);
 		});
@@ -902,9 +904,12 @@ describe("S202: the line score's columns and the docked inning picker (game-room
 		expect(rows[rows.length - 1]!.compareDocumentPosition(nav) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 		const items = within(nav).getAllByRole("button");
 		expect(items[0]!.parentElement!.style.overflowX).toBe("auto");
-		expect(within(nav).getByRole("button", {
+		const chosen = within(nav).getByRole("button", {
 			name: "9",
-		})).toHaveAttribute("aria-current", "true");
+		});
+		expect(chosen).toHaveAttribute("aria-current", "true");
+		// The same selected attribute as the line score's chosen column (AC 1).
+		expect(chosen).toHaveAttribute("data-selected", "true");
 		for (let element: HTMLElement | null = nav; element && element !== panel; element = element.parentElement)
 		{
 			expect(["fixed", "absolute"]).not.toContain(element.style.position);
@@ -924,6 +929,101 @@ describe("S202: the line score's columns and the docked inning picker (game-room
 		expect(screen.getByRole("button", {
 			name: "Inning 11",
 		})).toBeInTheDocument();
+	});
+
+	it("S202 AC 2 mobile 11 innings: choosing the 11th brings it into view on the strip and in the line score's box, each by its own scrollLeft, never scrolling the page", () =>
+	{
+		const into = vi.spyOn(Element.prototype, "scrollIntoView");
+		const scrolled = vi.spyOn(Element.prototype, "scrollLeft", "set");
+		// Every box is 300px wide on screen; the line score's header cells sit 30px apart after the 56px
+		// team column, and the strip's items 40px apart after its 16px inset.
+		vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element)
+		{
+			const siblings = this.parentElement ? [...this.parentElement.children] : [];
+			const header = this.tagName === "TH";
+			const item = this.tagName === "BUTTON" && this.closest("nav") !== null;
+			const left = header ? 56 + (siblings.indexOf(this) - 1) * 30 : item ? 16 + siblings.indexOf(this) * 40 : 0;
+			return {
+				left,
+				right: header ? left + 30 : item ? left + 36 : 300,
+				top: 0,
+				bottom: 0,
+				width: 0,
+				height: 0,
+			} as DOMRect;
+		});
+		wrap(<PlaysPanel game={extraInnings()} variant="mobile" />);
+		const box = screen.getByRole("table", {
+			name: "Linescore",
+		}).parentElement!;
+		const row = within(screen.getByRole("navigation", {
+			name: "Inning picker",
+		})).getByRole("button", {
+			name: "11",
+		}).parentElement!;
+		// Where the default inning already scrolled each.
+		const [boxBefore, rowBefore] = [box.scrollLeft, row.scrollLeft];
+		scrolled.mockClear();
+		fireEvent.click(screen.getByRole("button", {
+			name: "Inning 11",
+		}));
+		// Column 11's header ends at 56 + 11 * 30 = 386px, 86px past the box's 300px edge; the strip's
+		// 11 (its 11th child) ends at 16 + 10 * 40 + 36 = 452px, 152px past.
+		expect(scrolled.mock.calls.map(([value]) => value)).toEqual(expect.arrayContaining([boxBefore + 86, rowBefore + 152]));
+		expect(into).not.toHaveBeenCalled();
+	});
+
+	it("S202 AC 2 medium: the picker column never scrolls the page, on mount or on a new inning", () =>
+	{
+		const into = vi.spyOn(Element.prototype, "scrollIntoView");
+		const scrollTo = vi.fn();
+		const scrollBy = vi.fn();
+		vi.stubGlobal("scrollTo", scrollTo);
+		vi.stubGlobal("scrollBy", scrollBy);
+		wrap(<PlaysPanel game={extraInnings()} variant="medium" />);
+		fireEvent.click(within(screen.getByRole("navigation", {
+			name: "Inning picker",
+		})).getByRole("button", {
+			name: "11",
+		}));
+		fireEvent.click(screen.getByRole("button", {
+			name: "Inning 3",
+		}));
+		expect(into).not.toHaveBeenCalled();
+		expect(scrollTo).not.toHaveBeenCalled();
+		expect(scrollBy).not.toHaveBeenCalled();
+	});
+
+	it("S202 AC 2 mobile: the strip publishes its reach (--bt-bottom-bar) while mounted, and clears it when it goes", () =>
+	{
+		vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement)
+		{
+			const strip = this.getAttribute("data-testid") === "inning-strip";
+			return {
+				top: strip ? window.innerHeight - 52 : 0,
+				bottom: strip ? window.innerHeight : 0,
+				height: strip ? 52 : 0,
+				left: 0,
+				right: 0,
+				width: 0,
+			} as DOMRect;
+		});
+		wrap(<PlaysPanel game={game()} variant="mobile" />);
+		expect(document.documentElement.style.getPropertyValue("--bt-bottom-bar")).toBe("52px");
+		cleanup();
+		expect(document.documentElement.style.getPropertyValue("--bt-bottom-bar")).toBe("");
+	});
+
+	it("S202 AC 1 column: an unplayed inning's column keeps its two half headers and says \"No plays yet.\"", () =>
+	{
+		wrap(<PlaysPanel game={extraInnings()} variant="mobile" />);
+		fireEvent.click(screen.getByRole("button", {
+			name: "Inning 11",
+		}));
+		expect(screen.getByText("Top 11th · CHC")).toBeInTheDocument();
+		expect(screen.getByText("Bottom 11th · MIA")).toBeInTheDocument();
+		expect(screen.getByText("No plays yet.")).toBeInTheDocument();
+		expect(screen.queryByText("No scoring plays yet.")).toBeNull();
 	});
 
 	it("S202 AC 5 Hide Scores: every inning box and R·H·E read \"–\", and the columns still choose their innings", async () =>

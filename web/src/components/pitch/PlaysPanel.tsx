@@ -112,8 +112,8 @@ const HAIRLINE = "1px solid var(--bt-hairline)";
 
 /**
  * The inning picker (game-rooms A9, `inning-picker`; S202): every inning in order, extras included,
- * then **Runs** after a hairline; the chosen one fills Primary and carries `aria-current`, as the line
- * score's chosen column does. It is docked, never floating (A9 repealed the sidebar at the right edge;
+ * then **Runs** after a hairline; the chosen one fills Primary and carries `aria-current` and
+ * `data-selected`, the attribute the line score's chosen column carries. It is docked, never floating (A9 repealed the sidebar at the right edge;
  * owner, 2026-11-23: "I also don't want the sidebar floating thing to be there"):
  *
  * - **medium and desktop** (`Layout=Column`): a column on the left of the plays, sticky so it stays in
@@ -124,7 +124,8 @@ const HAIRLINE = "1px solid var(--bt-hairline)";
  *   room's end, above the footer, with no script (owner, 2026-11-29: "The mobile inning picker can be
  *   fixed at the bottom but it should stick above the footer."). It bleeds past `<main>`'s 16px gutters
  *   to the screen's edges, as drawn, keeps clear of the installed app's home bar
- *   (`env(safe-area-inset-bottom)`, ADR-023), and scrolls sideways for extra innings. Its `bottomBar`
+ *   (`env(safe-area-inset-bottom)`, ADR-023), and scrolls sideways for extra innings, scrolling itself
+ *   (never the page) to the chosen item when it is chosen (an 11th inning off its right end). Its `bottomBar`
  *   ref lifts the update notice and the corner player above it (A9-Q7: "Above the strip
  *   (Recommended)"). Its z-index (100) is above the plays and below those floating boxes (150).
  */
@@ -136,10 +137,24 @@ function InningPicker({
 	variant: LayoutVariant; })
 {
 	const strip = variant === "mobile";
+	const row = useRef<HTMLDivElement>(null);
+	useEffect(() =>
+	{
+		// The strip alone, by its own `scrollLeft`: never `scrollIntoView`, which would also move the page
+		// (the page's scroll padding covers the strip, so it reads its items as hidden), and never the column.
+		const scroller = row.current;
+		const chosen = strip ? scroller?.querySelector("[data-selected]") : null;
+		if (!scroller || !chosen) return;
+		const outer = scroller.getBoundingClientRect();
+		const inner = chosen.getBoundingClientRect();
+		if (inner.right > outer.right) scroller.scrollLeft += inner.right - outer.right;
+		else if (inner.left < outer.left) scroller.scrollLeft -= outer.left - inner.left;
+	}, [view, strip]);
 	const item = (value: View, label: string) => (
 		<UnstyledButton
 			key={label}
 			aria-current={view === value ? "true" : undefined}
+			data-selected={view === value ? "true" : undefined}
 			onClick={() => onChoose(value)}
 			className={view === value ? undefined : "bt-hover"}
 			w={value === "runs" && strip ? 40 : 36}
@@ -175,7 +190,7 @@ function InningPicker({
 					paddingBottom: "max(0px, env(safe-area-inset-bottom, 0px))",
 				}}
 			>
-				<Group gap={4} wrap="nowrap" justify="space-between" px={16} py={8} style={{
+				<Group ref={row} gap={4} wrap="nowrap" justify="space-between" px={16} py={8} style={{
 					overflowX: "auto",
 				}}>
 					{innings.map((inning) => item(inning, String(inning)))}
@@ -311,7 +326,9 @@ export function PlaysPanel({ game, variant }: { game: GamePayload;
 	const list = (
 		<Stack gap={8}>
 			{heading && <SectionHeading>{heading}</SectionHeading>}
-			{rows.length === 0 ? <Text c="dimmed">No scoring plays yet.</Text> : (
+			{/* Runs with none yet says so; an inning with no plays yet (an unplayed column, A9-Q4) keeps its
+			    two half headers, then says so. */}
+			{rows.length === 0 && shown === "runs" ? <Text c="dimmed">No scoring plays yet.</Text> : (
 				<PlaysAccordion
 					// A new view starts fresh with every row closed (owner, 2026-11-12: "the plays view shouldn't
 					// expand any plays by default", over game-rooms DESIGN's open last at-bat). Only a video's play
@@ -329,6 +346,7 @@ export function PlaysPanel({ game, variant }: { game: GamePayload;
 					onPlay={play}
 				/>
 			)}
+			{rows.length === 0 && shown !== "runs" ? <Text c="dimmed">No plays yet.</Text> : null}
 		</Stack>
 	);
 	const picker = <InningPicker innings={innings} view={shown} onChoose={setView} variant={variant} />;

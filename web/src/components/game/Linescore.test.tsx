@@ -156,6 +156,6 @@ describe("Linescore (S2)", () =>
 	{
 		rows(null);
 		expect(screen.queryAllByRole("button")).toHaveLength(0);
-		expect(document.querySelectorAll("[aria-current]")).toHaveLength(0);
+		expect(document.querySelectorAll("[aria-current], [data-selected]")).toHaveLength(0);
 	});
 });
