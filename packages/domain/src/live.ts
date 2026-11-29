@@ -74,17 +74,20 @@ export function breakInches(breaks: PitchBreaks | null | undefined): BreakInches
 	};
 }
 
-/** A pitcher's work so far (the frames' "94 Pitches (61 S)"). */
+/** A pitcher's work so far (game-rooms A9's "94 P (61 S / 33 B)"). */
 export type PitcherLine = {
 	pitches: number;
 	strikes: number;
+	/** Pitches called balls: every pitch that isn't a strike, so `strikes + balls === pitches` (S267). */
+	balls: number;
 };
 
 /**
- * Pitches and strikes a pitcher has thrown through one at-bat (S64): every pitch of
+ * Pitches, strikes and balls a pitcher has thrown through one at-bat (S64; balls S267): every pitch of
  * every at-bat up to and including `throughAtBatIndex`, the current at-bat's pitches
  * so far among them. A strike is any pitch that isn't a ball — called, swinging,
- * foul or put in play — as MLB counts a pitcher's strikes. Totals stop at that at-bat,
+ * foul or put in play — as MLB counts a pitcher's strikes; a ball is what `pitchOutcome`
+ * reads as one (hit-by-pitch and automatic balls among them). Totals stop at that at-bat,
  * so opening an early at-bat spoils nothing (owner, 2026-10-19).
  */
 export function pitcherLine(plays: readonly AtBat[], pitcherId: number, throughAtBatIndex: number): PitcherLine
@@ -92,9 +95,11 @@ export function pitcherLine(plays: readonly AtBat[], pitcherId: number, throughA
 	const pitches = plays
 		.filter((play) => play.about.atBatIndex <= throughAtBatIndex && play.matchup.pitcher.id === pitcherId)
 		.flatMap((play) => play.pitches);
+	const balls = pitches.filter((pitch) => pitchOutcome(pitch) === "ball").length;
 	return {
 		pitches: pitches.length,
-		strikes: pitches.filter((pitch) => pitchOutcome(pitch) !== "ball").length,
+		strikes: pitches.length - balls,
+		balls,
 	};
 }
 

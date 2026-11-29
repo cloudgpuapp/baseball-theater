@@ -140,9 +140,26 @@ describe("the Live pitch theater (S64)", () =>
 	{
 		const panel = await livePanel();
 		expect(within(panel).getByTestId("card-pitcher")).toHaveTextContent("Ryan Gusto");
-		expect(within(panel).getByTestId("card-pitcher")).toHaveTextContent("RHP · 55 Pitches (35 S)");
+		expect(within(panel).getByTestId("card-pitcher")).toHaveTextContent("RHP · 55 P (35 S / 20 B)");
 		expect(within(panel).getByTestId("card-batter")).toHaveTextContent("Alex Bregman");
 		expect(within(panel).getByTestId("card-batter")).toHaveTextContent("RHB · 0-1");
+	});
+
+	it("S267 AC 5: the Live room turns the cards' headshots on, each the player's photo named by its alt text", async () =>
+	{
+		for (const variant of ["mobile", "medium"] as const)
+		{
+			const panel = await livePanel(variant);
+			const pitcher = within(panel).getByTestId("card-pitcher");
+			const batter = within(panel).getByTestId("card-batter");
+			expect(within(pitcher).getByRole("img", {
+				name: "Ryan Gusto",
+			})).toHaveAttribute("src", expect.stringContaining("/people/687473/headshot/"));
+			expect(within(batter).getByRole("img", {
+				name: "Alex Bregman",
+			})).toHaveAttribute("src", expect.stringContaining("/people/608324/headshot/"));
+			cleanup();
+		}
 	});
 
 	it("sequence: newest first, the newest expanded with spin, break, release, zone and result; the rest collapsed", async () =>

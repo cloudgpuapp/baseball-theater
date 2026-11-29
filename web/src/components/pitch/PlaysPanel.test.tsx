@@ -197,7 +197,7 @@ describe("the Plays room on 823823 (S41)", () =>
 		const whole = pitcherLine(PLAYS, atBat.matchup.pitcher.id, Number.MAX_SAFE_INTEGER);
 		expect(through.pitches).toBeLessThan(whole.pitches);
 		const card = within(item(atBat)).getByTestId("card-pitcher");
-		expect(card).toHaveTextContent(`${through.pitches} Pitches (${through.strikes} S)`);
+		expect(card).toHaveTextContent(`${through.pitches} P (${through.strikes} S / ${through.balls} B)`);
 		expect(within(item(atBat)).getByTestId("card-batter")).toHaveTextContent(atBat.matchup.batter.fullName);
 	});
 

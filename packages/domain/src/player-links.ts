@@ -3,7 +3,9 @@
  * that builds each site's player-page URL, the one rule for which site a fan's links use, the roster
  * of a game (the players whose names a view links together), and the bounds of the profiles route.
  * Beside them sits the one function that builds a clip's page on MLB.com (S253, `mlbVideoPageUrl`),
- * so every `https://www.mlb.com/…` page BT links is built in this one file.
+ * so every `https://www.mlb.com/…` page BT links is built in this one file, and the one function that
+ * builds a player's headshot on MLB's image server (S267, `playerHeadshotUrl`), an image the fan's
+ * browser loads rather than a page BT links, so every headshot address is built here too.
  * ADR-025: every view, list and route calls these and only formats.
  */
 import type { AccountSettings } from "./settings.js";
@@ -71,6 +73,24 @@ const MLB_VIDEO_SLUG = /^[a-z0-9][a-z0-9-]*$/;
 export function mlbVideoPageUrl(slug: string | null | undefined): string | null
 {
 	return typeof slug === "string" && MLB_VIDEO_SLUG.test(slug) ? `https://www.mlb.com/video/${slug}` : null;
+}
+
+/**
+ * A player's headshot on MLB's image server (S267; game-rooms A9's matchup cards, shown in the Live room): the
+ * address MLB.com's own player pages load, keyed by MLB's person id (MLBAM), 120px wide (three times the cards'
+ * 40px circle), with MLB's generic silhouette as the server's fallback for a player it has no photo of. The form
+ * was checked when this was written: the address for 687473 (Ryan Gusto, the live fixture's pitcher) answered
+ * 200 with a JPEG on 2026-11-29. BT builds it itself (owner, 2026-11-29, A9-Q9: "Browser loads MLB's
+ * (Recommended)", whose caveat read "if MLB changes it, only the fallback catches it"), so `pnpm mlb:scan-drift`
+ * can't see it change; the cards hide an image that fails to load. Null for an id it can't use: 0 (what
+ * `mapAtBat` writes when MLB leaves the pitcher or batter out), a negative number or one that isn't an integer,
+ * as `mlbVideoPageUrl` gives none for a slug it can't use, so a card with no usable id draws no image.
+ */
+export function playerHeadshotUrl(personId: number): string | null
+{
+	return Number.isSafeInteger(personId) && personId > 0
+		? `https://img.mlbstatic.com/mlb-photos/image/upload/d_people:generic:headshot:67:current.png/w_120,q_auto:best/v1/people/${personId}/headshot/67/current`
+		: null;
 }
 
 /**
