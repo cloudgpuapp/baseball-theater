@@ -25,7 +25,7 @@ cd "$(dirname "$0")/.."
 source "$(dirname "$0")/lib/checks.sh"
 
 check 1 "AC 1: S263's text carries an **Owner answer:** line for each of (a) placement, (b) broadcast feed, (c) which games play in BT and (d) the corner player, each quoting the owner, with the owner's 2026-11-29 words pinned"
-check 2 "AC 2: a game-rooms amendment headed '(S263)' draws plays-savant-<state>-<width> for every state (play, pitch, notyet, linkout, runs, hidden) at mobile, medium and desktop, each exported and listed with its width (and every own frame listed), its ## Rules give where the entry sits (the opened at-bat only), the run rows' link out, Live kept out behind a component property, the available, not yet, link out and failed states, Hide Scores, the states' order, which states may look alike, what a screen reader reads and what it overrides, and its ## Components name the Live frames (live-newpitch-*) the pitch view's instances reach"
+check 2 "AC 2: a game-rooms amendment headed '(S263)' draws plays-savant-<state>-<width> for every state (pitch, notyet, linkout, runs, hidden) and no play-level frame (the owner's \"The savant link shouldn't be per play, it's per pitch\") at mobile, medium and desktop, each exported and listed with its width (and every own frame listed), its ## Rules give where the entry sits (the opened at-bat only), the run rows' link out, Live kept out behind a component property, the available, not yet, link out and failed states, Hide Scores, the states' order, which states may look alike, what a screen reader reads and what it overrides, and its ## Components name the Live frames (live-newpitch-*) the pitch view's instances reach"
 check 3 "AC 3: a game-shell amendment headed '(S263)' draws the player playing a Savant clip, video-player-savant-<dialog|failed>-<mobile|medium> and video-player-savant-pitch-away-mobile (no stage frame: the owner's \"Always the dialog\", 2026-11-29), each exported and listed with its width (and every own frame listed), and its ## Rules cover the dialog, A4's floating version and the stage, the title, MLB's credit, the MLBAM disclaimer, the Savant link beside or in place of Direct and MLB.com, no download, no quality menu, the Home / Away switch and the corner player"
 check 4 "AC 4: shared pieces are components: both amendments' ## Components name the Savant video entry as one component set whose variants cover the states, placed as instances; the game-shell one edits video-player (448:4176) as its component; each names BT's Figma file and links its section's node"
 check 5 "AC 5: each amendment is ratified (Ratified by, Date, a quoted Go-ahead line in ## Ratification), no longer calls itself a draft, answers every open question in quotes, and its ## Manifest hashes exactly its own PNGs"
@@ -109,6 +109,8 @@ pin b "A switch in the player"
 pin c "Servers pre checks starting 24h after the game start"
 pin c "Any game"
 pin d "Full player only (Recommended)"
+# After seeing the drafts the owner narrowed (a): every Savant entry belongs to a pitch (2026-11-29).
+pin a "The savant link shouldn't be per play, it's per pitch"
 
 # --- Check 2: the game-rooms amendment ---------------------------------------------------------------
 if [ -z "$AR" ]; then
@@ -120,7 +122,12 @@ else
 	for h in Frames Rules Components Decisions Interpretation "Open questions" Ratification Manifest; do
 		grep -qx "## $h" "$AR" || bad 2 "$AR has no ## $h"
 	done
-	for s in play pitch notyet linkout runs hidden; do
+	# Per pitch (owner, 2026-11-29: "The savant link shouldn't be per play, it's per pitch"): no play-level
+	# frame, and no plays-savant-play-* export may remain (rule 7: the owner's scope change).
+	for w in mobile medium desktop; do
+		[ -e "$RD/plays-savant-play-$w.png" ] && bad 2 "plays-savant-play-$w.png is a play-level frame; every Savant entry is a pitch's"
+	done
+	for s in pitch notyet linkout runs hidden; do
 		for w in mobile medium desktop; do
 			f="plays-savant-$s-$w.png"
 			[ -f "$RD/$f" ] || bad 2 "frame $f is missing"
@@ -189,7 +196,7 @@ else
 			grep -qF "$t" <<<"$body" || bad 3 "## Rules' '$b' bullet does not say '$t'"
 		done
 	}
-	need "The title" "description" "pitch"
+	need "The title" "a pitch's" "Pitch "
 	need "MLB's credit" "MLBAM" "Broadcast video from MLB"
 	need "The broadcast" "\`Home\`" "\`Away\`" "switch"
 	need "The Savant link" "Savant" "*Direct*" "*MLB.com*" "*Copy link*" "*Share*"
