@@ -177,12 +177,10 @@ function mapActions(play: LiveGamePlay, before: ScoreBefore): AtBatAction[] | un
 
 /**
  * One at-bat. `before` is the game's score just before it (S266), which its caller carries through the game's plays in
- * order (`mapPlays`); it defaults to 0–0, the score before the game's first at-bat.
+ * order (`mapPlays`; 0–0 before the game's first at-bat). It is required, so no caller can measure from a score it
+ * didn't mean.
  */
-export function mapAtBat(play: LiveGamePlay, before: ScoreBefore = {
-	away: 0,
-	home: 0,
-}): AtBat
+export function mapAtBat(play: LiveGamePlay, before: ScoreBefore): AtBat
 {
 	const challenge = mapChallenge(play);
 	const actions = mapActions(play, before);
@@ -232,8 +230,8 @@ export function mapAtBat(play: LiveGamePlay, before: ScoreBefore = {
 
 /**
  * The game's at-bats in order (S266), each mapped with the score before it: the `result` score of the nearest earlier
- * at-bat whose result has both scores (one MLB sent without a score is skipped, as S203's Runs view is to skip a row
- * with none), else 0–0.
+ * at-bat whose result has both scores (one MLB sent without a score is skipped, so the score carried on stays the
+ * last one MLB sent), else 0–0.
  */
 export function mapPlays(plays: readonly LiveGamePlay[]): AtBat[]
 {

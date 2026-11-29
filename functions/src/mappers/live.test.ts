@@ -190,7 +190,10 @@ describe("mapAtBat — sparse input", () =>
 			},
 			playEvents: [],
 		};
-		const mapped = mapAtBat(bare);
+		const mapped = mapAtBat(bare, {
+			away: 0,
+			home: 0,
+		});
 
 		expect(mapped.about).toEqual({
 			atBatIndex: 2,
@@ -249,6 +252,9 @@ describe("mapAtBat — sparse input", () =>
 				inning: 1,
 			},
 			playEvents: events,
+		}, {
+			away: 0,
+			home: 0,
 		});
 		expect(mapped.about.halfInning).toBe("bottom");
 		expect(mapped.pitches).toHaveLength(1);
@@ -313,7 +319,10 @@ const BEFORE = play(0, [pitch(0)], "Groundout", [2, 1]);
 
 /**
  * S266 AC 2: which non-pitch events `mapPlays` keeps as `actions` on the last at-bat of each case, given the at-bats
- * before it (the running score carried from them). `want` undefined: `actions` is absent.
+ * before it (the running score carried from them). `want` undefined: `actions` is absent. Every row is built inline:
+ * no recorded feed holds a scoring action (the design intake of 2026-11-29 scanned every `fixtures/raw/live-*.json`),
+ * so the names, descriptions and ids are made up; the one recording with action events, `fixtures/raw/live-12048.json`,
+ * has its own case below.
  */
 const ACTION_CASES: { name: string;
 	plays: LiveGamePlay[];
@@ -552,6 +561,75 @@ const ACTION_CASES: { name: string;
 		plays: [BEFORE, play(1, [pitch(0), pitch(1)], "Home Run", [2, 2])],
 		want: undefined,
 	},
+	{
+		name: "an action MLB marks isScoringPlay at the score before it is kept",
+		plays: [BEFORE, play(1, [pitch(0), action(1, {
+			event: "Stolen Base Home",
+			eventType: "stolen_base_home",
+			description: "Rafaela steals home; the run is credited on the play.",
+			isScoringPlay: true,
+			awayScore: 2,
+			homeScore: 1,
+		}), pitch(2)], "Strikeout", [2, 1])],
+		want: [{
+			index: 1,
+			actionPlayId: "action-1",
+			event: "Stolen Base Home",
+			eventType: "stolen_base_home",
+			description: "Rafaela steals home; the run is credited on the play.",
+			awayScore: 2,
+			homeScore: 1,
+			outs: 1,
+		}],
+	},
+	{
+		name: "an action with no isScoringPlay at the score before it is not kept",
+		plays: [BEFORE, play(1, [pitch(0), action(1, {
+			event: "Pickoff Attempt 1B",
+			eventType: "pickoff_attempt_1b",
+			description: "Pickoff attempt at 1st base.",
+			awayScore: 2,
+			homeScore: 1,
+		}), pitch(2)], "Strikeout", [2, 1])],
+		want: undefined,
+	},
+	{
+		name: "a pitch whose details carry a scoring run is never an action (the at-bat's own row shows it)",
+		plays: [BEFORE, play(1, [pitch(0), {
+			index: 1,
+			isPitch: true,
+			playId: "pitch-1",
+			details: {
+				event: "Single",
+				eventType: "single",
+				isScoringPlay: true,
+				awayScore: 2,
+				homeScore: 2,
+			},
+		}, pitch(2)], "Single", [2, 2])],
+		want: undefined,
+	},
+	{
+		name: "a scoring action named like the result but not the at-bat's last event is kept",
+		plays: [BEFORE, play(1, [pitch(0), action(1, {
+			event: WILD_PITCH,
+			eventType: "wild_pitch",
+			description: "Wild pitch. Rafaela scores.",
+			isScoringPlay: true,
+			awayScore: 2,
+			homeScore: 2,
+		}), pitch(2)], WILD_PITCH, [2, 2])],
+		want: [{
+			index: 1,
+			actionPlayId: "action-1",
+			event: WILD_PITCH,
+			eventType: "wild_pitch",
+			description: "Wild pitch. Rafaela scores.",
+			awayScore: 2,
+			homeScore: 2,
+			outs: 1,
+		}],
+	},
 ];
 
 describe("S266 AC 2: mapPlays keeps the runs scored during an at-bat as actions", () =>
@@ -569,7 +647,7 @@ describe("S266 AC 2: mapPlays keeps the runs scored during an at-bat as actions"
 		}
 	});
 
-	it("S266 AC 2: mapAtBat measures from the score its caller gives, 0–0 by default", () =>
+	it("S266 AC 2: mapAtBat measures from the score its caller gives", () =>
 	{
 		const passedBall = play(0, [pitch(0), action(1, {
 			event: "Passed Ball",
@@ -577,16 +655,19 @@ describe("S266 AC 2: mapPlays keeps the runs scored during an at-bat as actions"
 			description: "Passed ball.",
 			isScoringPlay: false,
 			awayScore: 0,
-			homeScore: 4,
-		}), pitch(2)], "Single", [0, 4]);
-		expect(mapAtBat(passedBall).actions).toHaveLength(1);
+			homeScore: 1,
+		}), pitch(2)], "Single", [0, 1]);
+		expect(mapAtBat(passedBall, {
+			away: 0,
+			home: 0,
+		}).actions).toHaveLength(1);
 		expect("actions" in mapAtBat(passedBall, {
 			away: 0,
-			home: 4,
+			home: 1,
 		})).toBe(false);
 	});
 
-	it("S266 AC 2: live-12048's balk, passed ball and wild pitch, each with the real score before its at-bat, are not kept", () =>
+	it("S266 AC 2: fixtures/raw/live-12048.json's balk, passed ball and wild pitch, each with the real score before its at-bat, are not kept", () =>
 	{
 		const feed = parseLiveFeedResponse(readRaw("live-12048.json"));
 		const found = feed.liveData.plays.allPlays.flatMap((p) => p.playEvents

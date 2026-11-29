@@ -13,9 +13,6 @@ import { fileURLToPath } from "node:url";
 import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
 import { migrate } from "drizzle-orm/pglite/migrator";
-import type {
-	AtBat, AtBatAction, GameSnapshot,
-} from "@bt/domain";
 import { SCHEDULE_MONTH_CLAIM_LEASE_MS, SCHEDULE_MONTH_REFRESH_INTERVAL_MS } from "@bt/domain";
 import { sql } from "drizzle-orm";
 import {
@@ -25,9 +22,10 @@ import type { ScheduleRepository } from "@bt/ports";
 import { FixtureMlbStatsClient } from "../fixtures/mlb.js";
 import { memoryScheduleStores } from "../memory/repos.js";
 import {
-	describeClipEngagementContract, describeGameHighlightContract, describeExtrasRepairContract, describeGameRecheckContract, describeGameStateContract,
+	describeClipEngagementContract, describeGameActionsContract, describeGameHighlightContract,
+	describeExtrasRepairContract, describeGameRecheckContract, describeGameStateContract,
 	describeLateAsksMarkContract, describeOwedEdgePurgeContract,
-	describePlayerIdContract, describeServedBaseContract,
+	describePlayerIdContract, describeServedBaseContract, withOneAtBat,
 } from "../repository-contract.js";
 import { contractGame, describeStorageContract } from "../storage-contract.js";
 import type { PostgresDb } from "./repos.js";
@@ -372,86 +370,15 @@ describe.each([
 	});
 });
 
-/**
- * S266 AC 5: an at-bat's `actions` (the runs scored during it) are part of the stored game document, so they read back
- * as written; a game stored before S266 has none and reads without them, as it was.
- */
-describe("S266 AC 5 Postgres games keep an at-bat's actions", () =>
+// S266 AC 5: an at-bat's actions are part of the stored document, so they read back as written (case (t)).
+describeGameActionsContract("S266 AC 5 PostgresGameRepository", fresh((d) => new PostgresGameRepository(d)), contractGame);
+
+describe("S266 AC 5 Postgres games stored before S266", () =>
 {
-	const wildPitch: AtBatAction = {
-		index: 1,
-		actionPlayId: "00120486-0926-0043-000c-f08cd117d70a",
-		event: "Wild Pitch",
-		eventType: "wild_pitch",
-		description: "With Jarren Duran batting, wild pitch by Carlos Rodón. Ceddanne Rafaela scores.",
-		awayScore: 2,
-		homeScore: 2,
-		outs: null,
-	};
-
-	/** The contract game with one at-bat of its own, carrying `actions` when given. */
-	async function gameWith(gamePk: number, actions?: AtBatAction[]): Promise<GameSnapshot>
-	{
-		const game = await contractGame(gamePk, "2024-07-04");
-		const atBat: AtBat = {
-			about: {
-				atBatIndex: 0,
-				halfInning: "bottom",
-				inning: 3,
-				isComplete: true,
-				isScoringPlay: true,
-			},
-			result: {
-				event: "Strikeout",
-				description: "Jarren Duran strikes out swinging.",
-				eventType: "strikeout",
-				isOut: true,
-				rbi: 0,
-				awayScore: 2,
-				homeScore: 2,
-			},
-			matchup: {
-				batter: {
-					id: 1,
-					fullName: "Jarren Duran",
-				},
-				pitcher: {
-					id: 2,
-					fullName: "Carlos Rodón",
-				},
-				batSide: "L",
-				pitchHand: "L",
-			},
-			count: {
-				balls: 1,
-				strikes: 3,
-				outs: 2,
-			},
-			pitches: [],
-			...actions && {
-				actions,
-			},
-		};
-		return {
-			...game,
-			plays: [atBat],
-		};
-	}
-
-	it("S266 AC 5: a game stored with actions reads back with them", async () =>
-	{
-		await emptied();
-		const repo = new PostgresGameRepository(db);
-		await repo.upsert(await gameWith(266001, [wildPitch]));
-		const stored = await repo.getByPk(266001);
-		expect(stored?.plays[0]?.actions).toEqual([wildPitch]);
-		expect((await repo.getMany([266001]))[0]?.plays[0]?.actions).toEqual([wildPitch]);
-	});
-
 	it("S266 AC 5: a game stored before S266, with no actions, reads as none without an error", async () =>
 	{
 		await emptied();
-		const old = await gameWith(266002);
+		const old = withOneAtBat(await contractGame(266002, "2024-07-04"));
 		// Written as a row stored before S266 was, by SQL rather than through the repository.
 		await db.execute(sql`INSERT INTO games (game_pk, official_date, version, document)
 			VALUES (${old.gamePk}, ${old.officialDate}, ${old.version}, ${JSON.stringify(old)}::jsonb)`);
