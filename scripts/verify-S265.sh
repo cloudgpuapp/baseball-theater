@@ -18,9 +18,9 @@ source "$(dirname "$0")/lib/checks.sh"
 
 check 1 "a shell-scoreboard amendment headed '(S265)' quotes the owner ('The Dodgers game is taller for some reason', 'Matches; amend the frame'), has **Adds:**, **Overrides:**, **Repeals:** and the sections ## Frames, ## Heights, ## Components, ## Decisions, ## Open questions, ## Ratification and ## Manifest, and says it is a draft until the owner ratifies it"
 check 2 "its ## Frames draws the live card (LAD–SD, Bot 7) with its status on the R H E line at mobile, medium and desktop (scoreboard-card-height-{mobile,medium,desktop}.png, each listed, paired and present), and every PNG it adds is listed"
-check 3 "its ## Heights table gives, for each of the three frames, the live card's and the final card's height measured on the exported PNG, and they are equal"
+check 3 "its ## Heights table gives, for each of the three frames, the live card's and the final card's height measured on the exported PNG, and they are equal (and, where python3 has PIL, the PNG measures the same)"
 check 4 "the game card is one component: ## Components names the 'Rich Scoreboard Module' component set (207:1983) with its Live, Final and Scheduled variants placed as instances, says no copy of the card was found or which copies were swapped, and names the frames its edit reaches"
-check 5 "a ## Supersedes section names A7's three frames by path (amendments/scoreboard-slot-winprob-mobile.png, -medium.png, -desktop.png)"
+check 5 "a ## Supersedes section names A7's three frames by path (amendments/scoreboard-slot-winprob-mobile.png, -medium.png, -desktop.png), and every .png path it names is a file under docs/v3/visual/"
 check 6 "ratified by the owner, quoted: its ## Ratification has a 'Go-ahead: \"…\"' line (rule 18; never written without the owner's words), and its ## Manifest hashes exactly its own PNGs"
 check 7 "S265's snapshot records Status done (story_snapshot_status)"
 check 8 "no sealed file changed: shell-scoreboard's RATIFIED.md and its PNGs, the other amendments and the PNGs their manifests seal"
@@ -111,6 +111,39 @@ else
 			continue
 		}
 		[ "$live" = "$final" ] || bad 3 "$f: live card ${live}px, final card ${final}px"
+		# Measure the PNG itself when python3 with PIL is here (it is optional, so CI without it still
+		# grades the table): in a column 4px inside a card's left edge, each card is a run of pixels that
+		# differ from the page's ground. Card columns are where A7's frames, which these copy, place them:
+		# mobile stacks final then live in one column; medium and desktop put final left, live right.
+		[ -f "$DIR/$f" ] || continue
+		python3 -I -c 'import PIL' 2>/dev/null || continue
+		measured=$(python3 -I - "$DIR/$f" "$w" <<'PY'
+import sys
+from PIL import Image
+path, width = sys.argv[1], sys.argv[2]
+im = Image.open(path).convert("RGB")
+px = im.load()
+def runs(x, y0=130, y1=560):
+    bg = px[x, y0]
+    out, start = [], None
+    for y in range(y0, min(y1, im.size[1])):
+        d = sum(abs(a - b) for a, b in zip(px[x, y], bg)) > 6
+        if d and start is None:
+            start = y
+        if not d and start is not None:
+            out.append(y - start)
+            start = None
+    return out
+cols = {"mobile": (20, 20, 1), "medium": (20, 394, 0), "desktop": (260, 634, 0)}[width]
+final = runs(cols[0])[0]
+live = runs(cols[1])[cols[2]]
+print(live, final)
+PY
+		) || {
+			bad 3 "$f: could not measure its cards"
+			continue
+		}
+		[ "$measured" = "$live $final" ] || bad 3 "$f: measured live and final ${measured// /px, }px, the ## Heights row says ${live}px, ${final}px"
 	done
 
 	# --- Check 4: one component set, placed as instances -------------------------------------------------
@@ -129,6 +162,12 @@ else
 	for w in mobile medium desktop; do
 		has "$sup" "amendments/scoreboard-slot-winprob-$w.png" || bad 5 "## Supersedes does not name amendments/scoreboard-slot-winprob-$w.png"
 	done
+	# AC 3 names each frame by path: every `….png` it lists is a real file under docs/v3/visual/
+	# (a brace pattern or a misspelt path names no file).
+	while IFS= read -r p; do
+		[ -z "$p" ] && continue
+		[ -f "docs/v3/visual/$p" ] || bad 5 "## Supersedes names $p, which is no file under docs/v3/visual/"
+	done <<<"$(grep -oE '`[^`]+\.png`' <<<"$sup" | tr -d '`' | sort -u)"
 
 	# --- Check 6: ratified in the owner's words, manifest ------------------------------------------------
 	rat=$(section "$A" Ratification)
