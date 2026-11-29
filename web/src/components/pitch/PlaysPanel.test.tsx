@@ -1271,8 +1271,24 @@ describe("S203: every play row leads with what happened; Runs grouped by half-in
 			expect(screen.getByText(WILD_PITCH.description)).toBeInTheDocument();
 			expect(screen.getByText(HAPP.result.description)).toBeInTheDocument();
 			expect(within(actionControl()).getByTestId("hidden-score")).toBeInTheDocument();
+			// Nor does a row's accessible name or description carry a score: the action row's and every at-bat row's.
+			for (const row of document.querySelectorAll<HTMLElement>(".mantine-Accordion-control"))
+			{
+				expect(row).not.toHaveAccessibleName(/\d–\d|\bruns?\b/);
+				expect(row).not.toHaveAccessibleDescription(/\d–\d/);
+			}
+			expect(actionControl()).toHaveAccessibleName("Top 3 · Wild Pitch during Ian Happ's at-bat");
 		});
 	}
+
+	it("S203 AC 3 descriptions are announced: each row's control keeps its name and is described by MLB's description, at-bat and action rows alike", () =>
+	{
+		wrapAt(SCORED);
+		choose("3");
+		expect(control(document.body, HAPP)).toHaveAccessibleName(`Top 3 · Ian Happ — ${HAPP.result.event}`);
+		expect(control(document.body, HAPP)).toHaveAccessibleDescription(HAPP.result.description);
+		expect(actionControl()).toHaveAccessibleDescription(WILD_PITCH.description);
+	});
 
 	it("S203 AC 8: with the 5th chosen there is no 5th inning heading, only its halves; Runs keeps its heading", () =>
 	{
@@ -1304,8 +1320,14 @@ describe("an at-bat still in progress (S203)", () =>
 			},
 		};
 		wrapAt([...PLAYS.slice(0, -1), live]);
-		const row = control(document.body, live);
+		// Named by its half and batter, with no dangling " — " where the event will go, and no description yet.
+		const row = screen.getByRole("button", {
+			name: `Bot 9 · ${live.matchup.batter.fullName}`,
+		});
 		expect(row.textContent).toMatch(new RegExp(`^${live.matchup.batter.fullName}${live.matchup.pitcher.fullName}`));
 		expect(row).toHaveTextContent(`${live.pitches.length} pitches`);
+		// No empty description line is drawn, and none describes the control.
+		expect([...row.querySelectorAll("p")].filter((line) => line.textContent === "")).toHaveLength(0);
+		expect(row).not.toHaveAttribute("aria-describedby");
 	});
 });

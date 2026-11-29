@@ -63,7 +63,7 @@ export function inningShortLabel(linescore: InningLinescore | null): string | nu
 export type HalfInning = Pick<AtBat["about"], "halfInning" | "inning">;
 
 /**
- * A half-inning as the inning pill and the Plays room's scoring tag spell it, `Top 6` / `Bot 3` /
+ * A half-inning as the inning pill and the Plays rows' accessible names spell it, `Top 6` / `Bot 3` /
  * `Top 10`: the number, no ordinal (S145; game-shell A6, owner, 2026-11-19: "Don't use ordinals,
  * just numbers"). Takes plain fields so Search's rows, which have no `AtBat`, call it too; the one
  * spelling of a half-inning's short label (ADR-025). Replaces S97's at-bat label (`Top 6th`), and its test.

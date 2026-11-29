@@ -43,9 +43,15 @@ function rowValue(row: TimelineRow): string
 }
 
 /** A row's element id: `at-bat-<atBatIndex>` for an at-bat (a play link scrolls to it), `play-action-…` for an action. */
-function rowId(value: string): string
+function rowId(row: TimelineRow): string
 {
-	return value.startsWith("action-") ? `play-${value}` : `at-bat-${value}`;
+	return row.kind === "action" ? `play-${rowValue(row)}` : `at-bat-${rowValue(row)}`;
+}
+
+/** MLB's description of the row's play (an action's own, or the at-bat's result's); empty while an at-bat is in progress. */
+function rowDescription(row: TimelineRow): string
+{
+	return row.kind === "action" ? row.action.description : row.atBat.result.description;
 }
 
 /**
@@ -57,7 +63,9 @@ function rowLabel(row: TimelineRow): string
 {
 	const tag = halfInningLabel(row.atBat.about);
 	const batter = row.atBat.matchup.batter.fullName;
-	return row.kind === "action" ? `${tag} · ${row.action.event} during ${batter}'s at-bat` : `${tag} · ${batter} — ${row.atBat.result.event}`;
+	if (row.kind === "action") return `${tag} · ${row.action.event} during ${batter}'s at-bat`;
+	// An at-bat still in progress has no event yet: its name ends with the batter, not a dangling " — ".
+	return row.atBat.result.event ? `${tag} · ${batter} — ${row.atBat.result.event}` : `${tag} · ${batter}`;
 }
 
 /**
@@ -75,8 +83,13 @@ function rowLabel(row: TimelineRow): string
  * name the batter and pitcher, so the open row is this same row (A9's `play-row` `State=Expanded`).
  */
 function PlayRow({
-	row, runs, scoresHidden, away, home,
+	row, runs, scoresHidden, away, home, descriptionId,
 }: { row: TimelineRow;
+	/**
+	 * The description line's id, which the row's control names in `aria-describedby`: `description-<row id>`,
+	 * so it never starts `at-bat-`, the prefix the room's tests and specs find rows by.
+	 */
+	descriptionId: string;
 	/** The row's `runsOnRow` in the game's timeline. */
 	runs: number | null;
 	scoresHidden: boolean;
@@ -96,7 +109,8 @@ function PlayRow({
 			}}>
 				{/* An at-bat still in progress has no event yet (MLB sends it with the result): its batter, in full, stands in. */}
 				<Text fz={15} fw={600}>{action ? action.event : atBat.result.event || atBat.matchup.batter.fullName}</Text>
-				<Text fz={13}>{action ? action.description : atBat.result.description}</Text>
+				{/* None yet while an at-bat is in progress: no empty line is drawn. */}
+				{rowDescription(row) ? <Text fz={13} id={descriptionId}>{rowDescription(row)}</Text> : null}
 			</Stack>
 			<Stack gap={0} align="flex-end" ta="right" data-testid="play-row-details" style={{
 				flexShrink: 0,
@@ -252,7 +266,7 @@ function InningPicker({
 
 /**
  * The Plays room (S41; game-rooms `plays-mobile` / `-medium` / `-desktop` /
- * `plays-scoring-mobile`): the boxed-inning linescore (S2's `Linescore`), then one
+ * `plays-scoring-mobile`, and A9's `plays-innings-*` and `plays-scoring-grouped-*`, S202 and S203): the boxed-inning linescore (S2's `Linescore`), then one
  * inning at a time — its top and bottom halves as play rows (`PlayRow`, S203: each at-bat, and each run
  * scored during one as its own row) — with the docked inning picker
  * (`InningPicker`, S202, game-rooms A9) or a column of the line score to choose another inning,
@@ -581,7 +595,8 @@ function PlaysAccordion({
 	{
 		const wasPending = pending.current !== null;
 		pending.current = value;
-		const item = value === null ? null : document.getElementById(rowId(value));
+		const row = value === null ? undefined : sections.flatMap((section) => section.rows).find((other) => rowValue(other) === value);
+		const item = row ? document.getElementById(rowId(row)) : null;
 		if (value === null || !item)
 		{
 			switching.current = false;
@@ -663,7 +678,7 @@ function PlaysAccordion({
 						return (
 							<Fragment key={value}>
 								<Accordion.Item
-									id={rowId(value)}
+									id={rowId(row)}
 									value={value}
 									data-marked={isMarked || undefined}
 									style={{
@@ -674,13 +689,15 @@ function PlaysAccordion({
 									{/* The play button sits beside the toggle, not in it: `Accordion.Control` is a button, which
 									    can't hold another, and playing the clip mustn't open the play (#422). */}
 									<Group gap={0} wrap="nowrap" align="flex-start">
-										<Accordion.Control aria-label={rowLabel(row)} style={{
+										{/* The label names the row for a screen reader (the half, batter and result); the description,
+										    which the label would otherwise replace, is still read through aria-describedby. */}
+										<Accordion.Control aria-label={rowLabel(row)} aria-describedby={rowDescription(row) ? `description-${rowId(row)}` : undefined} style={{
 											flex: 1,
 											minWidth: 0,
 											// The open row is raised (A9's `play-row` `State=Expanded`).
 											background: open === value ? "var(--bt-raised-current)" : undefined,
 										}}>
-											<PlayRow row={row} runs={runsOf(row)} scoresHidden={scoresHidden} away={away} home={home} />
+											<PlayRow row={row} runs={runsOf(row)} scoresHidden={scoresHidden} away={away} home={home} descriptionId={`description-${rowId(row)}`} />
 										</Accordion.Control>
 										{clip && title && clipHref ? (
 											<Tooltip label={title} multiline maw={280}>
