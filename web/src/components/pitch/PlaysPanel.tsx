@@ -157,12 +157,16 @@ function InningPicker({
 			data-selected={view === value ? "true" : undefined}
 			onClick={() => onChoose(value)}
 			className={view === value ? undefined : "bt-hover"}
-			w={value === "runs" && strip ? 40 : 36}
+			// On the strip, nine innings, the divider and Runs fit a 390px screen as drawn (9 × 30 + 40 + gaps
+			// + 32px inset = 383px), and the innings shrink to 22px so they still fit down to a 320px phone
+			// (9 × 22 + 81 = 279px of its 288px); past that (extra innings) the strip scrolls sideways.
+			w={strip ? (value === "runs" ? 40 : 30) : 36}
 			h={strip ? 34 : 30}
 			fz={value === "runs" ? 11 : 14}
 			ta="center"
 			style={{
-				flexShrink: 0,
+				flexShrink: strip && value !== "runs" ? 1 : 0,
+				minWidth: strip && value !== "runs" ? 22 : undefined,
 				borderRadius: 6,
 				background: view === value ? "var(--bt-primary)" : undefined,
 				color: "var(--bt-light)",

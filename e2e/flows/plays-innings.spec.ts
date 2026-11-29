@@ -119,10 +119,37 @@ test("S202 AC 2 picker pinned at 390: scrolled part way down the plays, the stri
 	expect(y).toBeLessThan(max);
 	const bar = await box(strip);
 	expect(Math.abs(bar.y + bar.height - 844)).toBeLessThanOrEqual(1);
+	// A nine-inning game's strip fits the screen, Runs included, as A9 draws it.
+	const runs = await box(strip.getByRole("button", {
+		name: "Runs",
+	}));
+	expect(runs.x + runs.width).toBeLessThanOrEqual(390);
 	// It is drawn over the plays there, as A9's `plays-picker-pinned-mobile` draws it.
 	const rows = await playRows(page).evaluateAll((elements) => elements.map((element) => element.getBoundingClientRect().bottom));
 	expect(rows.some((bottom) => bottom > 844 - 1)).toBe(true);
 });
+
+for (const width of [360, 320])
+{
+	test(`S202 AC 2 nine-inning strip fits a ${width}px phone, Runs included`, async ({ page }, testInfo) =>
+	{
+		test.skip(testInfo.project.name !== "mobile", "the strip is the mobile picker");
+		await page.setViewportSize({
+			width,
+			height: 844,
+		});
+		const strip = await openPlays(page);
+		const runs = await box(strip.getByRole("button", {
+			name: "Runs",
+		}));
+		expect(runs.x + runs.width).toBeLessThanOrEqual(width);
+		// Nothing to scroll sideways: every item is on the strip.
+		expect(await strip.getByRole("button", {
+			name: "1",
+			exact: true,
+		}).evaluate((item) => item.parentElement!.scrollWidth - item.parentElement!.clientWidth)).toBeLessThanOrEqual(0);
+	});
+}
 
 test("S202 AC 2 picker at rest above the footer at 390: scrolled to the end, the strip sits above the footer and below the last play", async ({ page }, testInfo) =>
 {
