@@ -11,8 +11,11 @@
 # Every match reads a here-string or a file (`grep -q … <<<"$x"`), never `… | grep -q`: under pipefail an
 # early-exiting grep -q gives the writer SIGPIPE, so a present match could report as missing.
 # AC 1's answers are recorded one per decision as `**Owner answer:** (a) …` to `(d) …` (the grader's
-# reading of "one question per decision"), so AC 6 can find (a)–(c)'s quotes. Once the owner answers,
-# checks 1 and 5 are updated before the shipping commit to pin the literal words (AC 1, AC 5).
+# reading of "one question per decision"), so AC 6 can find (a)–(c)'s quotes. The owner answered on
+# 2026-11-29, so check 1 pins the literal words (AC 1) and checks 2 and 3 follow what they settled: every
+# Savant video in the opened at-bat, none on the closed row or in Live, a run row linking out by its
+# action id, a Home / Away switch in the player, a server check from 24 hours after the game starts, and
+# the full player only. Check 5 pins the go-ahead once the owner ratifies (AC 5).
 
 set -uo pipefail
 cd "$(dirname "$0")/.."
@@ -20,9 +23,9 @@ cd "$(dirname "$0")/.."
 # shellcheck source=lib/checks.sh
 source "$(dirname "$0")/lib/checks.sh"
 
-check 1 "AC 1: S263's text carries an **Owner answer:** line for each of (a) placement, (b) broadcast feed, (c) which games play in BT and (d) the corner player, each quoting the owner"
-check 2 "AC 2: a game-rooms amendment headed '(S263)' draws the entry at mobile, medium and desktop (every frame exported and listed), its ## Rules give the available, not yet, link out and failed states, Hide Scores, the states' order, which states may look alike, what a screen reader reads and what it overrides, and its ## Components name the Live frames (live-newpitch-*) the pitch view's instances reach"
-check 3 "AC 3: a game-shell amendment headed '(S263)' draws the player playing a Savant clip at mobile and medium (every frame exported and listed), and its ## Rules cover the dialog, A4's floating version and the stage, the title, MLB's credit, the MLBAM disclaimer, the Savant link beside or in place of Direct and MLB.com, no download, no quality menu, the feed and the corner player"
+check 1 "AC 1: S263's text carries an **Owner answer:** line for each of (a) placement, (b) broadcast feed, (c) which games play in BT and (d) the corner player, each quoting the owner, with the owner's 2026-11-29 words pinned"
+check 2 "AC 2: a game-rooms amendment headed '(S263)' draws the entry at mobile, medium and desktop (every frame exported and listed), its ## Rules give where the entry sits (the opened at-bat only), the run rows' link out, Live kept out behind a component property, the available, not yet, link out and failed states, Hide Scores, the states' order, which states may look alike, what a screen reader reads and what it overrides, and its ## Components name the Live frames (live-newpitch-*) the pitch view's instances reach"
+check 3 "AC 3: a game-shell amendment headed '(S263)' draws the player playing a Savant clip at mobile and medium (every frame exported and listed), and its ## Rules cover the dialog, A4's floating version and the stage, the title, MLB's credit, the MLBAM disclaimer, the Savant link beside or in place of Direct and MLB.com, no download, no quality menu, the Home / Away switch and the corner player"
 check 4 "AC 4: shared pieces are components: both amendments' ## Components name the Savant video entry as one component set whose variants cover the states, placed as instances; the game-shell one edits video-player (448:4176) as its component; each names BT's Figma file and links its section's node"
 check 5 "AC 5: each amendment is ratified (Ratified by, Date, a quoted Go-ahead line in ## Ratification), no longer calls itself a draft, answers every open question in quotes, and its ## Manifest hashes exactly its own PNGs"
 check 6 "AC 6: FEATURES' Savant play/pitch video links (+ delay) row quotes every owner quote of AC 1 (a)-(c)"
@@ -92,6 +95,19 @@ grep -qiE 'Wild Pitch|actionPlayId|scores during' <<<"$a_line" || bad 1 "the (a)
 grep -qiE 'home|away|feed' <<<"$(grep -E '^\*\*Owner answer:\*\* \(b\) ' "$TMP/answers.txt")" || bad 1 "the (b) answer does not name the feed"
 grep -qiE 'regular|postseason|every game' <<<"$(grep -E '^\*\*Owner answer:\*\* \(c\) ' "$TMP/answers.txt")" || bad 1 "the (c) answer does not say which games play in BT"
 grep -qiE 'corner' <<<"$(grep -E '^\*\*Owner answer:\*\* \(d\) ' "$TMP/answers.txt")" || bad 1 "the (d) answer does not name the corner player"
+# The owner's literal words (2026-11-29), each on its own decision's line.
+pin() {
+	grep -qF "*\"$2\"*" <<<"$(grep -E "^\*\*Owner answer:\*\* \($1\) " "$TMP/answers.txt")" || bad 1 "the ($1) answer does not quote the owner's \"$2\""
+}
+pin a "Both (Recommended)"
+pin a "Pitch videos only show in the expanded view"
+pin a "No, expanded view only"
+pin a "Not in Live (Recommended)"
+pin a "Link out when it has an id"
+pin b "A switch in the player"
+pin c "Servers pre checks starting 24h after the game start"
+pin c "Any game"
+pin d "Full player only (Recommended)"
 
 # --- Check 2: the game-rooms amendment ---------------------------------------------------------------
 if [ -z "$AR" ]; then
@@ -112,12 +128,20 @@ else
 	for f in $(own_frames "$RD" "$AR"); do
 		grep -qF "\`$f\`" <<<"$(section "$AR" Frames)" || bad 2 "$f is not listed in ## Frames"
 	done
-	for l in Available "Not yet" "Link out" Failed "Hide Scores" Order "Screen reader"; do
+	for l in Available "Not yet" "Link out" Failed "Hide Scores" Order "Screen reader" "Where" "Run rows" "Live"; do
 		[ -n "$(rule "$AR" "$l")" ] || bad 2 "## Rules has no '- **$l:**' bullet"
 	done
 	grep -qiE 'player' <<<"$(rule "$AR" Available)" || bad 2 "Available: does not say pressing it opens the player"
 	ny=$(rule "$AR" "Not yet")
-	grep -qiE 'Savant' <<<"$ny" && grep -qiE '2 days|two days' <<<"$ny" || bad 2 "Not yet: does not say it links to Savant's page and why (the 2-day wait)"
+	grep -qiE 'Savant' <<<"$ny" && grep -qiE '24 hours' <<<"$ny" || bad 2 "Not yet: does not say it links to Savant's page until the server's check (from 24 hours after the game starts)"
+	wh=$(rule "$AR" Where)
+	grep -qiE 'opened at-bat' <<<"$wh" && grep -qiE 'closed' <<<"$wh" && grep -qF 'B422' <<<"$wh" ||
+		bad 2 "Where: does not put every Savant video in the opened at-bat, the closed row keeping only B422's highlight button"
+	rr=$(rule "$AR" "Run rows")
+	grep -qF 'actionPlayId' <<<"$rr" && grep -qiE 'no id' <<<"$rr" && grep -qiE 'unchecked|not checked|nobody has checked' <<<"$rr" ||
+		bad 2 "Run rows: does not say a run row links out by its actionPlayId, shows nothing with no id, and that the page's video is unchecked"
+	lv=$(rule "$AR" Live)
+	grep -qiE 'property' <<<"$lv" && grep -qF 'live-newpitch' <<<"$lv" || bad 2 "Live: does not keep the entry out of Live behind a component property its live-newpitch instances turn off"
 	lo=$(rule "$AR" "Link out")
 	grep -qiE 'package' <<<"$lo" && grep -qiE 'Savant' <<<"$lo" || bad 2 "Link out: does not say it is a plain Savant link when the package is absent"
 	fl=$(rule "$AR" Failed)
@@ -148,7 +172,7 @@ else
 		grep -qF "\`$f\`" <<<"$(section "$AS" Frames)" || bad 3 "$f is not listed in ## Frames"
 	done
 	rs=$(section "$AS" Rules)
-	for t in dialog A4 stage title MLBAM Savant Direct MLB.com download quality feed corner; do
+	for t in dialog A4 stage title MLBAM Savant Direct MLB.com download quality Home Away corner; do
 		grep -qiF "$t" <<<"$rs" || bad 3 "## Rules does not mention '$t'"
 	done
 	grep -qiE "MLB's credit|credit" <<<"$rs" || bad 3 "## Rules does not draw MLB's credit"
