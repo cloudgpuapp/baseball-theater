@@ -50,8 +50,8 @@ export const SCOREBOARD_DAY_GAMES = [
 	},
 ] as const;
 
-/** The Game-Row Slot settings these specs use: Status, the default, and Win Probability (A7's slot, which A19's frames draw). */
-export type DaySlot = "status" | "winProbability";
+/** The Game-Row Slot settings these specs use: Status (the default), Win Probability (A7's slot, which A19's frames draw) and Room Menu. */
+export type DaySlot = "status" | "winProbability" | "roomMenu";
 
 /** The date the day is served on: the fixtures' own. */
 export const SCOREBOARD_DAY_DATE = "2026-09-05";
@@ -82,7 +82,7 @@ const DAY = {
 /**
  * Signs in as the dev account and opens the scoreboard on the day above, with the account's settings answered as
  * Game-Row Slot `gameRowSlot` and Hide Scores `hideScores` (so no spec writes the shared dev account's settings),
- * then waits for the live card's slot (its count on Status, its line on Win Probability), the masks with Hide
+ * then waits for the live card's slot (its count on Status, its line on Win Probability, its rooms on Room Menu), the masks with Hide
  * Scores on, and the fonts. Call on a fresh page, before any navigation.
  */
 export async function serveScoreboardDay(page: Page, { gameRowSlot, hideScores }: { gameRowSlot: DaySlot;
@@ -105,7 +105,7 @@ export async function serveScoreboardDay(page: Page, { gameRowSlot, hideScores }
 		},
 	}));
 	await signInDev(page, `/games/${SCOREBOARD_DAY_DATE}`);
-	const occupant = gameRowSlot === "winProbability" ? "winProbability" : "count";
+	const occupant = gameRowSlot === "status" ? "count" : gameRowSlot;
 	await page.locator(`[data-game-pk="2"] [data-occupant="${occupant}"]`).waitFor();
 	await page.locator("[data-game-pk=\"1\"]").waitFor();
 	if (hideScores) await page.locator("[data-game-pk=\"2\"] [data-testid=\"hidden-score\"]").first().waitFor();

@@ -4,8 +4,8 @@
  * A19 ## Heights; owner, 2026-11-29, on the scheduled card: "Make it 126px too"). The day is S108's, built from
  * the fixtures by `serveScoreboardDay` (`e2e/design/__tests__/scoreboard-day.ts`, which says why no single fixture
  * date serves): game 823823 final from `fixtures/schedule-2026-09-05.json`, and its live and pre-game moments from
- * `fixtures/schedule-823823-moments.json`. Each width is measured with the Game-Row Slot on Status (the default)
- * and on Win Probability (A7's slot, which A19's frames draw), and each card is found by its gamePk and must show
+ * `fixtures/schedule-823823-moments.json`. Each width is measured with the Game-Row Slot on Status (the default),
+ * on Win Probability (A7's slot, which A19's frames draw) and on Room Menu (four rooms on a live or final card), and each card is found by its gamePk and must show
  * its phase (`data-phase`: "final", "live", "pregame").
  *
  * At 390, 768 and 1200px, with Hide Scores off and then on, the three cards' boxes must be within 1px of each
@@ -25,7 +25,7 @@ import type { DaySlot } from "../design/__tests__/scoreboard-day.js";
 const WIDTHS = [390, 768, 1200] as const;
 
 /** The Game-Row Slot settings measured. */
-const SLOTS: DaySlot[] = ["status", "winProbability"];
+const SLOTS: DaySlot[] = ["status", "winProbability", "roomMenu"];
 
 /** A19's card height, in px. */
 const CARD_HEIGHT = 126;
