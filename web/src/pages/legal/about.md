@@ -14,6 +14,8 @@ You can use Baseball Theater without an account. Signing in with your email lets
 
 Game data and videos come from Major League Baseball's public data feeds. Baseball Theater is an independent fan site and is not affiliated with or endorsed by Major League Baseball or any of its teams.
 
+Player ids that link to other stats sites come from the [Chadwick Bureau Register](https://github.com/chadwickbureau/register), used under the [Open Data Commons Attribution License](http://opendatacommons.org/licenses/by/1.0/).
+
 ## Get in touch
 
 Questions, ideas and problem reports are welcome on r/BaseballTheater, linked as Support & Community at the foot of every page.

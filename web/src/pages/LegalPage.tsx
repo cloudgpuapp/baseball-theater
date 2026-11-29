@@ -1,16 +1,38 @@
 import {
-	List, Stack, Text, Title,
+	Anchor, List, Stack, Text, Title,
 } from "@mantine/core";
-import type { LegalPageName } from "./legal/legalText.js";
+import { Link } from "react-router-dom";
+import type { LegalInline, LegalPageName } from "./legal/legalText.js";
 import { LEGAL_TEXT, parseLegalText } from "./legal/legalText.js";
+
+/**
+ * A paragraph's or list item's runs (S253): its words, and each link drawn as an `Anchor` in the words'
+ * own colour, always underlined, the form of the support address inside Your data's words in Settings
+ * (without its medium weight), so a link reads as one in running text. An outside address opens in a new tab with `rel="noopener noreferrer"`, as the footer's
+ * Support & Community link does; a site path stays in the app through React Router's `Link`.
+ */
+function Inline({ parts }: { parts: readonly LegalInline[] })
+{
+	return parts.map((part, i) =>
+	{
+		if (part.kind === "text") return part.text;
+		if (part.href.startsWith("/"))
+		{
+			return <Anchor key={i} component={Link} to={part.href} c="inherit" underline="always">{part.text}</Anchor>;
+		}
+		return <Anchor key={i} href={part.href} target="_blank" rel="noopener noreferrer" c="inherit" underline="always">{part.text}</Anchor>;
+	});
+}
 
 /**
  * One of the footer's pages of words, laid out as the change log page is (S133's A9 frames; owner,
  * 2026-11-19, asked whether these pages get their own design: chose "Reuse change log layout
  * (Recommended)"): the page title in the Standings title style, then a column at most 640px wide,
  * each section's heading in the change log's release-heading style (SemiBold 20) and its words at
- * 14px. Static text, so there is no loading, empty or error state, and the footer is the shell's
- * plain one.
+ * 14px, any link in them drawn by `Inline`. Static text, so there is no loading, empty or error
+ * state, and the footer is the shell's plain one. The Attributions page (S253), linked from the
+ * footer's credit line, is laid out here too, as About, Privacy and Terms are: the owner chose no
+ * design for it (2026-11-28: "S252 needs no design").
  */
 export function LegalPage({ page }: { page: LegalPageName })
 {
@@ -50,11 +72,11 @@ export function LegalPage({ page }: { page: LegalPageName })
 									display: "inline",
 								},
 							}}>
-								{block.items.map((item, j) => <List.Item key={j}>{item}</List.Item>)}
+								{block.items.map((item, j) => <List.Item key={j}><Inline parts={item} /></List.Item>)}
 							</List>
 						);
 					}
-					return <Text key={i} fz={14}>{block.text}</Text>;
+					return <Text key={i} fz={14}><Inline parts={block.parts} /></Text>;
 				})}
 			</Stack>
 		</Stack>

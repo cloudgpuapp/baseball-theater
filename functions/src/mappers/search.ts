@@ -50,6 +50,8 @@ function highlightOf(media: MlbSearchMediaPlayback): MediaHighlight
 		// Search is highlights-only (owner, 2026-10-19; S56): every row reads `Highlight · <date>`.
 		kind: "highlight",
 		date: media.date ?? null,
+		// Search's answer carries no slug (S253), so its clips have no MLB.com page to link.
+		mlbPageUrl: null,
 	};
 }
 
