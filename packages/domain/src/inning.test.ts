@@ -2,7 +2,7 @@ import {
 	describe, expect, it,
 } from "vitest";
 import {
-	halfInningLabel, halfInningName, inningLabel, inningShortLabel, ordinal,
+	halfInningLabel, halfInningName, halfInningTeamLabel, inningLabel, inningShortLabel, ordinal,
 } from "./inning.js";
 
 const at = (currentInning: number | null, inningState: string | null, isTopInning: boolean | null = null) => ({
@@ -113,5 +113,20 @@ describe("inningShortLabel and inningLabel share one half resolver (S170)", () =
 	{
 		expect(inningShortLabel(null)).toBeNull();
 		expect(inningLabel(null)).toBeNull();
+	});
+});
+
+describe("the Runs view's half-inning headers (S203 AC 2)", () =>
+{
+	it("S203 AC 2: halfInningTeamLabel spells the half in full, the number and the batting team's full name", () =>
+	{
+		expect(halfInningTeamLabel({
+			halfInning: "top",
+			inning: 3,
+		}, "New York Yankees")).toBe("Top 3 · New York Yankees");
+		expect(halfInningTeamLabel({
+			halfInning: "bottom",
+			inning: 2,
+		}, "Boston Red Sox")).toBe("Bottom 2 · Boston Red Sox");
 	});
 });
