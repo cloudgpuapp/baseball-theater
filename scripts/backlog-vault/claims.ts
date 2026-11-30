@@ -44,8 +44,10 @@
  *       a claim that isn't a barrier, any touched barrier path (one made after the claim, or covered only by a
  *       directory entry), the root package.json among them unless its change since the branch left --base
  *       (origin/stage when omitted; the branch below for a stacked item; their merge base with HEAD) is one added
- *       script (S224, {@link rootScriptChange}), read in the worktree the command runs in; exit 1 if any, 2 for an
- *       empty --base
+ *       script (S224, {@link rootScriptChange}) that isn't a hook, read in the worktree the command runs in; exit 1
+ *       if any, 2 for an empty --base. A hook is a script pnpm runs on its own, so it changes what every item installs
+ *       or runs: an install hook ({@link INSTALL_HOOKS}), `pre<name>`/`post<name>` of a root script, or a script whose
+ *       pre/post partner exists (S280; owner, 2026-11-30: "Hooks run alone (Recommended)")
  *   node scripts/backlog-vault/claims.ts review-edits [--file <p>…]
  *       a review's changed files (stdin when no --file): exit 1 if any is an in-flight item's note
  *   node scripts/backlog-vault/claims.ts findings [--findings <file>]   merge findings by class and file
@@ -147,7 +149,10 @@ export interface ClaimReport
  */
 export const HOT_FILES = ["packages/domain/src/index.ts", "functions/src/handlers/api.ts", "web/src/routes.tsx", "openapi/", "web/src/api/generated/", "vitest.config.ts", "pnpm-lock.yaml"];
 
-/** The root package.json: a hot file, not a barrier, while its change is one added script (S224 AC 3; {@link rootScriptChange}). */
+/**
+ * The root package.json: a hot file, not a barrier, while its change is one added script that isn't a hook
+ * (S224 AC 3, S280; {@link rootScriptChange}).
+ */
 export const ROOT_PACKAGE_JSON = "package.json";
 
 /**
@@ -629,7 +634,7 @@ export function pathsOverlap(a: string, b: string): boolean
  * own path, so two items' different packages don't collide while two that change one file merge in claim order (the
  * earlier claim merges first): `vitest.config.ts` at any depth, a product package's root build configs
  * (`*.config.*` and `tsconfig*.json` at `packages/<name>/`, `functions/` or `web/`, S224 AC 2), and the root
- * `package.json`, which is no barrier while its change is one added script (S224 AC 3). Each item's worktree isolates
+ * `package.json`, which is no barrier while its change is one added script that isn't a hook (S224 AC 3, S280). Each item's worktree isolates
  * the edit and CI checks each pull request's merge result, so sharing one orders the merge instead of holding the item.
  * A directory entry that merely contains such a file isn't counted: a worker names the config it changes.
  */
@@ -662,7 +667,7 @@ export function hotKeys(entry: string): string[]
  * anything under `.claude/`, or a reviewer path other than a workspace package's own package.json or build config
  * (`*.config.*`, `tsconfig*.json` at its root; {@link PACKAGE_OWN_CONFIG}) and the root `package.json`. The root
  * package.json is a hot file at claim time; at commit time `claims.ts touched` reports it as a barrier path unless its
- * change is one added script ({@link rootScriptChange}). `isReviewer` is plan-review.py's `is_reviewer_path` for that
+ * change is one added script that isn't a hook ({@link rootScriptChange}). `isReviewer` is plan-review.py's `is_reviewer_path` for that
  * path (graders are excepted there, not here: one implementation, ADR-025), so the pre-PR review still re-reads every
  * one of them. A directory entry is a barrier when it reaches a barrier file, e.g. `docs/v3/` contains LOOP.md.
  */
@@ -670,6 +675,35 @@ export function isBarrierPath(path: string, isReviewer: boolean): boolean
 {
 	const excepted = PACKAGE_OWN_CONFIG.test(path) || path === ROOT_PACKAGE_JSON;
 	return (isReviewer && !excepted) || TURBO_JSON.test(path) || BARRIER_FILES.some((f) => pathsOverlap(path, f)) || BARRIER_DIRS.some((d) => pathsOverlap(path, d));
+}
+
+/**
+ * The scripts `pnpm install` runs on its own (S280), as pnpm 9's scripts page lists them (`https://pnpm.io/9.x/scripts`,
+ * read 2026-11-30; the root pins pnpm 9): `preinstall`, `install`, `postinstall`, `preprepare`, `prepare` and
+ * `postprepare` in every project, and `pnpm:devPreinstall` in the root project only. Publish-only names (`prepublish`,
+ * `prepublishOnly`, `prepack` …) are not here: no item publishes. {@link rootScriptChange} reports any of these added.
+ */
+export const INSTALL_HOOKS: readonly string[] = ["preinstall", "install", "postinstall", "preprepare", "prepare", "postprepare", "pnpm:devPreinstall"];
+
+/**
+ * Why one added root script is a hook (S280), or undefined when it isn't: an install hook ({@link INSTALL_HOOKS}), a run
+ * hook (`pre<name>` or `post<name>` where `<name>` is a script in `scripts`, which holds the added one too: pnpm's
+ * `enablePrePostScripts`, default true, runs `prelint` before every `pnpm lint`), or a `<name>` whose `pre<name>` or
+ * `post<name>` already exists (adding it wakes a hook that never ran). `preview` with no `view` script is no hook.
+ */
+function hookReason(name: string, scripts: Record<string, unknown>): string | undefined
+{
+	if (INSTALL_HOOKS.includes(name))
+	{
+		return `an install hook added (${name}): pnpm install runs it in every item`;
+	}
+	const target = /^(?:pre|post)(.+)$/.exec(name)?.[1];
+	if (target !== undefined && Object.hasOwn(scripts, target))
+	{
+		return `a run hook added (${name}): pnpm runs it with every pnpm ${target}`;
+	}
+	const partner = [`pre${name}`, `post${name}`].find((p) => Object.hasOwn(scripts, p));
+	return partner === undefined ? undefined : `a script added (${name}) whose hook ${partner} already exists: pnpm ${name} now runs it`;
 }
 
 /**
@@ -683,6 +717,12 @@ export function isBarrierPath(path: string, isReviewer: boolean): boolean
  * `packageManager`, `pnpm` settings, any other key, or a reformat is reported. No change at all passes. One added script is
  * safe beside other items: the worktree isolates the edit, two items' scripts merge in claim order (the root package.json is
  * a hot file), and CI checks each pull request's merge result; anything else changes what every item installs or runs.
+ *
+ * Unless the added script is a hook (S280; owner, 2026-11-30, asked whether a story adding an install or run hook should
+ * still run beside others: "Hooks run alone (Recommended)"), which pnpm runs on its own and so also changes what every
+ * item installs or runs: an install hook (`postinstall`, `prepare` and the rest of {@link INSTALL_HOOKS}), a run hook
+ * (`pre<name>` or `post<name>` of a script the root has, such as `prelint`), or a script whose `pre`/`post` partner
+ * already exists. That one is reported, naming the script ({@link hookReason}); any other added name passes as before.
  */
 export function rootScriptChange(before: string | undefined, after: string | undefined): string | undefined
 {
@@ -706,7 +746,8 @@ export function rootScriptChange(before: string | undefined, after: string | und
 		return "the root package.json does not parse";
 	}
 	const scripts = (o: Record<string, unknown>) => (o["scripts"] && typeof o["scripts"] === "object" ? o["scripts"] as Record<string, unknown> : {});
-	const added = Object.keys(scripts(a)).filter((k) => !(k in scripts(b)));
+	// Own keys only: `in` would see Object.prototype's, so an added script named `toString` read as no script added.
+	const added = Object.keys(scripts(a)).filter((k) => !Object.hasOwn(scripts(b), k));
 	const changed = Object.keys(scripts(b)).filter((k) => JSON.stringify(scripts(a)[k]) !== JSON.stringify(scripts(b)[k]));
 	if (changed.length > 0)
 	{
@@ -723,6 +764,11 @@ export function rootScriptChange(before: string | undefined, after: string | und
 	if (rest(a) !== rest(b))
 	{
 		return "a key besides \"scripts\" changed";
+	}
+	const hook = hookReason(added[0] ?? "", scripts(a));
+	if (hook)
+	{
+		return hook;
 	}
 	// The text: the same lines but the added one, and at most the line above it gaining a comma (a reformat fails here).
 	const bl = before.split("\n");
@@ -1719,6 +1765,8 @@ function main(argv: string[]): number
 			barrier.forEach((f) => console.log(`reviewer path under a non-barrier claim: ${f}`));
 			// S224 AC 3: the root package.json passes only as one added script, read in this worktree (cwd, never --root,
 			// which holds only .run/) against where the branch left --base: origin/stage, or the branch below for a stacked item.
+			// S280: not a hook (an install hook, or a pre/post script pnpm runs with another), which changes what every item
+			// installs or runs, so its item runs alone (owner, 2026-11-30: "Hooks run alone (Recommended)").
 			let rootPackage: string | undefined;
 			if (!claim.barrier && touched.includes(ROOT_PACKAGE_JSON))
 			{
