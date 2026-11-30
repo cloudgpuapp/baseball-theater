@@ -4,7 +4,6 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 import {
 	afterEach, beforeEach, describe, expect, it,
 } from "vitest";
@@ -14,9 +13,6 @@ import { readNotes } from "./notes-dir.ts";
 import {
 	BUILT_DOCS, NOTES_DIR, RETIRED_BACKLOG, runPrecommit,
 } from "./precommit.ts";
-
-/** The repository root (this file is scripts/backlog-vault/precommit.test.ts). */
-const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "../..");
 
 let repo = "";
 
@@ -176,15 +172,6 @@ describe("runPrecommit", () =>
 			expect(result.message).toContain(`${path}: built by pnpm backlog:build and git-ignored`);
 			git("rm", "-q", "--cached", path);
 		}
-	});
-
-	it("the real repository tracks none of the built docs or the retired BACKLOG.md (works in a shallow clone)", () =>
-	{
-		const tracked = execFileSync("git", ["ls-files", "--", RETIRED_BACKLOG, ...BUILT_DOCS], {
-			cwd: REPO_ROOT,
-			encoding: "utf8",
-		});
-		expect(tracked).toBe("");
 	});
 
 	it("checks a staged FEATURES.md, which every **Source:** line is checked against, even with no note staged", () =>

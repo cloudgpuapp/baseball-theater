@@ -32,7 +32,7 @@ ROOT="$PWD"
 source "$(dirname "$0")/lib/checks.sh"
 
 check 1 "AC 1: S225's newest text carries an **Owner ruling:** line quoting the owner"
-check 2 "AC 2: scripts/ splits into two workspace units (neither nested in another, the law-test unit the ADR names); every base test name of @bt/scripts#test is in exactly one group as often as at the base; new names are S225's; no .skip/.todo/.only added"
+check 2 "AC 2: scripts/ splits into two workspace units (neither nested in another, the law-test unit the ADR names); every base test name of @bt/scripts#test is in exactly one group as often as at the base; new names are S225's; no .skip/.todo/.only/.fails/.skipIf/.runIf added"
 check 3 "AC 3: the law tests' task names only outside files it reads (docs/**, changelog.d/**, releases/**, functions/src/** only with an ADR sentence naming the test and why); each group's suite passes in a copy holding only its declared inputs"
 check 4 "AC 4: a law-unit test titled 'S225 AC 4' proves a web/src component and a functions/src/services change leave the tool's test hash unchanged, and a scripts/backlog-vault change does not; it passes"
 check 5 "AC 5: ADR-030 rule 4 carries the ruling's words; L16, L17 and every row that named @bt/scripts#test name the task that runs its test file; laws.test.ts passes"
@@ -121,7 +121,20 @@ if [ -n "$LAWNAME" ]; then
 	' "$TMP/base.json" "$TMP/law.json" "$TMP/tool.json" >"$TMP/c2.out"
 	while IFS= read -r line; do case "$line" in BAD\ *) bad 2 "${line#BAD }" ;; OK\ *) echo "note: ${line#OK }" ;; esac; done <"$TMP/c2.out"
 fi
-grep -E '^\+[^+].*\b(it|test|describe)\.(skip|todo|only)\b' <(awk '/^diff --git/{t=($0 ~ /\.test\.[cm]?[jt]sx? /)} t' "$TMP/diff") | head -3 | while IFS= read -r l; do bad 2 "an added .skip/.todo/.only: ${l:0:160}"; done
+# No test modifier added. Tightened under rule 7 before shipping (S225's pre-PR review): the story's own diff
+# missed an untracked test file and the skipIf/runIf/fails forms, so the diff check takes every form, and
+# each form's count over every test file, at the base and on disk now (untracked included), may not grow.
+TESTRE='\.test\.[cm]?[jt]sx?$'
+MODRE='\b(it|test|describe|suite|bench)(\.[A-Za-z]+)*\.(skip|todo|only|fails|skipIf|runIf)\b'
+grep -E '^\+[^+]' <(awk '/^diff --git/{t=($0 ~ /\.test\.[cm]?[jt]sx? /)} t' "$TMP/diff") | grep -E "$MODRE" | head -3 | while IFS= read -r l; do bad 2 "an added test modifier: ${l:0:160}"; done
+# mods <dir> <ls-files options…>: each modifier form and its count over the test files git lists in <dir>.
+mods() { local d="$1"; shift; (cd "$d" && git -c core.quotePath=false ls-files -z "$@" | grep -zE "$TESTRE" | xargs -0r grep -ohE "$MODRE" | sed -E 's/.*\.//' | sort | uniq -c | awk '{print $2"\t"$1}'); }
+if [ -d "$WT" ]; then
+	mods "$WT" >"$TMP/mods.base"
+	mods "$ROOT" -co --exclude-standard >"$TMP/mods.tip"
+	awk -F'\t' 'NR==FNR{b[$1]=$2; next} $2 > b[$1]+0 {print $1 "\t" b[$1]+0 "\t" $2}' "$TMP/mods.base" "$TMP/mods.tip" |
+		while IFS=$'\t' read -r form was now; do bad 2 "test files hold .$form $now time(s), $was at the base"; done
+fi
 
 # turbo.json as data (full-line comments dropped).
 node -e 'console.log(JSON.stringify(JSON.parse(require("fs").readFileSync("turbo.json","utf8").replace(/^\s*\/\/.*$/gm,""))))' >"$TMP/turbo.json" 2>/dev/null || echo '{}' >"$TMP/turbo.json"
@@ -245,18 +258,38 @@ fi
 base_expects="$(grep -o 'expect(' "$TMP/rd.base" | wc -l)"
 # The parts plus a shared helper they call (a non-test review-debt*.ts beside them).
 tip_expects="$(find "${TOOLUNIT:-/nonexistent}" -maxdepth 1 -name 'review-debt*.ts' 2>/dev/null | xargs -r cat | grep -o 'expect(' | wc -l)"
-# The tests the split moved to the law-test unit (any law-unit file holding a base review-debt test name).
+# The tests the split moved to the law-test unit: the expect( calls in each moved test's own body, from its
+# `it("<title>"` line to the closing line at the same indentation. Tightened under rule 7 before shipping
+# (S225's pre-PR review): it counted every expect( in a file holding a moved test, so a part could lose
+# as many as that file's other tests hold. A moved test whose body isn't found fails the check.
 moved_expects=0
 if [ -f "$TMP/law.json" ]; then
-	while IFS= read -r f; do moved_expects=$((moved_expects + $(grep -o 'expect(' "$f" | wc -l))); done < <(node -e '
+	node -e '
 		const fs = require("fs"); const [b, l] = process.argv.slice(1).map((p) => JSON.parse(fs.readFileSync(p, "utf8")));
 		const names = new Set(b.filter((x) => /\/review-debt\.test\.ts$/.test(x.file)).map((x) => x.name));
-		console.log([...new Set(l.filter((x) => names.has(x.name)).map((x) => x.file))].join("\n"));' "$TMP/base.json" "$TMP/law.json" 2>/dev/null | grep .)
+		let n = 0;
+		for (const t of l.filter((x) => names.has(x.name)))
+		{
+			const title = t.name.split(" > ").pop();
+			const lines = fs.readFileSync(t.file, "utf8").split("\n");
+			const start = lines.findIndex((s) => /^\s*(it|test)\(/.test(s) && s.includes(`(${JSON.stringify(title)},`));
+			const indent = start < 0 ? "" : /^\s*/.exec(lines[start])[0];
+			const end = start < 0 ? -1 : lines.findIndex((s, i) => i > start && s.startsWith(indent) && /^\}(, [0-9_]+)?\);\s*$/.test(s.slice(indent.length)));
+			if (end < 0) { console.log(`BAD no body found for the moved test: ${t.name.slice(0, 160)}`); continue; }
+			n += lines.slice(start, end + 1).join("\n").split("expect(").length - 1;
+		}
+		console.log(`COUNT ${n}`);' "$TMP/base.json" "$TMP/law.json" >"$TMP/moved.out" 2>&1
+	moved_expects="$(sed -n 's/^COUNT //p' "$TMP/moved.out")"
+	grep '^BAD ' "$TMP/moved.out" | while IFS= read -r l; do bad 6 "${l#BAD }"; done
+	[ -n "$moved_expects" ] || { bad 6 "could not count the moved tests' expect( calls: $(head -c 200 "$TMP/moved.out")"; moved_expects=0; }
 fi
 [ $((tip_expects + moved_expects)) -ge "$base_expects" ] || bad 6 "the parts hold $((tip_expects + moved_expects)) expect( calls, the original $base_expects"
 max_timeout() { grep -ohE '([Tt]imeout|TIMEOUT)[^0-9\n]{0,6}[0-9][0-9_]*|, [0-9][0-9_]{3,}\)' "$@" 2>/dev/null | grep -oE '[0-9][0-9_]*$|[0-9][0-9_]*\)$' | tr -d '_)' | sort -n | tail -1; }
 bt="$(max_timeout "$TMP/rd.base")"
-tt="$([ "${#PARTS[@]}" -gt 0 ] && max_timeout "${PARTS[@]}")"
+# The parts and the helper they share (review-debt-fixture.ts holds TIMEOUT): tightened under rule 7 before
+# shipping (S225's pre-PR review), since reading only the parts let the helper's timeout rise unseen.
+mapfile -t RDFILES < <(find "${TOOLUNIT:-/nonexistent}" -maxdepth 1 -name 'review-debt*.ts' 2>/dev/null | sort)
+tt="$([ "${#RDFILES[@]}" -gt 0 ] && max_timeout "${RDFILES[@]}")"
 [ -n "$tt" ] && [ "$tt" -gt "${bt:-0}" ] && bad 6 "a part sets a timeout of $tt, above the original's $bt"
 MEASURED="$(grep -E '^\*\*Measured:\*\*' "$TMP/text" | head -1)"
 orig="$(grep -oE 'review-debt\.test\.ts[^0-9]{0,40}([0-9]+(\.[0-9]+)?) s' <<<"$MEASURED" | head -1 | grep -oE '[0-9]+(\.[0-9]+)? s$' | tr -d ' s')"

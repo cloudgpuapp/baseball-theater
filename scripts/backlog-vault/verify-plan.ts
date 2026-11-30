@@ -1,6 +1,6 @@
 /**
  * What `pnpm verify` runs for the change in front of it (ADR-030 rule 7, S168). One implementation,
- * read by scripts/verify.sh and by the law tests that prove the narrowing (scripts/backlog-vault/
+ * read by scripts/verify.sh and by the law tests that prove the narrowing (scripts/laws/
  * build-graph.test.ts).
  *
  * The change is every file that differs from the merge base with the base branch (`stage`, or
@@ -16,7 +16,9 @@
  *    name a changed file as an outside input (a cross-unit read, ADR-030 rule 6), and the root tasks,
  *    which replay unless their own inputs changed;
  *  - a file in no unit and no task's inputs ("orphan") also runs the law-test unit's test and the root
- *    tasks with a write-only cache, so a non-empty change never runs nothing and law (a) sees the file.
+ *    tasks with a write-only cache, so a non-empty change never runs nothing and law (a) sees the file;
+ *    so does a test file or Vitest config in no unit ({@link isUnitFile}) that a task declares, since only
+ *    law (a) (L14, a law test) refuses it and the task that declares it may not be the law tests' (S225).
  *
  * Output, one `key value…` line each: `mode none|all|narrow`, `filters <turbo --filter values>`,
  * `orphan 0|1`, `changed <n>`, then `file <path>` per changed file.
@@ -72,6 +74,16 @@ export function unitOf(units: Unit[], file: string): Unit | undefined
 	return units.filter((u) => file.startsWith(`${u.dir}/`)).sort((a, b) => b.dir.length - a.dir.length)[0];
 }
 
+/**
+ * Whether a repository path must lie in a workspace unit (law L14): a test file or a Vitest config, outside
+ * any `fixtures/` folder (a fixture is data a test reads, never a test). One rule, for law (a) and for
+ * {@link plan}'s orphan.
+ */
+export function isUnitFile(file: string): boolean
+{
+	return /(^|\/)[^/]*\.test\.[cm]?[jt]sx?$|(^|\/)vitest\.config\.[^/]+$/.test(file) && !/(^|\/)fixtures\//.test(file);
+}
+
 /** Whether a turbo input or global dependency (`a/b.json`, `dir/**`) names a repository path. */
 export function inputCovers(input: string, file: string): boolean
 {
@@ -110,7 +122,7 @@ export function plan(turbo: TurboConfig, units: Unit[], changed: string[], all: 
 			if (key.includes("#")) filters.add(key.slice(0, key.lastIndexOf("#")));
 			else for (const u of units) filters.add(u.name);
 		}
-		if (!unit && !declared) orphan = true;
+		if (!unit && (!declared || isUnitFile(f))) orphan = true;
 	}
 	return {
 		mode: "narrow",

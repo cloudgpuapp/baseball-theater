@@ -93,6 +93,28 @@ describe("plan: what a change runs", () =>
 		expect(plan(turbo, units, ["newdir/x.md"], false).orphan).toBe(true);
 	});
 
+	it("S225: a test file or Vitest config in no unit is an orphan even when a task declares it", () =>
+	{
+		// A root task's input (scripts/**) or a unit task's (releases/**) puts no test file in a unit, so only
+		// the orphan run (the law-test unit, law L14) sees it; a fixture under a unit's fixtures/ stays as it was.
+		const declared: TurboConfig = {
+			tasks: {
+				...turbo.tasks,
+				"//#backlog:check": {
+					inputs: ["$TURBO_ROOT$/scripts/**"],
+				},
+				"@t/web#test": {
+					inputs: ["$TURBO_DEFAULT$", "$TURBO_ROOT$/releases/**"],
+				},
+			},
+		};
+		expect(plan(declared, units, ["scripts/foo.test.ts"], false).orphan).toBe(true);
+		expect(plan(declared, units, ["releases/x.test.ts"], false).orphan).toBe(true);
+		expect(plan(declared, units, ["scripts/vitest.config.ts"], false).orphan).toBe(true);
+		expect(plan(declared, units, ["scripts/foo.sh", "releases/x.json"], false).orphan).toBe(false);
+		expect(plan(declared, units, ["web/fixtures/a.test.ts"], false).orphan).toBe(false);
+	});
+
 	it("a file in a nested unit belongs to the nearest one", () =>
 	{
 		expect(unitOf(units, "web/sub/a.ts")?.name).toBe("@t/nested");
@@ -179,6 +201,22 @@ describe("changedFiles and the CLI", () =>
 	it("with no base named, it compares against stage (origin's when fetched)", () =>
 	{
 		const dir = repo();
+		writeFileSync(join(dir, "b/y.ts"), "export const y = 2;\n");
+		vi.stubEnv("BT_VERIFY_BASE", "");
+		expect(changedFiles(dir)).toEqual(["b/y.ts"]);
+	});
+
+	it("S225: with no base named and origin's stage fetched, it compares against origin's, not the local stage", () =>
+	{
+		// The local stage lags: origin's has a commit the work branch merged, which must not count as changed.
+		const dir = repo();
+		git(dir, "checkout", "-q", "-b", "upstream", "stage");
+		writeFileSync(join(dir, "a/z.ts"), "export const z = 3;\n");
+		git(dir, "add", "a/z.ts");
+		git(dir, "commit", "-q", "-m", "upstream");
+		git(dir, "update-ref", "refs/remotes/origin/stage", "upstream");
+		git(dir, "checkout", "-q", "work");
+		git(dir, "merge", "-q", "--no-edit", "upstream");
 		writeFileSync(join(dir, "b/y.ts"), "export const y = 2;\n");
 		vi.stubEnv("BT_VERIFY_BASE", "");
 		expect(changedFiles(dir)).toEqual(["b/y.ts"]);

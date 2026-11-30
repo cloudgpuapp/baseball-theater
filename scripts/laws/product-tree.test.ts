@@ -5,7 +5,10 @@
  * under the same describe title, so its name is the one it had: the real backlog notes, the frozen
  * AUDIT.md (law L13), FEATURES.md and INTENT.md, the recorded text records, the real build graph and the
  * pnpm commands the rules name. The tool's own tests keep their fixtures and temporary repositories, so a
- * change to the docs or the ledger reruns these and replays those.
+ * change to the docs or the ledger reruns these and replays those. S225's pre-PR review changed two bodies
+ * and moved one more test in: the barrier tests expand directory entries against scopeRoot() (a pinned list
+ * for the folders this task doesn't declare, so the live tree there is no longer checked), and
+ * precommit.test.ts's check of the real repository's index joined runPrecommit's block.
  */
 import { createHash } from "node:crypto";
 import { execFileSync, spawnSync } from "node:child_process";
@@ -26,12 +29,12 @@ import { LEDGER_MARKER, parseLedger } from "../backlog-vault/ledger.ts";
 import { readNotes } from "../backlog-vault/notes-dir.ts";
 import { parseBacklog } from "../backlog-vault/parse.ts";
 import {
-	FROZEN_AUDIT, NOTES_DIR, runPrecommit,
+	BUILT_DOCS, FROZEN_AUDIT, NOTES_DIR, RETIRED_BACKLOG, runPrecommit,
 } from "../backlog-vault/precommit.ts";
 import { featureNames, pillarNames } from "../backlog-vault/source.ts";
 import { renderNotes } from "../backlog-vault/vault.ts";
 import {
-	plan, readTurbo, readUnits, type Unit,
+	inputCovers, plan, readTurbo, readUnits, type Unit,
 } from "../backlog-vault/verify-plan.ts";
 
 /** The repository root (this file is scripts/laws/product-tree.test.ts). */
@@ -66,22 +69,66 @@ describe("assembleBacklog", () =>
 	});
 });
 
-// From claims.test.ts.
+/** The pinned tracked paths under the barrier tests' undeclared folders (the fixture's header says which and why). */
+const SCOPE_PIN = join(REPO_ROOT, "scripts/laws/fixtures/s224-scope-tracked.txt");
+const pinned = (): string[] => readFileSync(SCOPE_PIN, "utf8").split("\n").filter((l) => l !== "" && !l.startsWith("#"));
+/** The `$TURBO_ROOT$/` inputs the law tests' task declares. */
+const declaredInputs = (): string[] => (readTurbo(ROOT).tasks["@bt/laws#test"]?.inputs ?? []).filter((i) => i.startsWith("$TURBO_ROOT$/"));
+let scopeRepo = "";
+/**
+ * A repository whose index holds what the barrier tests may read (S225's pre-PR review): the real tracked
+ * paths an input of the law tests' task covers, read live, and the pinned paths under the folders it
+ * doesn't declare, as empty files' entries, with each path's folders made on disk so a directory entry
+ * normalizes. So a file added under web/src/ (say a nested package.json, a barrier path) never changes
+ * these tests' answer, which their task's hash couldn't see: the live tree under the pinned folders is no
+ * longer checked, only the rule on the paths as they were pinned.
+ */
+const scopeRoot = (): string =>
+{
+	if (scopeRepo) return scopeRepo;
+	const dir = temp("barrier-scope-");
+	const inputs = declaredInputs();
+	const live = execFileSync("git", ["-c", "core.quotePath=false", "ls-files", "-z"], {
+		cwd: REPO_ROOT,
+		encoding: "utf8",
+		maxBuffer: 64 * 1024 * 1024,
+	}).split("\0").filter((f) => f !== "" && inputs.some((i) => inputCovers(i, f)));
+	const paths = [...new Set([...live, ...pinned()])];
+	execFileSync("git", ["init", "-q"], {
+		cwd: dir,
+	});
+	const blob = execFileSync("git", ["hash-object", "-w", "--stdin"], {
+		cwd: dir,
+		input: "",
+		encoding: "utf8",
+	}).trim();
+	execFileSync("git", ["update-index", "--add", "-z", "--index-info"], {
+		cwd: dir,
+		input: paths.map((p) => `100644 ${blob}\t${p}\0`).join(""),
+	});
+	for (const p of paths) mkdirSync(join(dir, dirname(p)), {
+		recursive: true,
+	});
+	scopeRepo = dir;
+	return dir;
+};
+
+// From claims.test.ts; the directory entries expand against scopeRoot() since S225's pre-PR review.
 describe("barrier paths", () =>
 {
 	it("S224 AC 5: S151's recorded scope_files are not a barrier", () =>
 	{
-		// Its newest text record's fields block, decided against this repository's tracked files (directory entries expand).
+		// Its newest text record's fields block, decided against this repository's tracked files as scopeRoot() holds them (directory entries expand).
 		const repo = join(dirname(CLI), "../..");
 		const text = spawnSync(process.execPath, [join(dirname(CLI), "text-records.ts"), "newest", "S151"], {
 			cwd: repo,
 			encoding: "utf8",
 		}).stdout;
 		const block = /^scope_files:\n((?:\s+- .*\n)+)/m.exec(text)?.[1] ?? "";
-		const files = normalizeEntries(repo, [...block.matchAll(/- "?([^"\n]+)"?/g)].map((m) => m[1] ?? ""));
+		const files = normalizeEntries(scopeRoot(), [...block.matchAll(/- "?([^"\n]+)"?/g)].map((m) => m[1] ?? ""));
 		// It ran alone for these two, files only web builds with.
 		expect(files).toEqual(expect.arrayContaining(["web/vite.config.ts", "web/tsconfig*.json", "web/src/", "packages/domain/"]));
-		expect(claimBarrierFlags(repo, files).some(Boolean)).toBe(false);
+		expect(claimBarrierFlags(scopeRoot(), files).some(Boolean)).toBe(false);
 	});
 
 	it("S224 AC 5: other stories' recorded scope_files keep the barriers they should", () =>
@@ -101,10 +148,20 @@ describe("barrier paths", () =>
 				encoding: "utf8",
 			}).stdout;
 			const block = /^scope_files:\n((?:\s+- .*\n)+)/m.exec(text)?.[1] ?? "";
-			const files = normalizeEntries(repo, [...block.matchAll(/- "?([^"\n]+)"?/g)].map((m) => m[1] ?? ""));
+			const files = normalizeEntries(scopeRoot(), [...block.matchAll(/- "?([^"\n]+)"?/g)].map((m) => m[1] ?? ""));
 			expect(files.length, id).toBeGreaterThan(3);
-			expect(claimBarrierFlags(repo, files).some(Boolean), id).toBe(barrier);
+			expect(claimBarrierFlags(scopeRoot(), files).some(Boolean), id).toBe(barrier);
 		}
+	});
+
+	it("S225: the pinned scope paths lie outside every input the law tests' task declares", () =>
+	{
+		// A pinned path the task declares would be read twice, once stale; the pin holds only what it can't read.
+		const inputs = declaredInputs();
+		const paths = pinned();
+		expect(paths.length).toBeGreaterThan(400);
+		expect(paths.filter((p) => inputs.some((i) => inputCovers(i, p)))).toEqual([]);
+		expect(paths.some((p) => p.startsWith("web/src/"))).toBe(true);
 	});
 });
 
@@ -195,6 +252,17 @@ describe("runPrecommit", () =>
 			ok: false,
 			message: expect.stringContaining("may not be deleted or moved"),
 		});
+	});
+
+	// From precommit.test.ts (S225's pre-PR review): it reads the real repository's index, so it is a law test;
+	// CI's docs job, which runs only these, then refuses a built doc force-added past the commit hook.
+	it("the real repository tracks none of the built docs or the retired BACKLOG.md (works in a shallow clone)", () =>
+	{
+		const tracked = execFileSync("git", ["ls-files", "--", RETIRED_BACKLOG, ...BUILT_DOCS], {
+			cwd: REPO_ROOT,
+			encoding: "utf8",
+		});
+		expect(tracked).toBe("");
 	});
 });
 
@@ -307,5 +375,30 @@ describe("every pnpm command the rules name exists", () =>
 			}
 		}
 		expect([...new Set(missing)]).toEqual([]);
+	});
+
+	it("S225: every directory the test above lists, and CLAUDE.md, is an input of its task, each directory whole", () =>
+	{
+		// The test above lists scripts/, .claude/skills/ and .claude/agents/, so a file added there is one it
+		// reads: only `dir/**` (law L16 (c)'s one wildcard) puts a file added later in the task's hash. Naming
+		// scripts/ whole also covers the graders' runner, which law L12 keeps from being named in turbo.json.
+		const all = readTurbo(ROOT).tasks["@bt/laws#test"]?.inputs ?? [];
+		const inputs = all.filter((i) => i.startsWith("$TURBO_ROOT$/"));
+		const whole = (dir: string) => inputs.some((i) => i.endsWith("/**") && inputCovers(i, `${dir}/`));
+		expect(["scripts", ".claude/skills", ".claude/agents"].filter((d) => !whole(d))).toEqual([]);
+		expect(inputs.some((i) => inputCovers(i, "CLAUDE.md"))).toBe(true);
+		// The `!` inputs after scripts/** (the git-ignored folders every run rewrites) may take back none of the
+		// shell scripts the test above reads: each is a Turborepo glob, matched here as one (`**` any depth).
+		const glob = (p: string) =>
+		{
+			const body = p.replace(/[.+^$(){}|[\]\\]/g, "\\$&").replace(/\*\*\//g, "<DIRS>").replace(/\*\*/g, "<ANY>")
+				.replace(/\*/g, "[^/]*").replace(/<DIRS>/g, "(?:.*/)?").replace(/<ANY>/g, ".*");
+			return new RegExp(`^${body}$`);
+		};
+		const negations = all.filter((i) => i.startsWith("!$TURBO_ROOT$/")).map((i) => glob(i.slice("!$TURBO_ROOT$/".length)));
+		const shells = readdirSync(join(ROOT, "scripts")).filter((n) => n.endsWith(".sh")).map((n) => `scripts/${n}`);
+		expect(shells.length).toBeGreaterThan(10);
+		expect(shells.filter((f) => negations.some((n) => n.test(f)))).toEqual([]);
+		expect(negations.some((n) => n.test("scripts/laws/.turbo/turbo-test.log"))).toBe(true);
 	});
 });

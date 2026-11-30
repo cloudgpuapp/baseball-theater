@@ -20,7 +20,8 @@
  *   their test task (S225; owner, 2026-11-28, asked whether the law tests should move into a unit of
  *   their own: "Yes, their own unit (Recommended)"): the backlog tool's (`@bt/backlog-vault`), the law
  *   tests' (`@bt/laws`) and the tools' (`@bt/tools`), each when a staged file lies in its unit or is
- *   one its `test` task declares in turbo.json (the files its tests read, ADR-030 rule 6), or is a
+ *   one its `test` task declares in turbo.json (the files its tests read, ADR-030 rule 6), or lies in a
+ *   unit it depends on (the law tests import the tool's modules: the edge rule 5 hashes), or is a
  *   turbo.json global dependency. So a staged changelog or ledger fragment alone runs only the suites
  *   that read those files, and turbo.json is the one list of what each suite reads.
  * - Coverage thresholds and the workerd suite (`functions/vitest.workers.config.ts`) are left to
@@ -42,7 +43,7 @@
  */
 
 import { execFileSync, spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { isRunDirectly } from "./run-directly.ts";
 import {
@@ -58,12 +59,16 @@ const packageDirs = ["packages/domain", "packages/mlb-api", "packages/ports", "f
 /** Root files whose change can alter how any test resolves or runs. */
 const runEverything = /^(package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|tsconfig[^/]*\.json|vitest\.config\.ts)$/;
 
-/** A repo-tooling unit whose whole suite the hook runs: its package name, directory and Vitest config. */
+/**
+ * A repo-tooling unit whose whole suite the hook runs: its package name, directory and Vitest config, and
+ * the directories of the workspace units it depends on, directly or through another (`deps`).
+ */
 export interface ToolingSuite
 {
 	name: string;
 	dir: string;
 	config: string;
+	deps: string[];
 }
 
 /** The repo-tooling units (ADR-030 rule 1) the hook runs whole, rather than through Vitest's import graph. */
@@ -83,9 +88,42 @@ const toolingDirs = [
 ];
 
 /**
- * The tooling suites a list of staged files reaches: a suite runs when a file lies in its unit, is a root
- * file that changes how any test runs ({@link runEverything}) or a turbo.json global dependency, or is
- * covered by an outside input its `test` task declares (`<name>#test`, else the generic `test`).
+ * The repo-tooling suites, each with its package name and workspace dependencies read from the manifests
+ * under `root`. A dependency is found among the units the hook knows (the product packages and these
+ * suites), so only their manifests need exist, as in the stamp test's copy of the hook.
+ */
+export function toolingSuites(root: string): ToolingSuite[]
+{
+	const manifest = (dir: string) => JSON.parse(readFileSync(join(root, dir, "package.json"), "utf8")) as { name: string;
+		dependencies?: Record<string, string>;
+		devDependencies?: Record<string, string> };
+	const known = [...packageDirs, ...toolingDirs.map((t) => t.dir)].filter((dir) => existsSync(join(root, dir, "package.json")));
+	const dirOf = new Map(known.map((dir) => [manifest(dir).name, dir]));
+	const manifestDeps = (dir: string): string[] =>
+	{
+		const pkg = manifest(dir);
+		return Object.entries({
+			...pkg.dependencies,
+			...pkg.devDependencies,
+		}).filter(([, v]) => v.startsWith("workspace:")).map(([n]) => dirOf.get(n)).filter((d): d is string => d !== undefined);
+	};
+	return toolingDirs.map((t) =>
+	{
+		const deps = manifestDeps(t.dir);
+		for (let i = 0; i < deps.length; i++) for (const d of manifestDeps(deps[i]!)) if (!deps.includes(d)) deps.push(d);
+		return {
+			...t,
+			name: manifest(t.dir).name,
+			deps,
+		};
+	});
+}
+
+/**
+ * The tooling suites a list of staged files reaches: a suite runs when a file lies in its unit or in a unit
+ * it depends on (`deps`), is a root file that changes how any test runs ({@link runEverything}) or a
+ * turbo.json global dependency, or is covered by an outside input its `test` task declares (`<name>#test`,
+ * else the generic `test`).
  */
 export function toolingSuitesFor(staged: string[], turbo: TurboConfig, suites: ToolingSuite[]): ToolingSuite[]
 {
@@ -93,7 +131,7 @@ export function toolingSuitesFor(staged: string[], turbo: TurboConfig, suites: T
 	{
 		const inputs = (turbo.tasks[`${suite.name}#test`] ?? turbo.tasks.test)?.inputs ?? [];
 		const outside = inputs.filter((i) => i.startsWith("$TURBO_ROOT$/"));
-		return staged.some((file) => file.startsWith(`${suite.dir}/`) || runEverything.test(file)
+		return staged.some((file) => [suite.dir, ...suite.deps].some((d) => file.startsWith(`${d}/`)) || runEverything.test(file)
 			|| (turbo.globalDependencies ?? []).some((g) => inputCovers(g, file))
 			|| outside.some((i) => inputCovers(i, file)));
 	});
@@ -244,11 +282,7 @@ export function main(): number
 			args: ["vitest", "related", "--run", "--passWithNoTests", ...files],
 		}] : [];
 	});
-	const suites = toolingDirs.map((t) => ({
-		...t,
-		name: (JSON.parse(readFileSync(join(repoRoot, t.dir, "package.json"), "utf8")) as { name: string }).name,
-	}));
-	for (const suite of toolingSuitesFor(staged, readTurbo(repoRoot), suites))
+	for (const suite of toolingSuitesFor(staged, readTurbo(repoRoot), toolingSuites(repoRoot)))
 	{
 		runs.push({
 			label: suite.dir,

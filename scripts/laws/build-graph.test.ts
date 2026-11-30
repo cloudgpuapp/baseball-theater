@@ -19,7 +19,7 @@ import {
 	afterAll, describe, expect, it,
 } from "vitest";
 import {
-	inputCovers, plan, readTurbo, readUnits, unitOf,
+	inputCovers, isUnitFile, plan, readTurbo, readUnits, unitOf,
 } from "../backlog-vault/verify-plan.ts";
 import {
 	copyTree, dryRun, ROOT, type GraphTask,
@@ -42,7 +42,7 @@ export function unitProblems(list: string[], all: { name: string;
 	const problems: string[] = [];
 	for (const f of list)
 	{
-		if (!/(^|\/)[^/]*\.test\.[cm]?[jt]sx?$|(^|\/)vitest\.config\.[^/]+$/.test(f) || /(^|\/)fixtures\//.test(f)) continue;
+		if (!isUnitFile(f)) continue;
 		if (!unitOf(all, f)) problems.push(`${f} lies in no unit`);
 	}
 	for (const u of all)
