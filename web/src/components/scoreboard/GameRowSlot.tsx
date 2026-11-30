@@ -63,6 +63,8 @@ function Count({ game }: { game: ScoreboardGame })
  * doesn't know whether MLB has published a recap, so a final lists Recap; without
  * one the game page opens its default room instead (`resolveRoom`). Each link sits above
  * the module's card-wide game link (`.bt-above-card-link`), so it still opens its own room.
+ * Four rooms (a live or final game) fit A19's 126px card on a 20px pitch: each link's 16px
+ * line and the 4px gap (S269).
  */
 function RoomMenu({ game }: { game: ScoreboardGame })
 {
@@ -70,7 +72,8 @@ function RoomMenu({ game }: { game: ScoreboardGame })
 	return (
 		<Stack gap={4} component="nav" aria-label="Rooms" data-testid="slot-room-menu">
 			{rooms.map((room) => (
-				<Anchor key={room} component={Link} to={`/game/${game.gamePk}/${room}`} fz={12} c="inherit" underline="always" className="bt-above-card-link">
+				// 16px is A19's drawn line (`scoreboard-slot-room-menu-mobile.png`), so four rooms fit its 126px card.
+				<Anchor key={room} component={Link} to={`/game/${game.gamePk}/${room}`} fz={12} lh="16px" c="inherit" underline="always" className="bt-above-card-link">
 					{roomLabel(room)}
 				</Anchor>
 			))}
@@ -175,7 +178,10 @@ export function GameRowSlot({
 	/** Hide Scores (S68): masks the pitchers of record and the win-probability line and chances; the count and AB / P stay (A3, A7). */
 	scoresHidden?: boolean; })
 {
-	const occupant = slotOccupant(setting, gamePhase(game.status.codedGameState), game.winProbability);
+	const phase = gamePhase(game.status.codedGameState);
+	const occupant = slotOccupant(setting, phase, game.winProbability);
+	// A19's `scoreboard-slot-room-menu-mobile.png`: a four-room menu (live, final) runs the card's full height; a three-room one sits centred like every other occupant.
+	const stretch = occupant === "roomMenu" && roomsForPhase(phase, true).length > 3;
 	if (occupant === null) return null;
 	return (
 		<Box
@@ -185,7 +191,7 @@ export function GameRowSlot({
 			p={10}
 			style={{
 				flexShrink: 0,
-				alignSelf: "center",
+				alignSelf: stretch ? "stretch" : "center",
 				border: "1px solid var(--bt-light)",
 				borderRadius: 8,
 				minWidth: 0,
