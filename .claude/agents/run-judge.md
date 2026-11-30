@@ -20,6 +20,7 @@ The brief gives you the run's evidence record (`node scripts/backlog-vault/runs.
 - `drainMinutes` (active minutes from the first item ready to the last merge);
 - `findingsByPr` (each pull request's real pre-PR findings; `"unknown"` when none were logged, which is not zero), `findingsPerPr`, `unknownFindingsPrs`, `carriedOverPrs`;
 - `tripwires`: stage went red, a merged pull request was reverted, or an escape. Any tripwire makes the run not clean whatever you say; you need not weigh it again.
+- `stageCi`: one read of `stage`'s CI runs since the run started (S281): `read` (how many), `red` and `inProgress` (each run's `id`, `url`, `conclusion` and `status`), or `notRead` with why they couldn't be read. The end check logs each red run as a `red-stage` tripwire, and records a history it can't read or that never settles as not clean, so neither needs weighing again; a run still in progress is not yet green or red.
 
 Weigh what side-by-side work causes: conflicts and duplicates, claims refused because two items reached the same thing, merge waits and a long drain when items queued behind each other, parks and turn-cap hits that came from items crossing. Weigh against them what each item would have met alone (an owner question, a hard story). Say when a number is unknown and how that limits your answer. If you need context, you may read the run-backlog skill's step 3 (`.claude/skills/run-backlog/SKILL.md`), and nothing else.
 

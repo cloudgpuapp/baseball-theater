@@ -194,7 +194,16 @@ describe("audit.sh run (S158 AC 4)", () =>
 		expect(existsSync(join(repo, ".run/run.json"))).toBe(false);
 		const ended = JSON.parse(readFileSync(join(repo, `.run/ended/${RUN}.json`), "utf8")) as { events: unknown[] };
 		// #8 is S10's, an item this run never started (carried over), so only #7 is measured: 3 findings.
-		expect(ended.events).toHaveLength(9 + END_STARTS.length);
+		// S281: check-end's two CI records (`stage-ci-start`, `stage-ci`) follow the journal's own events. This repository
+		// has no origin remote, so stage's CI is recorded not read, and gh is never called (for findings or CI).
+		expect(ended.events).toHaveLength(9 + END_STARTS.length + 2);
+		expect(ended.events.slice(-2)).toMatchObject([{
+			kind: "stage-ci-start",
+		}, {
+			kind: "stage-ci",
+			ci: "not-read",
+		}]);
+		expect(r.stderr).toContain("stage CI not read: the checkout has no origin remote");
 		expect(existsSync(join(tmp, "gh-called")), "audit.sh run asked GitHub for findings").toBe(false);
 		const [entry] = runEntries(repo);
 		expect(entry).toMatchObject({
