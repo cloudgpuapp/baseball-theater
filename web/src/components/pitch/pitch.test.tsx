@@ -2,7 +2,9 @@
  * The pitch components on their edges (S64): the trajectory view with no pitch, a
  * batted ball and its playback; the pitch sequence when MLB sent almost nothing and at
  * the ends of the list; the cards with no hand and a multi-homer line. The happy paths
- * run through the Live room (`components/game/LiveRoom.test.tsx`).
+ * run through the Live room (`components/game/LiveRoom.test.tsx`). Then S204's pieces of game-rooms A9's pitch
+ * view: the dimmed zone and canvas flights, the side-and-top view with one pitch or every pitch, its one toggle,
+ * and the pitch row as A9's `pitch-accordion-row` draws it.
  */
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -16,10 +18,14 @@ import type { ReactNode } from "react";
 import {
 	afterEach, describe, expect, it, vi,
 } from "vitest";
+import type { LayoutVariant } from "../../layout/variant.js";
 import { MatchupCards } from "./MatchupCards.js";
 import { PitchSequence } from "./PitchSequence.js";
+import { PitchTheater } from "./PitchTheater.js";
 import { PitchTrajectoryView } from "./PitchTrajectoryView.js";
-import { StrikeZoneChart } from "./StrikeZoneChart.js";
+import { PitchView } from "./PitchView.js";
+import type { Located } from "./StrikeZoneChart.js";
+import { drawFlights, StrikeZoneChart } from "./StrikeZoneChart.js";
 
 const PLAYS: AtBat[] = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../../../../fixtures/plays-823823.json"), "utf8"));
 const IN_PLAY = PLAYS.flatMap((play) => play.pitches).find((pitch) => pitch.hitData && pitch.details.isInPlay)!;
@@ -64,7 +70,7 @@ describe("PitchTrajectoryView", () =>
 {
 	it("asks for a pitch when none is selected", () =>
 	{
-		wrap(<PitchTrajectoryView pitch={null} />);
+		wrap(<PitchTrajectoryView pitches={[]} />);
 		expect(screen.getByText("Select a pitch to see trajectory.")).toBeInTheDocument();
 	});
 
@@ -79,7 +85,7 @@ describe("PitchTrajectoryView", () =>
 		}, 0));
 		vi.stubGlobal("cancelAnimationFrame", (id: number) => clearTimeout(id));
 		vi.spyOn(performance, "now").mockReturnValue(0);
-		wrap(<PitchTrajectoryView pitch={IN_PLAY} />);
+		wrap(<PitchTrajectoryView pitches={[IN_PLAY]} />);
 		fireEvent.click(screen.getByRole("button", {
 			name: "Animate",
 		}));
@@ -121,7 +127,7 @@ describe("a located pitch MLB described only in codes", () =>
 		wrap(
 			<>
 				<StrikeZoneChart pitches={[coded, BARE]} selectedPitchNumber={null} onSelectPitch={() => undefined} />
-				<PitchTrajectoryView pitch={coded} />
+				<PitchTrajectoryView pitches={[coded]} />
 			</>,
 		);
 		expect(screen.getByText(`#${coded.pitchNumber} ${coded.details.type}`)).toBeInTheDocument();
@@ -136,7 +142,7 @@ describe("PitchSequence", () =>
 {
 	it("reads a dash for every detail MLB didn't send, and the call or type it falls back on", () =>
 	{
-		wrap(<PitchSequence pitches={[BARE]} selectedPitchNumber={1} onSelectPitch={() => undefined} variant="mobile" />);
+		wrap(<PitchSequence pitches={[BARE]} selectedPitchNumber={1} onSelectPitch={() => undefined} />);
 		expect(screen.getByText("1 · Pitch")).toBeInTheDocument();
 		expect(screen.getAllByText("—")).toHaveLength(4);
 	});
@@ -152,14 +158,13 @@ describe("PitchSequence", () =>
 				type: "FF",
 			},
 		};
-		wrap(<PitchSequence pitches={[pitch]} selectedPitchNumber={1} onSelectPitch={onSelect} variant="desktop" />);
+		wrap(<PitchSequence pitches={[pitch]} selectedPitchNumber={1} onSelectPitch={onSelect} />);
 		expect(screen.getByText("1 · FF")).toBeInTheDocument();
 		const row = screen.getByRole("button");
 		for (const key of ["ArrowDown", "ArrowUp", "Enter"]) fireEvent.keyDown(row, {
 			key,
 		});
 		expect(onSelect).not.toHaveBeenCalled();
-		expect(screen.getByTestId("pitch-detail-grid")).toBeInTheDocument();
 	});
 
 	it("each row ends in a chevron: up on the open pitch, down on the rest (owner, 2026-11-04)", () =>
@@ -169,7 +174,7 @@ describe("PitchSequence", () =>
 			pitchNumber: 2,
 			playId: "p2",
 		};
-		wrap(<PitchSequence pitches={[BARE, second]} selectedPitchNumber={2} onSelectPitch={() => undefined} variant="mobile" />);
+		wrap(<PitchSequence pitches={[BARE, second]} selectedPitchNumber={2} onSelectPitch={() => undefined} />);
 		const chevrons = screen.getAllByTestId("pitch-chevron");
 		expect(chevrons).toHaveLength(2);
 		// Newest first: pitch 2 (open) then pitch 1.
@@ -185,7 +190,7 @@ describe("PitchSequence", () =>
 			pitchNumber: 2,
 			playId: "p2",
 		};
-		wrap(<PitchSequence pitches={[BARE, second]} selectedPitchNumber={2} onSelectPitch={() => undefined} variant="mobile" />);
+		wrap(<PitchSequence pitches={[BARE, second]} selectedPitchNumber={2} onSelectPitch={() => undefined} />);
 		const rows = screen.getAllByTestId("pitch-row");
 		for (const row of rows) expect(row.style.overflow).toBe("");
 		const [open, closed] = rows.map((row) => row.querySelector<HTMLElement>("button[aria-expanded]")!);
@@ -351,4 +356,128 @@ describe("StrikeZoneChart, the catcher's view", () =>
 		expect(onEnd).toHaveBeenCalledOnce();
 		vi.restoreAllMocks();
 	});
+});
+
+/** An at-bat with at least three located pitches, for S204's tests. */
+const AT_BAT = PLAYS.find((play) => play.pitches.filter((pitch) => pitch.pitchData).length >= 3)!;
+const LOCATED = AT_BAT.pitches.filter((pitch) => pitch.pitchData);
+
+describe("S204: one chosen pitch, the rest dimmed (game-rooms A9)", () =>
+{
+	it("S204 AC 2 zone: the chosen pitch's dot is drawn above the others' opacity; with none chosen every dot is at full strength", () =>
+	{
+		const chosen = LOCATED[1]!.pitchNumber;
+		const { rerender } = wrap(<StrikeZoneChart pitches={AT_BAT.pitches} selectedPitchNumber={chosen} onSelectPitch={() => undefined} />);
+		const opacity = () => [...document.querySelectorAll<SVGGElement>(".bt-pitch-dot")].map((dot) => ({
+			pitch: Number(dot.getAttribute("aria-label")!.replace("Pitch ", "")),
+			opacity: Number(dot.style.opacity),
+		}));
+		const dots = opacity();
+		expect(dots).toHaveLength(LOCATED.length);
+		const mine = dots.find((dot) => dot.pitch === chosen)!;
+		for (const other of dots.filter((dot) => dot.pitch !== chosen)) expect(mine.opacity).toBeGreaterThan(other.opacity);
+		rerender(<MantineProvider><StrikeZoneChart pitches={AT_BAT.pitches} selectedPitchNumber={null} onSelectPitch={() => undefined} /></MantineProvider>);
+		expect(opacity().every((dot) => dot.opacity === 1)).toBe(true);
+	});
+
+	it("S204 AC 2 drawFlights: over a stubbed 2D context, the unchosen flights are stroked at alpha 0.55 and the chosen one at 1; with none chosen all at 1", () =>
+	{
+		const strokes: number[] = [];
+		const ctx = {
+			globalAlpha: 1,
+			strokeStyle: "",
+			setTransform: () => undefined,
+			clearRect: () => undefined,
+			beginPath: () => undefined,
+			moveTo: () => undefined,
+			lineTo: () => undefined,
+			stroke()
+			{
+				strokes.push(this.globalAlpha);
+			},
+		};
+		const canvas = document.createElement("canvas");
+		vi.spyOn(canvas, "getContext").mockReturnValue(ctx as unknown as CanvasRenderingContext2D);
+		const located: Located[] = LOCATED.map((pitch) => ({
+			pitch,
+			flight: [],
+			dot: null,
+			path: [{
+				x: 0,
+				y: 0,
+			}, {
+				x: 1,
+				y: 1,
+			}],
+		}));
+		drawFlights(canvas, located, LOCATED[0]!.pitchNumber);
+		// The chosen flight is drawn last, on top, at full strength; every other at 0.55 (A9 sets no other value).
+		expect(strokes).toEqual([...LOCATED.slice(1).map(() => 0.55), 1]);
+		strokes.length = 0;
+		drawFlights(canvas, located, null);
+		expect(strokes).toEqual(LOCATED.map(() => 1));
+	});
+
+	it("S204 AC 2 trajectory: with one pitch the side and top views draw its flight alone; with every pitch, one flight each", () =>
+	{
+		const flights = () => screen.getAllByRole("img", {
+			name: /view \(pitcher → catcher/,
+		}).map((chart) => chart.querySelectorAll("[data-testid=flight]").length);
+		const { rerender } = wrap(<PitchTrajectoryView pitches={[LOCATED[1]!]} />);
+		expect(flights()).toEqual([1, 1]);
+		rerender(<MantineProvider><PitchTrajectoryView pitches={AT_BAT.pitches} /></MantineProvider>);
+		expect(flights()).toEqual([LOCATED.length, LOCATED.length]);
+		// Several flights: no single pitch to animate.
+		expect(screen.getByRole("button", {
+			name: "Animate",
+		})).toBeDisabled();
+	});
+});
+
+describe("S204: one side-and-top view (game-rooms A9)", () =>
+{
+	it("S204 AC 3 one toggle: hidden by default behind Show side and top views; pressing it shows both charts and reads Hide side and top views; pressing it again hides both", () =>
+	{
+		wrap(<PitchTheater atBat={AT_BAT} selected={null} onSelectPitch={() => undefined} />);
+		const charts = () => screen.queryAllByRole("img", {
+			name: /view \(pitcher → catcher/,
+		});
+		expect(screen.queryByRole("button", {
+			name: "Side view",
+		})).toBeNull();
+		expect(screen.queryByRole("button", {
+			name: "Top view",
+		})).toBeNull();
+		expect(charts()).toHaveLength(0);
+		fireEvent.click(screen.getByRole("button", {
+			name: "Show side and top views",
+		}));
+		expect(charts().map((chart) => chart.getAttribute("aria-label"))).toEqual(["Side view (pitcher → catcher, to scale)", "Top-down view (pitcher → catcher, to scale)"]);
+		fireEvent.click(screen.getByRole("button", {
+			name: "Hide side and top views",
+		}));
+		expect(charts()).toHaveLength(0);
+		expect(screen.getByRole("button", {
+			name: "Show side and top views",
+		})).toBeInTheDocument();
+	});
+});
+
+describe("S204: the pitch row as A9's pitch-accordion-row draws it", () =>
+{
+	for (const variant of ["mobile", "medium"] as const satisfies readonly LayoutVariant[])
+	{
+		it(`S204 AC 5 ${variant}: the speed under the type, the call on the right, and the open row's detail as label and value rows, no grid`, () =>
+		{
+			const pitch = LOCATED.find((p) => p.pitchData!.breaks?.breakHorizontal != null)!;
+			wrap(<PitchView plays={PLAYS} atBat={AT_BAT} variant={variant} chosen={pitch.pitchNumber} onChoose={() => undefined} />);
+			const row = screen.getAllByTestId("pitch-row").find((r) => r.dataset.expanded === "true")!;
+			const button = within(row).getByRole("button");
+			expect(button).toHaveTextContent(new RegExp(`^${pitch.pitchNumber} · .+\\d+\\.\\d MPH`));
+			const detail = within(row).getByTestId("pitch-detail");
+			expect([...detail.children].map((line) => line.firstElementChild!.textContent)).toEqual(["Spin rate", "Break", "Release point", "Zone", "Result detail"]);
+			expect(detail).toHaveTextContent(/Break\d+(\.\d)? in \(H\) · \d+(\.\d)? in \(V\)/);
+			expect(detail.querySelector(".mantine-SimpleGrid-root")).toBeNull();
+		});
+	}
 });

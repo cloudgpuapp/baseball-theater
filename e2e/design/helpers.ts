@@ -54,15 +54,15 @@ export async function openSettings(page: Page): Promise<void>
 /**
  * Open the Plays room's last at-bat, which the ratified frames draw open (game-rooms DESIGN)
  * but which no longer opens by itself (owner, 2026-11-12: "the plays view shouldn't expand any
- * plays by default"). Waits for its catcher's view and for the pitch replay to end (the
- * selected pitch's ring, `r=10`, is drawn only once the replay is over), then scrolls back to
- * the top, since opening an at-bat scrolls it into view.
+ * plays by default"). Waits for its catcher's view, then scrolls back to the top, since opening
+ * an at-bat scrolls it into view. It doesn't wait out the opening replay of its pitches: a spec
+ * that photographs the zone waits for the at-bat's `data-replayed` itself (S204), since the
+ * replay ends with no pitch chosen (game-rooms A9) and so no longer leaves a chosen pitch's ring.
  */
 export async function openLastAtBat(page: Page): Promise<void>
 {
 	await page.locator("[id^=\"at-bat-\"]").last().locator("button[aria-expanded]").first().click();
 	await page.getByTestId("catcher-view").waitFor();
-	await page.locator("g[role=button][aria-pressed=\"true\"] circle[r=\"10\"]").first().waitFor();
 	await page.evaluate(() => window.scrollTo(0, 0));
 }
 

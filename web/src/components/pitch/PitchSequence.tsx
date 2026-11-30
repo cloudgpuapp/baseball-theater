@@ -3,14 +3,18 @@ import {
 	breakInches, pitchCallLabel, zoneLabel,
 } from "@bt/domain";
 import {
-	Box, Group, SimpleGrid, Stack, Text, UnstyledButton,
+	Box, Group, Stack, Text, UnstyledButton,
 } from "@mantine/core";
 import { IconChevronDown, IconChevronUp } from "@tabler/icons-react";
 import type { KeyboardEvent } from "react";
-import type { LayoutVariant } from "../../layout/variant.js";
-import { pitchDotColor, speedLabel } from "./utils.js";
+import {
+	DIMMED_OPACITY, pitchDotColor, speedLabel,
+} from "./utils.js";
 
-/** The detail of one pitch as label / value pairs; a value MLB didn't send reads "—". */
+/**
+ * The detail of one pitch as label / value pairs, game-rooms A9's `pitch-accordion-row` (spin, break, release,
+ * zone); a value MLB didn't send reads "—". The row adds the call as "Result detail".
+ */
 function pitchDetail(pitch: PitchEvent): { label: string;
 	value: string }[]
 {
@@ -25,42 +29,41 @@ function pitchDetail(pitch: PitchEvent): { label: string;
 			})} RPM` : "—",
 		},
 		{
-			label: "Break (H / V)",
-			value: breaks ? `${breaks.horizontal} in / ${breaks.vertical} in` : "—",
+			label: "Break",
+			value: breaks ? `${breaks.horizontal} in (H) · ${breaks.vertical} in (V)` : "—",
 		},
 		{
 			label: "Release point",
 			value: data?.extension != null ? `${data.extension.toFixed(1)} ft` : "—",
 		},
 		{
-			label: "Zone location",
+			label: "Zone",
 			value: zoneLabel(data?.zone) ?? "—",
 		},
 	];
 }
 
 /**
- * The pitch sequence (S64; game-rooms Live frames, `230:2021`): pitches newest first,
- * the selected one expanded with its spin, break, release, zone and result, the rest
- * collapsed to type, speed and call. The one pitch-list component: Live renders it for
- * the current at-bat and Plays (S41) inside each expanded at-bat. Selection belongs to
- * the room, so a zone dot and a row select the same pitch. Rows are buttons; Up / Down
- * move the selection. Mobile lists the detail as rows; medium / desktop as a
- * four-column grid (`variant` from the layout host). Each row ends in the frames' chevron,
- * up on the open pitch and down on the rest (owner, 2026-11-04). Tapping the open pitch closes it, as
+ * The pitch sequence (S64; game-rooms A9's `pitch-accordion-row`, S204): pitches newest first, each row the
+ * pitch's number and type with its speed under it ("97.0 MPH") and the call on the right, the chosen one
+ * expanded with its spin, break, release, zone and result as label and value rows at every pairing (A9
+ * replaced S64's four-column grid at medium and desktop). While a pitch is chosen every other row is dimmed
+ * (`data-dimmed`; A9: choosing one "dims the other pitches"); with none chosen none is. The one pitch-list
+ * component, placed by `PitchView` in Plays and in Live. Selection belongs to the room, so a zone dot and a
+ * row select the same pitch. Rows are buttons; Up / Down move the selection. Each row ends in the frames'
+ * chevron, up on the open pitch and down on the rest (owner, 2026-11-04). Tapping the open pitch closes it, as
  * its up chevron says, so at most one is open and none may be (owner, 2026-11-24, #522: "you can still
  * open a max of 1 pitch at a time, but the minimum changes from 1 to 0"): `onSelectPitch(null)`.
  * Each call is `pitchCallLabel`'s, so with Hide Scores on an in-play pitch reads "IN PLAY" rather
  * than say runs scored (S75).
  */
 export function PitchSequence({
-	pitches, selectedPitchNumber, onSelectPitch, variant, scoresHidden = false,
+	pitches, selectedPitchNumber, onSelectPitch, scoresHidden = false,
 }: { pitches: readonly PitchEvent[];
 	/** The open pitch, or `null` with every pitch closed. */
 	selectedPitchNumber: number | null;
 	/** A pitch opened, or `null` when the open one is closed. */
 	onSelectPitch: (pitchNumber: number | null) => void;
-	variant: LayoutVariant;
 	/** Hide Scores for this game (`useScoresHidden`, asked by the room). */
 	scoresHidden?: boolean; })
 {
@@ -83,17 +86,19 @@ export function PitchSequence({
 			{newestFirst.map((pitch, index) =>
 			{
 				const open = pitch.pitchNumber === selectedPitchNumber;
-				const detail = pitchDetail(pitch);
+				const dimmed = selectedPitchNumber !== null && !open;
 				return (
 					<Box
 						key={pitch.playId || pitch.pitchNumber}
 						role="listitem"
 						data-testid="pitch-row"
 						data-expanded={open}
+						data-dimmed={dimmed}
 						style={{
 							border: "1px solid var(--bt-hairline)",
 							borderRadius: 8,
 							background: open ? "var(--bt-raised)" : undefined,
+							opacity: dimmed ? DIMMED_OPACITY : undefined,
 						}}
 					>
 						<UnstyledButton
@@ -120,13 +125,15 @@ export function PitchSequence({
 										flexShrink: 0,
 									}}
 									/>
-									<Text fz={14} fw={700}>
-										{pitch.pitchNumber} · {pitch.details.typeDescription ?? pitch.details.type ?? "Pitch"}
-									</Text>
+									<Box>
+										<Text fz={14} fw={700}>
+											{pitch.pitchNumber} · {pitch.details.typeDescription ?? pitch.details.type ?? "Pitch"}
+										</Text>
+										{pitch.pitchData ? <Text fz={12} c="var(--bt-muted)">{speedLabel(pitch.pitchData.startSpeed)}</Text> : null}
+									</Box>
 								</Group>
 								<Group gap={12} wrap="nowrap">
-									{pitch.pitchData ? <Text fz={13} c="var(--bt-muted)">{speedLabel(pitch.pitchData.startSpeed)}</Text> : null}
-									<Text fz={13} fw={700}>{callOf(pitch)}</Text>
+									<Text fz={12} fw={700} tt="uppercase">{callOf(pitch)}</Text>
 									{/* The frames' chevron (owner, 2026-11-04: pitch rows were "missing the up and down arrows"). */}
 									<Box c="var(--bt-accent)" aria-hidden data-testid="pitch-chevron" data-open={open} style={{
 										display: "flex",
@@ -138,33 +145,17 @@ export function PitchSequence({
 							</Group>
 						</UnstyledButton>
 						{open ? (
-							<Box px={14} pb={12} data-testid="pitch-detail">
-								{variant === "mobile" ? (
-									<Stack gap={6}>
-										{[...detail, {
-											label: "Result",
-											value: callOf(pitch),
-										}].map((row) => (
-											<Group key={row.label} justify="space-between">
-												<Text fz={13} c="var(--bt-muted)">{row.label}</Text>
-												<Text fz={13} fw={700}>{row.value}</Text>
-											</Group>
-										))}
-									</Stack>
-								) : (
-									<SimpleGrid cols={4} spacing={12} data-testid="pitch-detail-grid" pt={8} style={{
-										borderTop: "1px solid var(--bt-hairline)",
-									}}
-									>
-										{detail.map((row) => (
-											<Box key={row.label}>
-												<Text fz={11} c="var(--bt-muted)" tt="uppercase">{row.label}</Text>
-												<Text fz={14} fw={700}>{row.value}</Text>
-											</Box>
-										))}
-									</SimpleGrid>
-								)}
-							</Box>
+							<Stack gap={6} px={14} pb={12} data-testid="pitch-detail">
+								{[...pitchDetail(pitch), {
+									label: "Result detail",
+									value: callOf(pitch),
+								}].map((row) => (
+									<Group key={row.label} justify="space-between" wrap="nowrap" gap={12}>
+										<Text fz={13} c="var(--bt-muted)">{row.label}</Text>
+										<Text fz={13} fw={700} ta="right">{row.value}</Text>
+									</Group>
+								))}
+							</Stack>
 						) : null}
 					</Box>
 				);

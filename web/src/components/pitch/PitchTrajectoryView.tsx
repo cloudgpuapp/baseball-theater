@@ -2,7 +2,7 @@ import type {
 	FieldView, PitchEvent, TrajectoryPoint,
 } from "@bt/domain";
 import {
-	battedBallChartRangeFt, fieldChart, fieldChartPoint, fieldLandmarks, pathUpTo, pitcherFigure,
+	battedBallChartRangeFt, fieldChart, fieldChartPoint, fieldLandmarks, pathUpTo, pitcherFigure, pitchFlight,
 } from "@bt/domain";
 import {
 	Box, Button, Group, Stack, Text,
@@ -13,13 +13,13 @@ import {
 	pitchDotColor, speedLabel, svgPoints,
 } from "./utils.js";
 
-/** The two flight charts this view can show. */
-export type TrajectoryChart = FieldView;
-
 type Props = {
-	pitch: PitchEvent | null;
-	/** Which charts to show; both by default. Live shows them only on request (S64). */
-	charts?: readonly TrajectoryChart[];
+	/**
+	 * The pitches whose flights to draw: the chosen pitch alone, with its header, Animate button and batted ball,
+	 * or every pitch of the at-bat while none is chosen, each in its outcome color (game-rooms A9, S204: "Every
+	 * pitch's flight"). Pitches with no tracking data are left out.
+	 */
+	pitches: readonly PitchEvent[];
 	/** The batter's side, "R" or "L", so the top view labels the right box. */
 	batSide?: string | null;
 	/** The pitcher's throwing hand, "R" or "L", named on the charts. */
@@ -81,21 +81,25 @@ const FIELD_RANGE: Record<FieldView, { above: number;
 	},
 };
 
+/** One flight a field chart draws: its points (feet) and its outcome color. */
+type Flight = { key: string;
+	points: TrajectoryPoint[];
+	color: string };
+
 /**
- * One to-scale field chart of the pitch's flight (S64): from the side or from above,
+ * One to-scale field chart of the pitches' flights (S64; several since S204): from the side or from above,
  * pitcher on the left and catcher on the right, the same feet per unit both ways, with
  * the mound, rubber, plate, boxes or strike zone and who stands where. Every point —
  * flight and landmarks — is placed by `@bt/domain`'s field-chart functions; this only
- * draws them.
+ * draws them. The pitcher figure throws from the last flight's release point.
  */
 function FieldPanel({
-	view, title, flight, ball, color, zone, batSide, pitchHand,
+	view, title, flights, ball, zone, batSide, pitchHand,
 }: {
 	view: FieldView;
 	title: string;
-	flight: TrajectoryPoint[];
+	flights: Flight[];
 	ball: TrajectoryPoint | null;
-	color: string;
 	zone: { top: number;
 		bottom: number };
 	batSide: string | null | undefined;
@@ -104,8 +108,8 @@ function FieldPanel({
 {
 	const chart = fieldChart(view, FIELD_W, FIELD_RANGE[view].above, FIELD_RANGE[view].below);
 	const marks = fieldLandmarks(chart, zone, batSide, pitchHand);
-	// The pitcher throwing from this pitch's release point: the arm shows which hand.
-	const release = flight[0];
+	// The pitcher throwing from the (last) pitch's release point: the arm shows which hand.
+	const release = flights.at(-1)?.points[0];
 	const figure = release ? pitcherFigure(release) : null;
 	const dot = ball ? fieldChartPoint(ball, chart) : null;
 	return (
@@ -141,17 +145,27 @@ function FieldPanel({
 						{figure.lines.map(([a, b], i) => <polyline key={i} points={svgPoints([fieldChartPoint(a, chart), fieldChartPoint(b, chart)])} />)}
 					</g>
 				) : null}
-				<polyline points={svgPoints(flight.map((p) => fieldChartPoint(p, chart)))} fill="none" stroke={color} strokeWidth={2} />
+				{flights.map((flight) => (
+					<polyline key={flight.key} data-testid="flight" points={svgPoints(flight.points.map((p) => fieldChartPoint(p, chart)))} fill="none" stroke={flight.color} strokeWidth={2} />
+				))}
 				{dot ? <circle data-testid="ball" cx={dot.x} cy={dot.y} r={7} fill="white" stroke="var(--bt-dark)" strokeWidth={1.5} /> : null}
 			</svg>
 		</Box>
 	);
 }
 
+/**
+ * The side and top views (S64; game-rooms A9's `side-top-view`, S204): with one pitch, its flight, a header
+ * naming it, its own Animate button (owner, 2026-10-29) and, put in play, the batted ball's arc; with several
+ * (no pitch chosen), every pitch's flight in its outcome color, the header counting them and Animate off, so
+ * the view keeps its height whichever it draws (A9: choosing a pitch doesn't change the at-bat's height).
+ */
 export function PitchTrajectoryView({
-	pitch, charts = ["side", "top"], batSide, pitchHand,
+	pitches, batSide, pitchHand,
 }: Props)
 {
+	const tracked = pitches.filter((p) => p.pitchData);
+	const pitch = tracked.length === 1 ? tracked[0]! : null;
 	// The charts' own replay, started by the Animate button under them (owner, 2026-10-29).
 	const [playing, setPlaying] = useState(false);
 	const {
@@ -163,7 +177,8 @@ export function PitchTrajectoryView({
 		setPlaying(false);
 	}, [pitch?.playId]);
 
-	if (!pitch?.pitchData)
+	const first = tracked[0]?.pitchData;
+	if (!first)
 	{
 		return <Text c="dimmed">Select a pitch to see trajectory.</Text>;
 	}
@@ -173,16 +188,28 @@ export function PitchTrajectoryView({
 	// up to the ball, then whole once it's hit; the batted ball's from contact.
 	const flightDrawn = playing && replay.ball ? pathUpTo(pitchPath, replay.ball) : pitchPath;
 	const hitDrawn = !playing ? hitPath : hitPoint ? pathUpTo(hitPath, hitPoint) : [];
-	// While playing the ball travels the flight; at rest it sits where it crossed the plate.
-	const ball = playing ? replay.ball : (pitchPath.at(-1) ?? null);
+	// While playing the ball travels the flight; at rest it sits where it crossed the plate. Several flights have no ball.
+	const ball = !pitch ? null : playing ? replay.ball : (pitchPath.at(-1) ?? null);
+	const flights: Flight[] = pitch
+		? [{
+			key: pitch.playId || String(pitch.pitchNumber),
+			points: flightDrawn,
+			color: pitchDotColor(pitch),
+		}]
+		: tracked.map((p) => ({
+			key: p.playId || String(p.pitchNumber),
+			points: pitchFlight(p.pitchData!),
+			color: pitchDotColor(p),
+		}));
+	// One batter's zone: every pitch of the at-bat carries the same.
 	const zone = {
-		top: pitch.pitchData.strikeZoneTop,
-		bottom: pitch.pitchData.strikeZoneBottom,
+		top: first.strikeZoneTop,
+		bottom: first.strikeZoneBottom,
 	};
 
 	const hitVb: ViewBox = {
 		minX: 0,
-		maxX: battedBallChartRangeFt(pitch.hitData?.totalDistance),
+		maxX: battedBallChartRangeFt(pitch?.hitData?.totalDistance),
 		minY: 0,
 		maxY: HIT_CHART_MAX_HEIGHT_FT,
 	};
@@ -203,31 +230,31 @@ export function PitchTrajectoryView({
 
 	return (
 		<Box>
-			<Group justify="space-between" mb="xs">
-				<Text fw={600}>
-					#{pitch.pitchNumber} {pitch.details.typeDescription ?? pitch.details.type}
+			{/* One line either way, so the view is as tall with one pitch as with every pitch. */}
+			<Group justify="space-between" mb="xs" wrap="nowrap" gap={8}>
+				<Text fw={600} truncate="end">
+					{pitch ? `#${pitch.pitchNumber} ${pitch.details.typeDescription ?? pitch.details.type}` : `Every pitch · ${tracked.length}`}
 				</Text>
-				<Text size="sm" c="dimmed">
-					{speedLabel(pitch.pitchData.startSpeed)} → {speedLabel(pitch.pitchData.endSpeed)}
-					{pitch.pitchData.breaks?.spinRate
-						? ` · ${pitch.pitchData.breaks.spinRate.toFixed(0)} rpm`
-						: ""}
-				</Text>
+				{pitch?.pitchData ? (
+					<Text size="sm" c="dimmed" truncate="end">
+						{speedLabel(pitch.pitchData.startSpeed)} → {speedLabel(pitch.pitchData.endSpeed)}
+						{pitch.pitchData.breaks?.spinRate
+							? ` · ${pitch.pitchData.breaks.spinRate.toFixed(0)} rpm`
+							: ""}
+					</Text>
+				) : null}
 			</Group>
 			<Stack gap="md">
-				{charts.includes("side") ? (
-					<FieldPanel view="side" title="Side view (pitcher → catcher, to scale)" flight={flightDrawn} ball={ball} color={pitchDotColor(pitch)} zone={zone} batSide={batSide} pitchHand={pitchHand} />
-				) : null}
-				{charts.includes("top") ? (
-					<FieldPanel view="top" title="Top-down view (pitcher → catcher, to scale)" flight={flightDrawn} ball={ball} color={pitchDotColor(pitch)} zone={zone} batSide={batSide} pitchHand={pitchHand} />
-				) : null}
+				{/* Both charts, opened and closed together (game-rooms A9's one side-and-top view, S204). */}
+				<FieldPanel view="side" title="Side view (pitcher → catcher, to scale)" flights={flights} ball={ball} zone={zone} batSide={batSide} pitchHand={pitchHand} />
+				<FieldPanel view="top" title="Top-down view (pitcher → catcher, to scale)" flights={flights} ball={ball} zone={zone} batSide={batSide} pitchHand={pitchHand} />
 				<Group>
-					<Button size="xs" variant="light" disabled={pitchPath.length === 0} onClick={() => setPlaying(true)}>
+					<Button size="xs" variant="light" disabled={!pitch || pitchPath.length === 0} onClick={() => setPlaying(true)}>
 						Animate
 					</Button>
 				</Group>
 			</Stack>
-			{pitch.hitData && pitch.details.isInPlay ? (
+			{pitch?.hitData && pitch.details.isInPlay ? (
 				<Box mt="md">
 					<Text size="sm" c="dimmed" mb={4}>
 						Batted ball · {pitch.hitData.launchSpeed.toFixed(0)} mph /{" "}

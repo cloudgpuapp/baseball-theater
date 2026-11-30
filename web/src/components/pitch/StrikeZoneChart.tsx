@@ -9,7 +9,7 @@ import batterUrl from "./assets/batter.webp";
 import zoneUrl from "./assets/strikezone.svg";
 import { usePitchReplay, useReplayClock } from "./usePitchReplay.js";
 import {
-	pitchDotColor, speedLabel, svgPoints,
+	DIMMED_OPACITY, pitchDotColor, speedLabel, svgPoints,
 } from "./utils.js";
 
 type Props = {
@@ -101,7 +101,8 @@ function canvasColor(el: HTMLElement, color: string): string
 	return name ? getComputedStyle(el).getPropertyValue(name).trim() || color : color;
 }
 
-type Located = {
+/** One pitch as the zone places it; exported for `drawFlights`' unit test (S204). */
+export type Located = {
 	pitch: PitchEvent;
 	/** The flight in the air (feet), for replays. */
 	flight: TrajectoryPoint[];
@@ -113,12 +114,14 @@ type Located = {
 };
 
 /**
- * Draws each pitch's flight onto the canvas: older pitches faint, the selected one on
- * top at full strength. Canvas rather than SVG because the flights are dense sampled
- * curves (owner, 2026-10-29: "the trajectories are curves which either need creative
- * Bézier curves or, more likely, canvas-based drawing").
+ * Draws each pitch's flight onto the canvas: with a pitch chosen the others dimmed (`DIMMED_OPACITY`, game-rooms
+ * A9) and the chosen one on top at full strength; with none chosen (`null`) every flight at full strength.
+ * Canvas rather than SVG because the flights are dense sampled curves (owner, 2026-10-29: "the trajectories are
+ * curves which either need creative Bézier curves or, more likely, canvas-based drawing"). Exported for its unit
+ * test over a stubbed 2D context (S204 AC 2), since jsdom has no canvas.
  */
-function drawFlights(canvas: HTMLCanvasElement, located: Located[], selected: number | null)
+// eslint-disable-next-line react-refresh/only-export-components -- exported only for its unit test; Fast Refresh of this module just reloads it
+export function drawFlights(canvas: HTMLCanvasElement, located: Located[], selected: number | null)
 {
 	const ctx = canvas.getContext("2d");
 	if (!ctx) return;
@@ -132,7 +135,7 @@ function drawFlights(canvas: HTMLCanvasElement, located: Located[], selected: nu
 	{
 		const [first, ...rest] = path;
 		if (!first) continue;
-		ctx.globalAlpha = selected === null || pitch.pitchNumber === selected ? 1 : 0.55;
+		ctx.globalAlpha = selected === null || pitch.pitchNumber === selected ? 1 : DIMMED_OPACITY;
 		ctx.strokeStyle = canvasColor(canvas, pitchDotColor(pitch));
 		ctx.beginPath();
 		ctx.moveTo(first.x, first.y);
@@ -165,7 +168,8 @@ function catcherFigure(data: NonNullable<PitchEvent["pitchData"]>)
  * outline for a swinging strike), and the pitcher on the mound throwing with their arm. Flights
  * are projected in `@bt/domain` (`catcherViewPath`); the artwork is absolutely placed
  * in one fixed scene so the zone, plate and dots always line up, and the scene scales
- * to its column. A dot is a button: it selects that pitch, as a sequence row does.
+ * to its column. A dot is a button: it selects that pitch, as a sequence row does. With a pitch chosen the
+ * others' dots and flights are dimmed (game-rooms A9, S204); with none chosen every pitch is at full strength.
  */
 export function StrikeZoneChart({
 	pitches, selectedPitchNumber, onSelectPitch, batSide, pitchHand, playing = false, onPlaybackEnd, replayingAll = false, onReplayAllEnd, scoresHidden = false,
@@ -342,8 +346,11 @@ export function StrikeZoneChart({
 				{
 					if (!dot) return null;
 					const selected = pitch.pitchNumber === selectedPitchNumber;
-					// No "current pitch" ring while an at-bat replays; the last one gets it at the end (owner, 2026-10-29).
+					// No "current pitch" ring while an at-bat replays (owner, 2026-10-29).
 					const ringed = selected && !replayingAll;
+					// With a pitch chosen the other dots are dimmed, as its list rows and flights are (game-rooms A9);
+					// never during the at-bat's replay, which draws every pitch at full strength.
+					const dimmed = selectedPitchNumber !== null && !selected && !replayingAll;
 					// Swinging strikes get a dotted outline; called strikes a solid one. A ball's number is
 					// dark to read on the light green (owner, 2026-10-29).
 					const swinging = isSwingingStrike(pitch);
@@ -377,6 +384,7 @@ export function StrikeZoneChart({
 								}}
 								style={{
 									cursor: "pointer",
+									opacity: dimmed ? DIMMED_OPACITY : 1,
 								}}
 							>
 								<circle

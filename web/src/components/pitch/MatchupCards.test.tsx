@@ -136,7 +136,7 @@ describe("MatchupCards (S267)", () =>
 
 	it("S267 AC 5: the Plays room's at-bat leaves headshots off", () =>
 	{
-		wrap(<AtBatViewer plays={PLAYS} atBat={PLAYS[0]!} />);
+		wrap(<AtBatViewer plays={PLAYS} atBat={PLAYS[0]!} variant="mobile" />);
 		const cards = screen.getByTestId("matchup-cards");
 		expect(within(cards).queryByRole("img")).toBeNull();
 		expect(within(cards).queryByTestId("headshot")).toBeNull();
