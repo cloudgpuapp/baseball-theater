@@ -26,14 +26,15 @@ import {
 	beforeEach, describe, expect, it,
 } from "vitest";
 import type {
-	AtBat, AtBatAction, GameSnapshot, GameStateRow, ScheduleDay, StoredScheduleDay, UserProfile,
+	AtBat, AtBatAction, GameSnapshot, GameStateRow, PlayerGameFacts, ScheduleDay, StoredScheduleDay, UserProfile,
 } from "@bt/domain";
 import {
 	entitlementsForTier, EXTRAS_REPAIR_LEASE_MS, GAME_RECHECK_CLAIM_LEASE_MS, LATE_ASKS_CLAIM_LEASE_MS, projectGame, SCHEDULE_MONTH_REFRESH_INTERVAL_MS,
 } from "@bt/domain";
 import type {
 	ClipEngagementRepository, ClipEngagementRow, ExtrasRepairRepository,
-	GameProjectionRepository, GameRepository, GameStateRepository, OwedEdgePurge, OwedEdgePurgeRepository, PersonalDataStore, PlayerIdRepository, PlayerIdRow,
+	GameProjectionRepository, GameRepository, GameStateRepository, OwedEdgePurge, OwedEdgePurgeRepository, PersonalDataStore, PlayerFactsDueQuery, PlayerFactsRepository,
+	PlayerFactsWrite, PlayerIdRepository, PlayerIdRow,
 	ScheduleRepository, UserRepository, VenueField, VenueFieldRepository,
 } from "@bt/ports";
 
@@ -1592,6 +1593,340 @@ export function describeExtrasRepairContract(label: string, create: () => Extras
 			})]);
 			const scan = await repair.claimAndScan(T, until(T), "2026-11-29", 5);
 			expect(scan?.games.map((game) => [game.gamePk, game.codedGameState])).toEqual([[63, final.status.codedGameState], [62, "I"], [61, "F"]]);
+		});
+	});
+}
+
+/** The stores the player-facts contract (S233 AC 4) and the step's tests compose: the facts, and the games, state rows and days they read. */
+export type PlayerFactsStores = {
+	playerFacts: PlayerFactsRepository;
+	games: GameRepository;
+	gameStates: GameStateRepository;
+	schedules: ScheduleRepository;
+};
+
+/** A minimal stored schedule day listing `games` (each with its type, or none: `undefined`). */
+export function factsScheduleDay(date: string, games: readonly { gamePk: number;
+	gameType?: string; }[], version = 1): StoredScheduleDay
+{
+	return {
+		date,
+		fetchedAt: "2026-01-01T00:00:00.000Z",
+		windowMode: "cache",
+		version,
+		lastChangedAt: "2026-01-01T00:00:00.000Z",
+		games: games.map((game) => ({
+			gamePk: game.gamePk,
+			gameDate: `${date}T23:05:00Z`,
+			officialDate: date,
+			...game.gameType !== undefined && {
+				gameType: game.gameType,
+			},
+			teams: {
+				home: {
+					team: {
+						id: 147,
+						name: "Home",
+					},
+				},
+				away: {
+					team: {
+						id: 111,
+						name: "Away",
+					},
+				},
+			},
+			venue: null,
+		})),
+	} as unknown as StoredScheduleDay;
+}
+
+/**
+ * Stores game `gamePk` on `date` at `version` (`make`'s fixture game, re-keyed), its state row with `code`, and, unless
+ * `gameType` is `false`, its schedule day listing it with `gameType` (`undefined`: untyped, as before S167).
+ */
+export async function storeFactsGame(stores: PlayerFactsStores, make: (gamePk: number, date: string) => Promise<GameSnapshot>, gamePk: number, date: string, options: {
+	version?: number;
+	code?: string;
+	gameType?: string | false;
+	stateRow?: boolean;
+} = {}): Promise<GameSnapshot>
+{
+	const version = options.version ?? 1;
+	const game = {
+		...await make(gamePk, date),
+		version,
+		lastChangedAt: new Date(Date.parse("2026-01-01T00:00:00.000Z") + version * 1000).toISOString(),
+	};
+	await stores.games.upsert(game);
+	if (options.stateRow !== false)
+	{
+		await stores.gameStates.write([gameStateRow(gamePk, version, {
+			officialDate: date,
+			state: {
+				...gameStateRow(gamePk, version).state,
+				status: {
+					abstractGameState: "Final",
+					codedGameState: options.code ?? "F",
+					detailedState: "Final",
+				},
+			},
+		})]);
+	}
+	if (options.gameType !== false)
+	{
+		const stored = await stores.schedules.getByDate(date);
+		const listed = (stored?.games ?? []).filter((listedGame) => listedGame.gamePk !== gamePk).map((listedGame) => ({
+			gamePk: listedGame.gamePk,
+			...listedGame.gameType !== undefined && {
+				gameType: listedGame.gameType,
+			},
+		}));
+		await stores.schedules.upsert(factsScheduleDay(date, [...listed, {
+			gamePk,
+			...options.gameType !== undefined && {
+				gameType: options.gameType,
+			},
+		}], (stored?.version ?? 0) + 1));
+	}
+	return game;
+}
+
+/** One batter's row with `pitches` pitches (the rest zero), for the contract's writes. */
+export function factsRow(playerId: number, pitches: number, role: PlayerGameFacts["role"] = "batter"): PlayerGameFacts
+{
+	return {
+		playerId,
+		role,
+		teamId: 147,
+		plateAppearances: 1,
+		strikeouts: 0,
+		walks: 0,
+		battedBalls: 0,
+		launchSpeedSum: 0,
+		launchSpeedMax: null,
+		hardHitBalls: 0,
+		pitches,
+		swings: 0,
+		whiffs: 0,
+		zonePitches: 0,
+		outOfZonePitches: 0,
+		chases: 0,
+		trackedSwings: 0,
+		batSpeedSum: 0,
+		fourSeamPitches: 0,
+		fourSeamSpeedSum: 0,
+		fourSeamSpinPitches: 0,
+		fourSeamSpinSum: 0,
+		curveballSpinPitches: 0,
+		curveballSpinSum: 0,
+		extensionPitches: 0,
+		extensionSum: 0.5,
+	};
+}
+
+/** A due query at `at` with the recent dates `from`..`to`, the sweep's edge the day before, and the player-facts step's rules. */
+export function factsDueQuery(at: string, from: string, to: string, extractorVersion = 1): PlayerFactsDueQuery
+{
+	const t = Date.parse(at);
+	return {
+		at,
+		recentFrom: from,
+		recentTo: to,
+		sweepEdge: new Date(Date.parse(`${from}T00:00:00Z`) - 86_400_000).toISOString().slice(0, 10),
+		seasonFloor: `${Number(to.slice(0, 4)) - 1}-01-01`,
+		finalCodes: ["F", "O", "C", "Q", "R"],
+		extractorVersion,
+		limit: 5,
+		leaseAfter: new Date(t - GAME_RECHECK_CLAIM_LEASE_MS).toISOString(),
+		retryAfter: new Date(t - 3_600_000).toISOString(),
+		unknownRetryBefore: new Date(t - 86_400_000).toISOString(),
+		restUntil: new Date(t + 7 * 86_400_000).toISOString(),
+	};
+}
+
+/**
+ * Case (S233 AC 4): BT's own player facts, for any `PlayerFactsRepository` adapter over the stores it reads. A game's
+ * facts and record are replaced together, only by a newer game version or a higher extractor version; a write that
+ * fails part-way leaves the old facts and versions; finishing or failing a game clears its claim; the due statement
+ * claims a final game with a state row once, and two racing claims never take one game.
+ */
+export function describePlayerFactsContract(label: string, create: () => PlayerFactsStores, make: (gamePk: number, date: string) => Promise<GameSnapshot>): void
+{
+	describe(`${label} — player facts contract (S233)`, () =>
+	{
+		const T = "2026-07-10T16:00:00.000Z";
+		const write = (version: number, facts: PlayerGameFacts[], extra: Partial<PlayerFactsWrite> = {}): PlayerFactsWrite => ({
+			gamePk: 71,
+			season: 2026,
+			officialDate: "2026-07-09",
+			gameType: "R",
+			homeTeamId: 147,
+			awayTeamId: 111,
+			statusCode: "F",
+			version,
+			extractorVersion: 1,
+			at: T,
+			facts,
+			rest: false,
+			...extra,
+		});
+		const sorted = (rows: PlayerGameFacts[]) => [...rows].sort((a, b) => a.playerId - b.playerId);
+
+		it("S233 AC 4: a game's facts and record are replaced together, only by a newer version or a higher extractor version", async () =>
+		{
+			const { playerFacts } = create();
+			expect(await playerFacts.replaceGameFacts(write(2, [factsRow(1, 4), factsRow(2, 5)]))).toBe(true);
+			expect(sorted(await playerFacts.factsOf(71))).toEqual([factsRow(1, 4), factsRow(2, 5)]);
+			expect(await playerFacts.gameRecord(71)).toMatchObject({
+				season: 2026,
+				gameType: "R",
+				homeTeamId: 147,
+				awayTeamId: 111,
+				statusCode: "F",
+				extractedVersion: 2,
+				extractorVersion: 1,
+				extractedAt: T,
+				claimedAt: null,
+				triedAt: null,
+			});
+			// The same version again, or an older one: refused, the stored facts kept.
+			expect(await playerFacts.replaceGameFacts(write(2, [factsRow(9, 1)]))).toBe(false);
+			expect(await playerFacts.replaceGameFacts(write(1, [factsRow(9, 1)]))).toBe(false);
+			expect(sorted(await playerFacts.factsOf(71))).toEqual([factsRow(1, 4), factsRow(2, 5)]);
+			// A newer version replaces them: a player it no longer holds is gone.
+			expect(await playerFacts.replaceGameFacts(write(3, [factsRow(2, 6), factsRow(3, 1, "pitcher")]))).toBe(true);
+			expect(sorted(await playerFacts.factsOf(71))).toEqual([factsRow(2, 6), factsRow(3, 1, "pitcher")]);
+			// The same game version at a higher extractor version replaces them too.
+			expect(await playerFacts.replaceGameFacts(write(3, [factsRow(2, 7)], {
+				extractorVersion: 2,
+			}))).toBe(true);
+			expect(await playerFacts.factsOf(71)).toEqual([factsRow(2, 7)]);
+			expect((await playerFacts.gameRecord(71))?.extractorVersion).toBe(2);
+		});
+
+		it("S233 AC 4: a write that fails part-way leaves the old facts, extracted_version and extractor_version", async () =>
+		{
+			const { playerFacts } = create();
+			await playerFacts.replaceGameFacts(write(2, [factsRow(1, 4)]));
+			const bad = {
+				...factsRow(2, 5),
+				role: "umpire",
+			} as unknown as PlayerGameFacts;
+			await expect(playerFacts.replaceGameFacts(write(3, [factsRow(1, 9), bad], {
+				extractorVersion: 2,
+			}))).rejects.toThrow();
+			expect(await playerFacts.factsOf(71)).toEqual([factsRow(1, 4)]);
+			expect(await playerFacts.gameRecord(71)).toMatchObject({
+				extractedVersion: 2,
+				extractorVersion: 1,
+			});
+		});
+
+		it("S233 AC 4: finishing or failing a game clears its claim; failing keeps its facts and sets triedAt", async () =>
+		{
+			const stores = create();
+			await storeFactsGame(stores, make, 71, "2026-07-09", {
+				gameType: "R",
+			});
+			const claimed = await stores.playerFacts.claimDueGames(factsDueQuery(T, "2026-07-08", "2026-07-10"));
+			expect(claimed.games.map((game) => game.gamePk)).toEqual([71]);
+			expect((await stores.playerFacts.gameRecord(71))?.claimedAt).toBe(T);
+			await stores.playerFacts.replaceGameFacts(write(1, [factsRow(1, 4)]));
+			expect((await stores.playerFacts.gameRecord(71))?.claimedAt).toBeNull();
+			// A newer version of the game, claimed again and failed.
+			await storeFactsGame(stores, make, 71, "2026-07-09", {
+				version: 2,
+				gameType: "R",
+			});
+			const later = new Date(Date.parse(T) + 60_000).toISOString();
+			expect((await stores.playerFacts.claimDueGames(factsDueQuery(later, "2026-07-08", "2026-07-10"))).games.map((game) => game.gamePk)).toEqual([71]);
+			await stores.playerFacts.failGame(71, later);
+			expect(await stores.playerFacts.gameRecord(71)).toMatchObject({
+				claimedAt: null,
+				triedAt: later,
+				extractedVersion: 1,
+			});
+			expect(await stores.playerFacts.factsOf(71)).toEqual([factsRow(1, 4)]);
+			// A refused write clears the claim too.
+			const third = new Date(Date.parse(T) + 2 * 3_600_000).toISOString();
+			expect((await stores.playerFacts.claimDueGames(factsDueQuery(third, "2026-07-08", "2026-07-10"))).games).toHaveLength(1);
+			expect(await stores.playerFacts.replaceGameFacts(write(1, []))).toBe(false);
+			expect((await stores.playerFacts.gameRecord(71))?.claimedAt).toBeNull();
+		});
+
+		it("S233 AC 4: the due statement claims a final game with a state row once, with its day's types; not a live one, nor one without a state row", async () =>
+		{
+			const stores = create();
+			await storeFactsGame(stores, make, 71, "2026-07-09", {
+				gameType: "R",
+			});
+			await storeFactsGame(stores, make, 72, "2026-07-09", {
+				gameType: "R",
+				code: "I",
+			});
+			await storeFactsGame(stores, make, 73, "2026-07-10", {
+				stateRow: false,
+			});
+			const claim = await stores.playerFacts.claimDueGames(factsDueQuery(T, "2026-07-08", "2026-07-10"));
+			expect(claim.from).toBe("recent");
+			expect(claim.games).toEqual([{
+				gamePk: 71,
+				officialDate: "2026-07-09",
+				version: 1,
+				homeTeamId: (await make(71, "2026-07-09")).teams.home.id,
+				awayTeamId: (await make(71, "2026-07-09")).teams.away.id,
+				statusCode: "F",
+				recordedType: null,
+				dayGames: [{
+					gamePk: 71,
+					gameType: "R",
+				}, {
+					gamePk: 72,
+					gameType: "R",
+				}],
+			}]);
+			// Inside its lease, nothing more is due.
+			expect((await stores.playerFacts.claimDueGames(factsDueQuery(T, "2026-07-08", "2026-07-10"))).games).toEqual([]);
+		});
+
+		it("S233 AC 4: two racing claims never take one game", async () =>
+		{
+			const stores = create();
+			for (const gamePk of [81, 82, 83]) await storeFactsGame(stores, make, gamePk, "2026-07-09", {
+				gameType: "R",
+			});
+			const [a, b] = await Promise.all([
+				stores.playerFacts.claimDueGames(factsDueQuery(T, "2026-07-08", "2026-07-10")),
+				stores.playerFacts.claimDueGames(factsDueQuery(T, "2026-07-08", "2026-07-10")),
+			]);
+			const taken = [...a.games, ...b.games].map((game) => game.gamePk).sort();
+			expect(taken).toEqual([81, 82, 83]);
+		});
+
+		it("S233 AC 4: the gate reads the season's newest extraction, a live claim and the sweep's passes", async () =>
+		{
+			const stores = create();
+			expect(await stores.playerFacts.gateReading(2026, T)).toEqual({
+				newestExtractedAt: null,
+				claimed: false,
+				passesFinished: 0,
+				passExtractorVersion: null,
+			});
+			await stores.playerFacts.replaceGameFacts(write(1, [factsRow(1, 4)]));
+			await stores.playerFacts.finishPass(1, T);
+			await storeFactsGame(stores, make, 72, "2026-07-09", {
+				gameType: "R",
+			});
+			await stores.playerFacts.claimDueGames(factsDueQuery(T, "2026-07-08", "2026-07-10"));
+			expect(await stores.playerFacts.gateReading(2026, new Date(Date.parse(T) - 1000).toISOString())).toEqual({
+				newestExtractedAt: T,
+				claimed: true,
+				passesFinished: 1,
+				passExtractorVersion: 1,
+			});
+			expect((await stores.playerFacts.gateReading(2026, T)).claimed).toBe(false);
+			expect((await stores.playerFacts.gateReading(2025, new Date(Date.parse(T) - 1000).toISOString())).newestExtractedAt).toBeNull();
 		});
 	});
 }

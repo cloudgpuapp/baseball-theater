@@ -24,7 +24,7 @@ import { memoryScheduleStores } from "../memory/repos.js";
 import {
 	describeClipEngagementContract, describeGameActionsContract, describeGameHighlightContract,
 	describeExtrasRepairContract, describeGameRecheckContract, describeGameStateContract,
-	describeLateAsksMarkContract, describeOwedEdgePurgeContract,
+	describeLateAsksMarkContract, describeOwedEdgePurgeContract, describePlayerFactsContract,
 	describePlayerIdContract, describeServedBaseContract, withOneAtBat,
 } from "../repository-contract.js";
 import { contractGame, describeStorageContract } from "../storage-contract.js";
@@ -35,6 +35,7 @@ import {
 	PostgresExtrasRepairRepository,
 	PostgresOwedEdgePurgeRepository,
 	PostgresGameProjectionRepository,
+	PostgresPlayerFactsRepository,
 	PostgresGameRepository,
 	PostgresGameStateRepository,
 	PostgresPlayerIdRepository,
@@ -52,7 +53,7 @@ const migrated = migrate(db as Parameters<typeof migrate>[0], {
 });
 
 /** Every table the migrations create, emptied between cases. */
-const TABLES = ["schedule_days", "game_states", "schedule_months", "game_rechecks", "owed_edge_purges", "games", "game_projections", "replay_artifacts", "venue_fields", "identity_links", "entitlements", "users", "account_settings", "deletion_log", "player_ids", "player_register_files", "clip_engagement", "extras_repair"];
+const TABLES = ["schedule_days", "game_states", "schedule_months", "game_rechecks", "owed_edge_purges", "games", "game_projections", "replay_artifacts", "venue_fields", "identity_links", "entitlements", "users", "account_settings", "deletion_log", "player_ids", "player_register_files", "clip_engagement", "extras_repair", "player_game_facts", "player_facts_games", "player_facts_sweep"];
 
 /** Empties every table, after the migrations have run. */
 function emptied(): Promise<unknown>
@@ -484,5 +485,17 @@ describeExtrasRepairContract("PostgresExtrasRepairRepository", () =>
 		games: gated(new PostgresGameRepository(db), ready),
 		gameStates: gated(new PostgresGameStateRepository(db), ready),
 		repair: gated(new PostgresExtrasRepairRepository(db), ready),
+	};
+}, contractGame);
+
+// S233 AC 4: BT's own player facts on PGlite with the committed migration, the cases the memory double runs.
+describePlayerFactsContract("PostgresPlayerFactsRepository", () =>
+{
+	const ready = emptied();
+	return {
+		playerFacts: gated(new PostgresPlayerFactsRepository(db), ready),
+		games: gated(new PostgresGameRepository(db), ready),
+		gameStates: gated(new PostgresGameStateRepository(db), ready),
+		schedules: gated(new PostgresScheduleRepository(db), ready),
 	};
 }, contractGame);

@@ -9,7 +9,8 @@ import {
 	wholeFetchedGame,
 } from "@bt/domain";
 import type {
-	BackgroundWork, ExtrasRepairRepository, GameProjectionRepository, GameRepository, GameStateRepository, MlbStatsClient, PlayerIdRepository, PlayerRegister, PlayerXrefSource,
+	BackgroundWork, ExtrasRepairRepository, GameProjectionRepository, GameRepository, GameStateRepository, MlbStatsClient, PlayerFactsRepository,
+	PlayerIdRepository, PlayerRegister, PlayerXrefSource,
 	ScheduleRepository, VenueFieldRepository,
 } from "@bt/ports";
 import { withLatePlayMetrics } from "../mappers/game-extras.js";
@@ -85,6 +86,11 @@ export type IngestDeps = {
 	 * step with the register (`syncPlayerRegister`). Absent (most tests), the route answers no player.
 	 */
 	playerIds?: PlayerIdRepository;
+	/**
+	 * BT's own per-player game facts (S233): the cron's player-facts step extracts each final game into it
+	 * (`extractDuePlayerFacts`) and `pnpm db:seed` extracts every seeded game. Absent (most tests), neither runs.
+	 */
+	playerFacts?: PlayerFactsRepository;
 	/**
 	 * The player-id job's sources (S209 AC 1): the Chadwick register and MLB's cross-references, both set with live MLB
 	 * data only (`createWorkerApp`), so local fixture runs and tests never fetch the register; absent, the job never runs.

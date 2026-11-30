@@ -2,6 +2,9 @@
  * `pnpm db:seed` on PGlite (S51 AC 2): the committed fixture days land in Postgres, and seeding
  * a second time leaves every table's row count where it was.
  */
+import {
+	isFinalStatus, PLAYER_FACTS_EXTRACTOR_VERSION, playerGameFacts,
+} from "@bt/domain";
 import { sql } from "drizzle-orm";
 import {
 	describe, expect, it,
@@ -12,8 +15,9 @@ import {
 import { migratedPglite } from "../adapters/postgres/migrate.js";
 import type { PostgresDb } from "../adapters/postgres/repos.js";
 import {
-	PostgresGameProjectionRepository, PostgresGameStateRepository, PostgresGameRepository, PostgresScheduleRepository,
+	PostgresGameProjectionRepository, PostgresGameStateRepository, PostgresGameRepository, PostgresPlayerFactsRepository, PostgresScheduleRepository,
 } from "../adapters/postgres/repos.js";
+import { factsBatchDue } from "./player-facts.js";
 import { seedFromFixtures } from "./seed.js";
 
 const TABLES = ["schedule_days", "games", "game_projections"] as const;
@@ -51,5 +55,42 @@ describe("seedFromFixtures (S51)", () =>
 
 		await seedFromFixtures(deps, files);
 		expect(await counts(db)).toEqual(first);
+	});
+
+	it("S233 AC 9: extracts every seeded final game's player facts and records a finished pass, so the batch gate opens", async () =>
+	{
+		const { db } = await migratedPglite();
+		const playerFacts = new PostgresPlayerFactsRepository(db);
+		const games = new PostgresGameRepository(db);
+		const deps = {
+			mlb: new FixtureMlbStatsClient(),
+			schedules: new PostgresScheduleRepository(db),
+			games,
+			projections: new PostgresGameProjectionRepository(db),
+			gameStates: new PostgresGameStateRepository(db),
+			playerFacts,
+		};
+		const days = await seedFromFixtures(deps, nodeFixtureFiles(FIXTURES_ROOT));
+		const stored = (await Promise.all(days.map((day) => games.listByDate(day)))).flat();
+		const finals = stored.filter((game) => isFinalStatus(game.status.codedGameState));
+		expect(finals.length).toBeGreaterThan(0);
+		for (const game of finals)
+		{
+			const record = await playerFacts.gameRecord(game.gamePk);
+			expect(record, String(game.gamePk)).toMatchObject({
+				extractedVersion: game.version,
+				extractorVersion: PLAYER_FACTS_EXTRACTOR_VERSION,
+			});
+			if (record?.gameType === "R") expect(await playerFacts.factsOf(game.gamePk)).toHaveLength(playerGameFacts(game).length);
+		}
+		expect(finals.some((game) => game.gamePk === 823823)).toBe(true);
+		expect((await playerFacts.factsOf(823823)).length).toBeGreaterThan(0);
+		expect(await playerFacts.sweep()).toMatchObject({
+			passExtractorVersion: PLAYER_FACTS_EXTRACTOR_VERSION,
+			passesFinished: 1,
+			restUntil: null,
+		});
+		const season = (await playerFacts.gameRecord(823823))!.season;
+		expect((await factsBatchDue(playerFacts, season, null, new Date())).due).toBe(true);
 	});
 });

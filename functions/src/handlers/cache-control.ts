@@ -135,3 +135,10 @@ export const PARTIAL_PAST_DIGEST_CACHE_CONTROL = `public, s-maxage=${CACHE_LIFET
  * most once a day a file, so the edge and the browser may keep any answer (a player with no row included) for a day.
  */
 export const PLAYER_PROFILES_CACHE_CONTROL = "public, max-age=86400, s-maxage=86400";
+
+/**
+ * The cache lifetime of the routes that serve BT's own daily player figures (S233 AC 8, for S230's, S234's and S237's
+ * routes): the same day-long value as {@link PLAYER_PROFILES_CACHE_CONTROL}, held once, under its own name because those
+ * figures change at most once a day (the daily batch over the player facts) for reasons of their own, not the profiles'.
+ */
+export const PLAYER_DAILY_FIGURES_CACHE_CONTROL = PLAYER_PROFILES_CACHE_CONTROL;

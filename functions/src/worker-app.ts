@@ -36,6 +36,7 @@ import {
 	PostgresScheduleRepository,
 	PostgresOwedEdgePurgeRepository,
 	PostgresClipEngagementRepository,
+	PostgresPlayerFactsRepository,
 	PostgresPlayerIdRepository,
 	PostgresSettingsRepository,
 	PostgresUserRepository,
@@ -216,6 +217,8 @@ export function createWorkerApp(env: WorkerEnv, db: PostgresDb, options: WorkerA
 		// S209: MLB's players and their outside ids. The cron's sync reads the register and MLB's cross-references only
 		// with live MLB data, so local fixture runs and tests never fetch them (their names link to MLB.com).
 		playerIds: new PostgresPlayerIdRepository(db),
+		// S233: BT's own per-player game facts, which the cron's `player-facts` job extracts from stored final games.
+		playerFacts: new PostgresPlayerFactsRepository(db),
 		...live && {
 			playerRegister: new ChadwickPlayerRegister(options.fetch ? (input, init) => options.fetch!(String(input), init) : undefined),
 			playerXrefs: live,

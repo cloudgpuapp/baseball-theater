@@ -16,7 +16,7 @@ import type {
 import type { ReplayArtifact } from "@bt/ports";
 import { sql } from "drizzle-orm";
 import {
-	bigint, boolean, check, index, integer, jsonb, pgSequence, pgTable, primaryKey, serial, text,
+	bigint, boolean, check, doublePrecision, index, integer, jsonb, pgSequence, pgTable, primaryKey, serial, text,
 } from "drizzle-orm/pg-core";
 
 /**
@@ -166,6 +166,87 @@ export const playerRegisterFiles = pgTable("player_register_files", {
 	syncedAt: text("synced_at"),
 	triedAt: text("tried_at"),
 });
+
+/**
+ * BT's own per-player facts from each extracted game (`PlayerFactsRepository`, S233 AC 4): a row per game, player and
+ * role (`batter` or `pitcher`, held by a CHECK), the player's team and `PlayerGameFacts`' counts and sums. MLB-derived;
+ * no user data. About 80,000 rows a season, so no retention: they are the season's figures. Replaced a game at a time,
+ * with the game's record, in one statement.
+ */
+export const playerGameFactRows = pgTable("player_game_facts", {
+	season: integer("season").notNull(),
+	gamePk: integer("game_pk").notNull(),
+	playerId: integer("player_id").notNull(),
+	role: text("role").notNull(),
+	teamId: integer("team_id").notNull(),
+	plateAppearances: integer("plate_appearances").notNull(),
+	strikeouts: integer("strikeouts").notNull(),
+	walks: integer("walks").notNull(),
+	battedBalls: integer("batted_balls").notNull(),
+	launchSpeedSum: doublePrecision("launch_speed_sum").notNull(),
+	launchSpeedMax: doublePrecision("launch_speed_max"),
+	hardHitBalls: integer("hard_hit_balls").notNull(),
+	pitches: integer("pitches").notNull(),
+	swings: integer("swings").notNull(),
+	whiffs: integer("whiffs").notNull(),
+	zonePitches: integer("zone_pitches").notNull(),
+	outOfZonePitches: integer("out_of_zone_pitches").notNull(),
+	chases: integer("chases").notNull(),
+	trackedSwings: integer("tracked_swings").notNull(),
+	batSpeedSum: doublePrecision("bat_speed_sum").notNull(),
+	fourSeamPitches: integer("four_seam_pitches").notNull(),
+	fourSeamSpeedSum: doublePrecision("four_seam_speed_sum").notNull(),
+	fourSeamSpinPitches: integer("four_seam_spin_pitches").notNull(),
+	fourSeamSpinSum: doublePrecision("four_seam_spin_sum").notNull(),
+	curveballSpinPitches: integer("curveball_spin_pitches").notNull(),
+	curveballSpinSum: doublePrecision("curveball_spin_sum").notNull(),
+	extensionPitches: integer("extension_pitches").notNull(),
+	extensionSum: doublePrecision("extension_sum").notNull(),
+}, (t) => [
+	primaryKey({
+		columns: [t.gamePk, t.playerId, t.role],
+	}),
+	check("player_game_facts_role", sql`${t.role} IN ('batter', 'pitcher')`),
+]);
+
+/**
+ * The player-facts step's record per game (S233 AC 4–5): its season, date, type and teams, the final code it was
+ * recorded at, the game version and extractor version of its facts, and when it was extracted, claimed and last tried
+ * (ISO instants written with `toISOString`, so text order is time order and the indexes serve the range reads). The
+ * `(season, extracted_at)` index serves the batch gate's newest-extraction read, and the partial `claimed_at` index its
+ * live-claim read, which only ever finds the few claimed rows (S233 AC 7).
+ */
+export const playerFactsGames = pgTable("player_facts_games", {
+	gamePk: integer("game_pk").primaryKey(),
+	season: integer("season").notNull(),
+	officialDate: text("official_date").notNull(),
+	gameType: text("game_type"),
+	homeTeamId: integer("home_team_id"),
+	awayTeamId: integer("away_team_id"),
+	statusCode: text("status_code"),
+	extractedVersion: integer("extracted_version"),
+	extractorVersion: integer("extractor_version"),
+	extractedAt: text("extracted_at"),
+	claimedAt: text("claimed_at"),
+	triedAt: text("tried_at"),
+}, (t) => [
+	index("player_facts_games_season_extracted").on(t.season, t.extractedAt),
+	index("player_facts_games_claimed").on(t.claimedAt).where(sql`${t.claimedAt} IS NOT NULL`),
+]);
+
+/**
+ * The player-facts sweep's cursor (S233 AC 5): one row (`id` 1, held by a CHECK), made by the first run. `sweep_date` is
+ * the date the pass has reached (null: start at the lookback edge), `pass_extractor_version` the extractor version the
+ * pass runs at, `passes_finished` the passes completed at it, and `rest_until` until when a finished pass rests.
+ */
+export const playerFactsSweep = pgTable("player_facts_sweep", {
+	id: integer("id").primaryKey(),
+	sweepDate: text("sweep_date"),
+	passExtractorVersion: integer("pass_extractor_version").notNull(),
+	passesFinished: integer("passes_finished").notNull().default(0),
+	passStartedAt: text("pass_started_at").notNull(),
+	restUntil: text("rest_until"),
+}, (t) => [check("player_facts_sweep_one_row", sql`${t.id} = 1`)]);
 
 /** The five projected documents per game (`GameProjectionRepository`), versioned by `header.version`. */
 export const gameProjections = pgTable("game_projections", {

@@ -15,12 +15,12 @@ import {
 } from "../adapters/postgres/local.js";
 import { migratePostgres } from "../adapters/postgres/migrate.js";
 import {
-	PostgresGameProjectionRepository, PostgresGameStateRepository, PostgresGameRepository, PostgresScheduleRepository,
+	PostgresGameProjectionRepository, PostgresGameStateRepository, PostgresGameRepository, PostgresPlayerFactsRepository, PostgresScheduleRepository,
 } from "../adapters/postgres/repos.js";
 import {
 	DEFAULT_SEED_PATH, loadDevSeed, readDevSeed,
 } from "../services/dev-seed.js";
-import { seedFromFixtures } from "../services/seed.js";
+import { seedFromFixtures, seedPlayerFacts } from "../services/seed.js";
 
 const url = process.env.BT_DATABASE_URL ?? localConnectionString();
 // The host pg really connects to (a `?host=` parameter overrides the URL's); a `hostaddr` is refused outright.
@@ -43,6 +43,8 @@ try
 		games: new PostgresGameRepository(db),
 		projections: new PostgresGameProjectionRepository(db),
 		gameStates: new PostgresGameStateRepository(db),
+		// S233 AC 9: every seeded final game's player facts, and a finished sweep pass, so local dev has facts.
+		playerFacts: new PostgresPlayerFactsRepository(db),
 	};
 	const days = await seedFromFixtures(deps, nodeFixtureFiles(FIXTURES_ROOT));
 	console.log(`[db:seed] ${host}: migrated; seeded ${days.join(", ")}`);
@@ -54,6 +56,7 @@ try
 		console.log(`[db:seed] loading the dev seed (${seed.start} through ${seed.end}, ${seed.games.length} games, recorded ${seed.recordedAt})…`);
 		const loaded = await loadDevSeed(deps, seed);
 		console.log(`[db:seed] dev seed loaded: ${loaded} days`);
+		await seedPlayerFacts(deps, seed.days.map((day) => day.date));
 	}
 	else
 	{

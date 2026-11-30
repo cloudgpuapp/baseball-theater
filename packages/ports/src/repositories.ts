@@ -7,8 +7,8 @@
  * the stored one is a no-op (ADR-022 apply-if-newer).
  */
 import type {
-	AccountSettings, ClipViewEvent, ExtrasHeld, ExtrasRepairState, GameProjection, GameRecheckCandidate, GameSnapshot, GameStateFields, GameStateRow, ScheduleDayTally,
-	ScheduleMonthCheck, StoredScheduleDay,
+	AccountSettings, ClipViewEvent, ExtrasHeld, ExtrasRepairState, GameProjection, GameRecheckCandidate, GameSnapshot, GameStateFields, GameStateRow, PlayerGameFacts,
+	ScheduleDayTally, ScheduleMonthCheck, StoredScheduleDay,
 } from "@bt/domain";
 import type { ReplayPatchEntry } from "@bt/mlb-api";
 
@@ -308,4 +308,151 @@ export interface SettingsRepository {
 	exportFor(uid: string): Promise<AccountSettings | null>;
 	/** Removes the user's settings; a no-op when there are none. */
 	deleteFor(uid: string): Promise<void>;
+}
+
+/**
+ * A game's state record in BT's player facts (S233 AC 4): what the player-facts step last recorded about it. Every
+ * instant is an ISO string a writer formats with `toISOString`, so text order is time order.
+ */
+export type PlayerFactsGameRecord = {
+	gamePk: number;
+	/** The calendar year of its official date. */
+	season: number;
+	officialDate: string;
+	/** MLB's game type as recorded (`factsGameType`): `R` is extracted; null while unknown, or before its first record. */
+	gameType: string | null;
+	homeTeamId: number | null;
+	awayTeamId: number | null;
+	/** The game's `codedGameState` when it was recorded (a final code). */
+	statusCode: string | null;
+	/** The game's stored version its facts were extracted (or its type recorded) at; null before its first record. */
+	extractedVersion: number | null;
+	/** `PLAYER_FACTS_EXTRACTOR_VERSION` at that record; null before its first. */
+	extractorVersion: number | null;
+	extractedAt: string | null;
+	/** When a run claimed it; cleared when that run finishes or fails it. A claim holds for its lease. */
+	claimedAt: string | null;
+	/** When it last failed, or was recorded with an unknown type: it rests from then (`PLAYER_FACTS_RETRY_MS`, a day for an unknown type). */
+	triedAt: string | null;
+};
+
+/** One game's write (S233 AC 4): its record and its facts, replaced together. Further per-game rows (S230's) join it here. */
+export type PlayerFactsWrite = {
+	gamePk: number;
+	season: number;
+	officialDate: string;
+	gameType: string | null;
+	homeTeamId: number | null;
+	awayTeamId: number | null;
+	statusCode: string;
+	/** The game's stored version the facts come from. */
+	version: number;
+	extractorVersion: number;
+	at: string;
+	/** Rows to store; none for a game that isn't extracted (not regular season, or of unknown type). */
+	facts: readonly PlayerGameFacts[];
+	/** Set `triedAt` to `at` (an unknown type, retried a day later); otherwise it is cleared. */
+	rest: boolean;
+};
+
+/** The sweep's cursor (S233 AC 5): one row. */
+export type PlayerFactsSweep = {
+	/** The date the sweep has reached; null when a pass starts afresh at the lookback edge. */
+	sweepDate: string | null;
+	passExtractorVersion: number;
+	passesFinished: number;
+	passStartedAt: string;
+	restUntil: string | null;
+};
+
+/** What the due statement is told (S233 AC 5): every rule's inputs, computed by the step from the clock and its constants. */
+export type PlayerFactsDueQuery = {
+	at: string;
+	/** The recent window, inclusive: the last `PLAYER_FACTS_LOOKBACK_DAYS` dates through today. */
+	recentFrom: string;
+	recentTo: string;
+	/** The sweep's first date in a pass: the day before `recentFrom`. */
+	sweepEdge: string;
+	/** January 1 of the year before today's: no game before it is a candidate, and the sweep's pass ends there. */
+	seasonFloor: string;
+	/** `FINAL_STATUS_CODES`. */
+	finalCodes: readonly string[];
+	extractorVersion: number;
+	/** At most this many games are claimed. */
+	limit: number;
+	/** A claim made after this still holds. */
+	leaseAfter: string;
+	/** A game tried after this rests. */
+	retryAfter: string;
+	/** An unknown-type game tried at or before this is due again. */
+	unknownRetryBefore: string;
+	/** When a pass ends, the cursor rests until this. */
+	restUntil: string;
+};
+
+/** A game the due statement claimed, with its schedule day's game types (null when no day is stored), so its type needs no second read. */
+export type PlayerFactsClaimedGame = {
+	gamePk: number;
+	officialDate: string;
+	/** The game's stored version when claimed: what a record written without reading its document is at. */
+	version: number;
+	/** The teams of the stored game (its document's `teams`, read by the statement), for a record written without reading the document. */
+	homeTeamId: number | null;
+	awayTeamId: number | null;
+	statusCode: string;
+	/** The type its record holds, when it was recorded before; null when unknown or new. */
+	recordedType: string | null;
+	dayGames: { gamePk: unknown;
+		gameType: unknown; }[] | null;
+};
+
+/** What the due statement did: the games it claimed (from the recent dates, or the sweep's date) and whether it moved the sweep's date back (or ended its pass). */
+export type PlayerFactsClaim = {
+	from: "recent" | "sweep" | "none";
+	games: PlayerFactsClaimedGame[];
+	sweepMoved: boolean;
+};
+
+/** What the batch gate reads (S233 AC 7), in one statement. */
+export type PlayerFactsGateReading = {
+	/** The season's newest `extractedAt`, or null when nothing of it is extracted. */
+	newestExtractedAt: string | null;
+	/** Whether a game of the season is claimed inside its lease. */
+	claimed: boolean;
+	/** The sweep's finished passes at its current extractor version (0 when it has no row). */
+	passesFinished: number;
+	passExtractorVersion: number | null;
+};
+
+/**
+ * BT's own per-player game facts (S233 AC 4): a row per player, role and game in `player_game_facts`, a state record per
+ * game in `player_facts_games`, and the sweep's cursor. Read and written only by the cron's player-facts step, the seed
+ * and the daily batches' gate.
+ */
+export interface PlayerFactsRepository {
+	/**
+	 * The due-and-claim statement (S233 AC 5), one statement whatever is due: the recent dates' due final games first; when
+	 * none, the sweep's date's (after starting a new pass when the extractor version rose); claims at most `limit` of
+	 * them (two racing runs never take one game); and, claiming fewer than `limit` from the sweep, moves its date one back
+	 * by compare-and-set, or ends its pass at the season floor.
+	 */
+	claimDueGames(query: PlayerFactsDueQuery): Promise<PlayerFactsClaim>;
+	/**
+	 * Replaces the game's facts and writes its record in one statement, only when `version` is newer than its
+	 * `extractedVersion`, its `extractorVersion` is below `extractorVersion`, or it was recorded with an unknown type at
+	 * no newer version (ADR-022); clears its claim. All of it or none. True when written.
+	 */
+	replaceGameFacts(write: PlayerFactsWrite): Promise<boolean>;
+	/** Records a failed extraction: `triedAt` set, the claim cleared, the old facts and versions kept. */
+	failGame(gamePk: number, at: string): Promise<void>;
+	/** Records a finished sweep pass at `extractorVersion` (the seed, which extracts every game itself). */
+	finishPass(extractorVersion: number, at: string): Promise<void>;
+	/** The batch gate's one statement (S233 AC 7) for `season`: claims made after `leaseAfter` hold it. */
+	gateReading(season: number, leaseAfter: string): Promise<PlayerFactsGateReading>;
+	/** A game's record, or null. */
+	gameRecord(gamePk: number): Promise<PlayerFactsGameRecord | null>;
+	/** A game's stored facts, in no order. */
+	factsOf(gamePk: number): Promise<PlayerGameFacts[]>;
+	/** The sweep's cursor, or null before the first run. */
+	sweep(): Promise<PlayerFactsSweep | null>;
 }
