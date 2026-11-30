@@ -1,5 +1,5 @@
 {
-	"id": "acf37281-bbf1-4996-a05a-8b1eebb09f38",
+	"id": "9a9d41ab-5bd9-4d7b-8686-b2684fe032b6",
 	"prevId": "6ed3e3f8-5006-439d-8db3-1a3c4e0a7e3b",
 	"version": "7",
 	"dialect": "postgresql",
@@ -1329,6 +1329,18 @@
 					"type": "text",
 					"primaryKey": false,
 					"notNull": false
+				},
+				"resume_date": {
+					"name": "resume_date",
+					"type": "text",
+					"primaryKey": false,
+					"notNull": false
+				},
+				"written_at": {
+					"name": "written_at",
+					"type": "text",
+					"primaryKey": false,
+					"notNull": true
 				}
 			},
 			"indexes": {},
@@ -1357,6 +1369,10 @@
 				"player_pitch_type_aggregations_today_watermark_instant": {
 					"name": "player_pitch_type_aggregations_today_watermark_instant",
 					"value": "\"player_pitch_type_aggregations\".\"today_watermark\" ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$'"
+				},
+				"player_pitch_type_aggregations_written_at_instant": {
+					"name": "player_pitch_type_aggregations_written_at_instant",
+					"value": "\"player_pitch_type_aggregations\".\"written_at\" ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$'"
 				}
 			},
 			"isRLSEnabled": false

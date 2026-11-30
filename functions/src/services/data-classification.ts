@@ -234,7 +234,7 @@ export const DATA_CLASSIFICATION = {
 		},
 		game_pitch_type_totals: {
 			kind: "none",
-			why: "per MLB game, its season, date and a JSON blob of its players' results by pitch type before that date (counts per player id, role and pitch type), with the facts watermark and time it was computed at (S230); public facts about players, no user data",
+			why: "per MLB game, its season, date and a JSON blob of its players' results by pitch type before that date (counts per player id, role and pitch type), with the facts watermark it was last computed at and when its numbers last changed (S230); public facts about players, no user data",
 		},
 		player_pitch_type_results: {
 			kind: "none",
@@ -242,7 +242,7 @@ export const DATA_CLASSIFICATION = {
 		},
 		player_pitch_type_aggregations: {
 			kind: "none",
-			why: "per season and kind (current, earlier), the facts watermark and time the results-by-pitch-type step last ran at, and the today step's watermark and date (S230); no user data",
+			why: "per season and kind (current, earlier), the facts watermark and time the results-by-pitch-type step last ran at, the today step's watermark and date, the resume date of a pass not yet through and when any write last set the row (S230); no user data",
 		},
 		player_ids: {
 			kind: "none",

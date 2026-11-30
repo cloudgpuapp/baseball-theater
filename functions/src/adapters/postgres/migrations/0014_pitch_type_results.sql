@@ -44,11 +44,14 @@ CREATE TABLE "player_pitch_type_aggregations" (
 	"ran_at" text NOT NULL,
 	"today_watermark" text,
 	"today_date" text,
+	"resume_date" text,
+	"written_at" text NOT NULL,
 	CONSTRAINT "player_pitch_type_aggregations_season_kind_pk" PRIMARY KEY("season","kind"),
 	CONSTRAINT "player_pitch_type_aggregations_kind" CHECK ("player_pitch_type_aggregations"."kind" IN ('current', 'earlier')),
 	CONSTRAINT "player_pitch_type_aggregations_watermark_instant" CHECK ("player_pitch_type_aggregations"."watermark" ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$'),
 	CONSTRAINT "player_pitch_type_aggregations_ran_at_instant" CHECK ("player_pitch_type_aggregations"."ran_at" ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$'),
-	CONSTRAINT "player_pitch_type_aggregations_today_watermark_instant" CHECK ("player_pitch_type_aggregations"."today_watermark" ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$')
+	CONSTRAINT "player_pitch_type_aggregations_today_watermark_instant" CHECK ("player_pitch_type_aggregations"."today_watermark" ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$'),
+	CONSTRAINT "player_pitch_type_aggregations_written_at_instant" CHECK ("player_pitch_type_aggregations"."written_at" ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$')
 );
 --> statement-breakpoint
 CREATE TABLE "player_pitch_type_results" (

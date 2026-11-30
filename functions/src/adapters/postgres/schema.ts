@@ -171,8 +171,8 @@ export const playerRegisterFiles = pgTable("player_register_files", {
  * BT's own per-player facts from each extracted game (`PlayerFactsRepository`, S233 AC 4): a row per game, player and
  * role (`batter` or `pitcher`, held by a CHECK), the player's team and `PlayerGameFacts`' counts and sums. MLB-derived;
  * no user data. About 80,000 rows a season, so no retention: they are the season's figures. Replaced a game at a time,
- * with the game's record, in one statement. The `season` index serves the reads of one season's rows (S237's ranking,
- * S230's pass), which would otherwise scan every season.
+ * with the game's record, in one statement. The `season` index serves the reads of one season's rows (S237's ranking;
+ * S230's pass reads these rows by game key instead), which would otherwise scan every season.
  */
 export const playerGameFactRows = pgTable("player_game_facts", {
 	season: integer("season").notNull(),
@@ -222,7 +222,8 @@ const ISO_INSTANT_PATTERN = sql.raw("'^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]
  * The player-facts step's record per game (S233 AC 4–5): its season, date, type and teams, the final code it was
  * recorded at, the game version and extractor version of its facts, and when it was extracted, claimed and last tried
  * (ISO instants written with `toISOString`, held by a CHECK each, so text order is time order and the indexes serve
- * the range reads). `extracted_at` is when its facts last changed (a write that stored or removed rows), so the
+ * the range reads). `extracted_at` is when its facts last changed (a write that added, removed or changed a stored row, or filed them
+ * under another season or date; an equal re-extraction leaves it, S230 review), so the
  * `(season, extracted_at)` index serves the batch gate's newest-extraction read, and the partial `claimed_at` index its
  * live-claim read, which only ever finds the few claimed rows (S233 AC 7).
  */
@@ -296,7 +297,9 @@ const ROLE_CHECK = (role: unknown) => sql`${role} IN ('batter', 'pitcher')`;
  * BT's results by pitch type from each extracted game (S230 AC 2: `playerGamePitchTypeFacts`): a row per game, player,
  * role and pitch type (MLB's code, or `none`), `PitchTypeCounts`' counts in `PITCH_TYPE_COUNT_FIELDS`' order. Written
  * in the same statement as the game's `player_game_facts` and record. About 160 rows a game, 390,000 a season. The
- * `season` index serves the daily pass's read of one season and `servedSeason`'s `max(season)`.
+ * `season` index serves `max(season)` (the check's and the route's `servedSeason`) and the retention delete; the daily
+ * pass reads a season's rows by game key through `player_facts_games`, never by this index (a `WHERE season = …` read
+ * let the planner scan both seasons).
  */
 export const playerGamePitchTypeFactRows = pgTable("player_game_pitch_type_facts", {
 	season: integer("season").notNull(),
@@ -318,8 +321,9 @@ export const playerGamePitchTypeFactRows = pgTable("player_game_pitch_type_facts
  * running totals with the game, not the player? Each game could just have a running totals blob for the players in the
  * game, which just requires one row per game"): for each player of the game, per role and pitch type, the counts of his
  * games of the season dated before the game's `official_date` (the date it was computed for), `totals` a JSON object of
- * player id → `[role, pitchType, …counts]` arrays. `watermark` is the facts watermark it was computed at (an upsert
- * overwrites a row only from one at least as new, ADR-022), `computed_at` when. The `(season, official_date)` index
+ * player id → `[role, pitchType, …counts]` arrays. `watermark` is the facts watermark it was last computed at (an upsert
+ * overwrites a row only from one at least as new, ADR-022, and always moves it), `computed_at` when its numbers last
+ * changed (a rewrite that leaves its date and totals equal keeps it, so the route's lifetime counts from it). The `(season, official_date)` index
  * serves the check's and the writes' reads of one date's rows and the delete of other seasons'.
  */
 export const gamePitchTypeTotals = pgTable("game_pitch_type_totals", {
@@ -356,8 +360,11 @@ export const playerPitchTypeResults = pgTable("player_pitch_type_results", {
 
 /**
  * The results-by-pitch-type step's state (S230 AC 4): a row per season and kind (`current`, the per-game totals;
- * `earlier`, an earlier season's full totals): the facts watermark it last ran at (the season's newest `extracted_at`
- * then), when, and for `current` the today step's watermark and date. Every write's first CTE compares and sets it.
+ * `earlier`, an earlier season's full totals): the facts watermark its last run read (the season's newest
+ * `extracted_at` then; it moves with each run), when the pass last reached its span's end (`ran_at`, or the season's
+ * first run), the resume date of a pass not yet through (`resume_date`, `current` only), when any write last set it
+ * (`written_at`), and for `current` the today step's watermark and date. Every write's first CTE compares and sets it,
+ * matching `written_at` and `resume_date`, so of two writes built from one read only the first changes anything.
  */
 export const playerPitchTypeAggregations = pgTable("player_pitch_type_aggregations", {
 	season: integer("season").notNull(),
@@ -366,6 +373,8 @@ export const playerPitchTypeAggregations = pgTable("player_pitch_type_aggregatio
 	ranAt: text("ran_at").notNull(),
 	todayWatermark: text("today_watermark"),
 	todayDate: text("today_date"),
+	resumeDate: text("resume_date"),
+	writtenAt: text("written_at").notNull(),
 }, (t) => [
 	primaryKey({
 		columns: [t.season, t.kind],
@@ -374,6 +383,7 @@ export const playerPitchTypeAggregations = pgTable("player_pitch_type_aggregatio
 	check("player_pitch_type_aggregations_watermark_instant", sql`${t.watermark} ~ ${ISO_INSTANT_PATTERN}`),
 	check("player_pitch_type_aggregations_ran_at_instant", sql`${t.ranAt} ~ ${ISO_INSTANT_PATTERN}`),
 	check("player_pitch_type_aggregations_today_watermark_instant", sql`${t.todayWatermark} ~ ${ISO_INSTANT_PATTERN}`),
+	check("player_pitch_type_aggregations_written_at_instant", sql`${t.writtenAt} ~ ${ISO_INSTANT_PATTERN}`),
 ]);
 
 /** The five projected documents per game (`GameProjectionRepository`), versioned by `header.version`. */

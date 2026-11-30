@@ -61,6 +61,21 @@ export const PITCH_TYPE_COUNT_FIELDS: readonly (keyof PitchTypeCounts)[] = [
 	"plateAppearances", "atBats", "hits", "totalBases", "strikeouts", "walks",
 ];
 
+/**
+ * The most calendar dates one run of the daily pass rewrites (S230 AC 3, the database review: a whole season's first
+ * pass "cannot finish inside Hyperdrive's 60 s statement limit"). A longer span goes on from a resume date at the next
+ * runs, one a minute, so a span of N dates costs ⌈N / 30⌉ reads of the season's facts. Measured on PGlite at 2,430 games,
+ * a 30-date run of a full season takes about 9 s (`docs/v3/SAVANT-DATA.md`).
+ */
+export const PITCH_TYPE_PASS_MAX_DATES = 30;
+
+/**
+ * The most pitch-type fact rows of seasons before the year before that one daily run deletes (S230 AC 4): a season's
+ * 390,000 rows go over about eight runs, so the delete never grows with a season. Measured with a 30-date run of a full
+ * season, a batch adds about 0.5 s on PGlite.
+ */
+export const PITCH_TYPE_RETENTION_MAX_ROWS = 50_000;
+
 /** One row of a game's results by pitch type: a player, a role, a pitch type (MLB's `details.type` code, or {@link PITCH_TYPE_NONE}) and its counts. */
 export type PlayerGamePitchTypeFacts = PitchTypeCounts & {
 	playerId: number;
@@ -231,7 +246,7 @@ export function playerGamePitchTypeFacts(snapshot: Pick<GameSnapshot, "plays">):
 /**
  * The rates served beside a pitch type's counts (S230 AC 6), each a fraction (0 to 1; a view multiplies a percentage
  * by 100), null when its denominator is 0: usage (the type's pitches over the player's pitches in that role with a type
- * that is a pitch choice, {@link NOT_PITCH_CHOICES} left out; null for those types themselves), batting average (hits
+ * that is a pitch choice, `none`, intentional balls `IN` and pitchouts `PO` left out; null for those types themselves), batting average (hits
  * over at-bats), slugging (total bases over at-bats), whiff rate (whiffs over swings), strikeout rate (strikeouts over
  * plate appearances), put-away rate (put-aways over two-strike pitches) and hard-hit rate (hard-hit over batted balls).
  */

@@ -220,7 +220,7 @@ describe("playerGamePitchTypeFacts on hand-written at-bats (S230 AC 1)", () =>
 		}));
 	});
 
-	it("S230 AC 1: a strikeout on an automatic strike after a two-strike pitch is credited to PITCH_TYPE_NONE, no put-away for that pitch", () =>
+	it("S230 AC 1: a strikeout on an automatic strike after the last pitch (823823's at-bat 2) is credited to PITCH_TYPE_NONE", () =>
 	{
 		// 823823's at-bat 2 in miniature: CH, SL, CH, CU to 2–2, then "Automatic Strike - Batter Timeout Violation".
 		const rows = playerGamePitchTypeFacts({
@@ -236,7 +236,39 @@ describe("playerGamePitchTypeFacts on hand-written at-bats (S230 AC 1)", () =>
 		}));
 	});
 
-	it("S230 AC 1: a hit-by-pitch adds a ball and is credited to its pitch; a pitch of an unfinished at-bat counts, its result never", () =>
+	it("S230 AC 1: a strikeout on an automatic strike after a real two-strike pitch: that pitch is a two-strike pitch but no put-away, and the strikeout is PITCH_TYPE_NONE's", () =>
+	{
+		// 0–1, 0–2, a slider fouled off at 0–2 (still 0–2), then an automatic strike: the at-bat's last pitch never reached three strikes.
+		const rows = playerGamePitchTypeFacts({
+			plays: [atBat("strikeout", [pitch("C", "FF", 0, 1), pitch("C", "FF", 0, 2), pitch("F", "SL", 0, 2)])],
+		});
+		expect(batter(rows, "SL")).toEqual(counts({
+			pitches: 1,
+			swings: 1,
+			twoStrikePitches: 1,
+		}));
+		expect(batter(rows, PITCH_TYPE_NONE)).toEqual(counts({
+			plateAppearances: 1,
+			atBats: 1,
+			strikeouts: 1,
+		}));
+	});
+
+	it("S230 AC 1: a walk on an automatic ball after three balls is credited to PITCH_TYPE_NONE, not to the third ball's type", () =>
+	{
+		const rows = playerGamePitchTypeFacts({
+			plays: [atBat("walk", [pitch("B", "FF", 1, 0), pitch("B", "SL", 2, 0), pitch("B", "CU", 3, 0)])],
+		});
+		expect(batter(rows, "CU")).toEqual(counts({
+			pitches: 1,
+		}));
+		expect(batter(rows, PITCH_TYPE_NONE)).toEqual(counts({
+			plateAppearances: 1,
+			walks: 1,
+		}));
+	});
+
+	it("S230 AC 1: a hit-by-pitch adds a ball and is credited to its pitch; a pitch of an at-bat that ends in no plate appearance (caught stealing) counts, its result never", () =>
 	{
 		const rows = playerGamePitchTypeFacts({
 			plays: [atBat("hit_by_pitch", [pitch("F", "FF", 0, 1), pitch("C", "FF", 0, 2), pitch("H", "SI", 1, 2)]), atBat("caught_stealing_2b", [pitch("B", "SL", 1, 0)], true)],

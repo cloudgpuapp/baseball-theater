@@ -14,14 +14,14 @@ cd "$(dirname "$0")/.."
 source "$(dirname "$0")/lib/checks.sh"
 
 check 1 "AC 1: packages/domain exports playerGamePitchTypeFacts(snapshot) and PITCH_TYPE_NONE = \"none\", counting through S233's predicates; the fixture test (823823 hand-counted for three players, at-bat 2 credited to PITCH_TYPE_NONE) in functions/src, the edge-case tests in packages/domain and the consistency test against playerGameFacts, 'S230 AC 1', pass"
-check 2 "AC 2: player_game_pitch_type_facts created by one migration and written inside replaceGameFacts' one statement on both adapters; PLAYER_FACTS_EXTRACTOR_VERSION raised to 2; tests 'S230 AC 2' (the contract on both adapters, the re-extraction after the raise, the gate waiting) pass"
-check 3 "AC 3: game_pitch_type_totals (season, game_pk, official_date, watermark, computed_at, totals jsonb); PITCH_TYPE_TOTALS_GAMES named once and used by the check and the writes; the running sum by window function; tests 'S230 AC 3' pass"
-check 4 "AC 4: player_pitch_type_results and player_pitch_type_aggregations (season, kind current|earlier); a cron step in its own scope (kind cron, job pitch-type-results) in worker.ts; the compare-and-set, first-run insert and watermark-guarded upsert; tests 'S230 AC 4' pass"
-check 5 "AC 5: PITCH_TYPE_CHECK_MAX_ROWS_READ = 4 + 2 + 1 + 4 * 20, PITCH_TYPE_PASS_MAX_ROWS_READ, PITCH_TYPE_EXTRACTED_ROW_MAX_ENTRIES and PITCH_TYPE_UNEXTRACTED_ROW_MAX_ENTRIES named; the counted-cost tests 'S230 AC 5' pass"
-check 6 "AC 6: GET /api/v1/games/:gamePk/pitch-types in ApiRoutes, api.ts and the committed spec (labelled BT's own, may differ from Savant's, full-season includes later games), web types regenerated, pnpm api:breaking 0; pitchTypeRates in packages/domain; a pending answer's Cache-Control named in cache-control.ts from CACHE_LIFETIME_FLOOR_MS; tests 'S230 AC 6' pass"
+check 2 "AC 2: player_game_pitch_type_facts created by one migration and written inside replaceGameFacts' one statement on both adapters; PLAYER_FACTS_EXTRACTOR_VERSION raised to 2; tests 'S230 AC 2' (the contract run on InMemoryPlayerFactsRepository and PostgresPlayerFactsRepository, the re-extraction after the raise, the gate waiting) pass"
+check 3 "AC 3: game_pitch_type_totals (season, game_pk, official_date, watermark, computed_at, totals jsonb); PITCH_TYPE_TOTALS_GAMES named once and called by the check and the writes; the running sum by window function; a run capped at PITCH_TYPE_PASS_MAX_DATES = 30 dates; tests 'S230 AC 3' pass"
+check 4 "AC 4: player_pitch_type_results and player_pitch_type_aggregations (season, kind current|earlier, resume_date, written_at); a cron step in its own scope (kind cron, job pitch-type-results) in worker.ts; the compare-and-set, first-run insert and watermark-guarded upsert; retention batched by PITCH_TYPE_RETENTION_MAX_ROWS = 50_000; tests 'S230 AC 4' pass, the multi-run span among them"
+check 5 "AC 5: PITCH_TYPE_CHECK_MAX_ROWS_READ = 4 + 2 + 1 + 2 + 1 + 2 * 2 * 20, PITCH_TYPE_PASS_MAX_ROWS_READ, PITCH_TYPE_EXTRACTED_ROW_MAX_ENTRIES and PITCH_TYPE_UNEXTRACTED_ROW_MAX_ENTRIES named; the counted-cost tests 'S230 AC 5' pass, the realistic-shape ones and the check after a bulk re-extraction among them"
+check 6 "AC 6: GET /api/v1/games/:gamePk/pitch-types in ApiRoutes, api.ts and the committed spec (labelled BT's own, may differ from Savant's, full-season includes later games), web types regenerated, pnpm api:breaking 0; pitchTypeRates in packages/domain; a pending answer's Cache-Control named in cache-control.ts from CACHE_LIFETIME_FLOOR_MS; a graduated one through edgeCacheControl; RECENT_GAME_RECHECK_DAYS read; tests 'S230 AC 6' pass on both adapters"
 check 7 "AC 7: the classification manifest labels both adapters and the four tables none; COPY_RULES gives the four tables neverCopied, NEVER_COPIED_WHY and baseball-copy.test.ts name them; seed.ts runs the daily pass; tests 'S230 AC 7' pass"
-check 8 "AC 8: playerGamePitchTypeFacts, PITCH_TYPE_NONE, pitchTypeRates and PITCH_TYPE_TOTALS_GAMES, and S233's predicates, servedSeason and PLAYER_DAILY_FIGURES_CACHE_CONTROL, each have exactly one definition in non-test files under packages/ and functions/src/"
-check 9 "AC 9: docs/v3/SAVANT-DATA.md's section on BT's own figures says pitch-arsenal-stats is not downloaded (quoting the owner's question and answer), the crediting rule, before-the-game and earlier-season numbers (quoting the owner), the readings' limits (the accepted gap quoted) and AC 5's estimate beside the measured counts; line 5 no longer says the results are read from pitch-arsenal-stats"
+check 8 "AC 8: playerGamePitchTypeFacts, PITCH_TYPE_NONE, pitchTypeRates, PITCH_TYPE_TOTALS_GAMES, PITCH_TYPE_PASS_MAX_DATES and PITCH_TYPE_RETENTION_MAX_ROWS, and S233's predicates (with isSwingingStrike), servedSeason and PLAYER_DAILY_FIGURES_CACHE_CONTROL, each have exactly one definition in non-test files under packages/ and functions/src/"
+check 9 "AC 9: docs/v3/SAVANT-DATA.md's section on BT's own figures says pitch-arsenal-stats is not downloaded (quoting the owner's question and answer), the crediting rule, before-the-game and earlier-season numbers (quoting the owner), the readings' limits (the accepted gap quoted) and AC 5's estimate beside the measured counts, the per-statement budget (PITCH_TYPE_PASS_MAX_DATES) against Hyperdrive's 60 s; line 5 no longer says the results are read from pitch-arsenal-stats"
 check 10 "AC 10: S230's Status is done: its snapshot records done"
 check 11 "S230 changed no file outside its fence (plus creating scripts/verify-S230.sh and its own records)"
 
@@ -36,12 +36,14 @@ PORTS=packages/ports/src
 REPOS=functions/src/adapters/postgres/repos.ts
 MEM=functions/src/adapters/memory/repos.ts
 
-# Each unit's S230 tests run once (every test file under <unit>/src naming "S230 AC", no workerd files, filtered to the
-# tests carrying it); run_tagged then reads that run's results.
+# Each unit's S230 tests run once (every test file under <unit>/src naming "S230 AC", no workerd files, plus any extra
+# files given: the repository contract's runners, whose tests live in repository-contract.ts, filtered to the tests
+# carrying it); run_tagged then reads that run's results.
 run_unit() {
 	local dir="$1" files out
+	shift
 	out="$TMP/$(tr '/' '_' <<<"$dir")"
-	files="$(cd "$dir" && grep -rlF --include='*.test.ts' -- "S230 AC" src 2>/dev/null | grep -v '\.workerd\.test\.ts$')"
+	files="$(cd "$dir" && { grep -rlF --include='*.test.ts' -- "S230 AC" src 2>/dev/null | grep -v '\.workerd\.test\.ts$'; printf '%s\n' "$@"; } | sort -u | grep -v '^$')"
 	[ -z "$files" ] && return
 	# shellcheck disable=SC2086
 	(cd "$dir" && pnpm exec vitest run $files -t "S230 AC" --coverage.enabled=false --reporter=json --outputFile="$out.json" >"$out.log" 2>&1) || true
@@ -66,7 +68,7 @@ run_tagged() {
 }
 
 run_unit packages/domain &
-run_unit functions &
+run_unit functions src/adapters/memory/repos.contract.test.ts src/adapters/postgres/repos.contract.test.ts &
 wait
 
 # defs <name> — the non-test definitions of <name> under packages/ and functions/src/.
@@ -109,6 +111,9 @@ grep -qE 'INSERT INTO player_game_pitch_type_facts' <<<"$rgf" || bad 2 "Postgres
 grep -qE 'export const PLAYER_FACTS_EXTRACTOR_VERSION = 2;' "$DOMAIN/player-facts.ts" || bad 2 "PLAYER_FACTS_EXTRACTOR_VERSION is not raised to 2"
 grep -qE 'pitchTypeFacts' "$PORTS/repositories.ts" || bad 2 "PlayerFactsWrite carries no pitchTypeFacts"
 run_tagged 2 functions "S230 AC 2"
+# The contract (all or none, refused together) on each adapter, not only the raise test.
+run_tagged 2 functions "InMemoryPlayerFactsRepository — player facts contract (S233) S230 AC 2"
+run_tagged 2 functions "PostgresPlayerFactsRepository — player facts contract (S233) S230 AC 2"
 
 # --- Check 3: AC 3: season to date, stored with the game ---
 gpt="$(table game_pitch_type_totals)"
@@ -119,7 +124,9 @@ done
 grep -qE '"totals" jsonb' <<<"$gpt" || bad 3 "game_pitch_type_totals.totals is not jsonb"
 grep -qE '"game_pk" integer PRIMARY KEY' <<<"$gpt" || bad 3 "game_pitch_type_totals is not keyed by game_pk (one row a game)"
 defs PITCH_TYPE_TOTALS_GAMES | grep -q "$REPOS" || bad 3 "PITCH_TYPE_TOTALS_GAMES is not defined in $REPOS"
-[ "$(grep -cE '\bPITCH_TYPE_TOTALS_GAMES\b' "$REPOS")" -ge 3 ] || bad 3 "PITCH_TYPE_TOTALS_GAMES is not used by both the check and the writes"
+[ "$(grep -cF '${PITCH_TYPE_TOTALS_GAMES(' "$REPOS")" -ge 2 ] || bad 3 "PITCH_TYPE_TOTALS_GAMES is not called by both the check and the writes"
+defs PITCH_TYPE_PASS_MAX_DATES | grep -qE 'export const PITCH_TYPE_PASS_MAX_DATES = 30;' || bad 3 "no PITCH_TYPE_PASS_MAX_DATES = 30 (a run's dates, AC 3)"
+grep -qE '\bPITCH_TYPE_PASS_MAX_DATES\b' "$REPOS" && grep -qE '\bPITCH_TYPE_PASS_MAX_DATES\b' "$MEM" || bad 3 "the writes do not cap a run at PITCH_TYPE_PASS_MAX_DATES dates on both adapters"
 grep -qE 'ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW' "$REPOS" || bad 3 "$REPOS computes no running sum (ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)"
 grep -qE 'class InMemoryPitchTypeResultsRepository' "$MEM" || bad 3 "no InMemoryPitchTypeResultsRepository"
 grep -qE 'class PostgresPitchTypeResultsRepository' "$REPOS" || bad 3 "no PostgresPitchTypeResultsRepository"
@@ -131,7 +138,7 @@ ppr="$(table player_pitch_type_results)"
 [ -n "$ppr" ] || bad 4 "the migration does not create player_pitch_type_results"
 ppa="$(table player_pitch_type_aggregations)"
 [ -n "$ppa" ] || bad 4 "the migration does not create player_pitch_type_aggregations"
-for col in season kind watermark ran_at today_watermark today_date; do
+for col in season kind watermark ran_at today_watermark today_date resume_date written_at; do
 	grep -qF "\"$col\"" <<<"$ppa" || bad 4 "player_pitch_type_aggregations lacks $col"
 done
 grep -qE "\"kind\" IN \('current', 'earlier'\)" <<<"$ppa" || bad 4 "player_pitch_type_aggregations does not hold kind to current or earlier"
@@ -139,14 +146,19 @@ grep -qE 'job: "pitch-type-results"' functions/src/worker.ts || bad 4 "worker.ts
 grep -qE 'ON CONFLICT \(game_pk\) DO UPDATE[^;]*WHERE excluded\.watermark >= game_pitch_type_totals\.watermark' "$REPOS" \
 	|| bad 4 "the per-game upsert does not overwrite only from a watermark at least as new"
 grep -qE 'ON CONFLICT DO NOTHING' "$REPOS" || bad 4 "a season's first run is not an INSERT … ON CONFLICT DO NOTHING"
+defs PITCH_TYPE_RETENTION_MAX_ROWS | grep -qE 'export const PITCH_TYPE_RETENTION_MAX_ROWS = 50_000;' || bad 4 "no PITCH_TYPE_RETENTION_MAX_ROWS = 50_000 (a run's retention batch, AC 4)"
+grep -qE '\bPITCH_TYPE_RETENTION_MAX_ROWS\b' "$REPOS" && grep -qE '\bPITCH_TYPE_RETENTION_MAX_ROWS\b' "$MEM" || bad 4 "the retention delete is not batched by PITCH_TYPE_RETENTION_MAX_ROWS on both adapters"
 run_tagged 4 functions "S230 AC 4"
+run_tagged 4 functions "S230 AC 4: a span longer than PITCH_TYPE_PASS_MAX_DATES"
 
 # --- Check 5: cost, counted ---
 for c in PITCH_TYPE_CHECK_MAX_ROWS_READ PITCH_TYPE_PASS_MAX_ROWS_READ PITCH_TYPE_EXTRACTED_ROW_MAX_ENTRIES PITCH_TYPE_UNEXTRACTED_ROW_MAX_ENTRIES; do
 	defs "$c" | grep -qE "export const $c\b" || bad 5 "no named constant $c"
 done
-defs PITCH_TYPE_CHECK_MAX_ROWS_READ | grep -qE '= 4 \+ 2 \+ 1 \+ 4 \* 20;' || bad 5 "PITCH_TYPE_CHECK_MAX_ROWS_READ is not 4 + 2 + 1 + 4 * 20"
+defs PITCH_TYPE_CHECK_MAX_ROWS_READ | grep -qE '= 4 \+ 2 \+ 1 \+ 2 \+ 1 \+ 2 \* 2 \* 20;' || bad 5 "PITCH_TYPE_CHECK_MAX_ROWS_READ is not 4 + 2 + 1 + 2 + 1 + 2 * 2 * 20"
 run_tagged 5 functions "S230 AC 5"
+run_tagged 5 functions "S230 AC 5: at a realistic season"
+run_tagged 5 functions "S230 AC 5: the check with today's and yesterday's rows present"
 
 # --- Check 6: served, labelled as BT's ---
 ROUTE='GET /api/v1/games/:gamePk/pitch-types'
@@ -167,8 +179,12 @@ pnpm -s api:breaking >"$TMP/b.log" 2>&1 || { bad 6 "pnpm api:breaking failed:"; 
 grep -rqE 'export function pitchTypeRates\(' "$DOMAIN" || bad 6 "packages/domain has no pitchTypeRates"
 grep -qE 'export const [A-Z_]+ = `public, max-age=\$\{CACHE_LIFETIME_FLOOR_MS / 1000\}, s-maxage=\$\{CACHE_LIFETIME_FLOOR_MS / 1000\}`;' functions/src/handlers/cache-control.ts \
 	|| bad 6 "cache-control.ts names no pending answer's lifetime of the floor (CACHE_LIFETIME_FLOOR_MS)"
+awk '/route: "GET \/api\/v1\/games\/:gamePk\/pitch-types"/,/^\t\},$/' functions/src/handlers/api.ts | grep -qF 'edgeCacheControl(' \
+	|| bad 6 "the pitch-types route gives no graduated lifetime through edgeCacheControl"
+grep -qE '\bRECENT_GAME_RECHECK_DAYS\b' functions/src/services/pitch-type-results.ts || bad 6 "the pitch-types answer does not read S212's RECENT_GAME_RECHECK_DAYS"
 run_tagged 6 packages/domain "S230 AC 6"
 run_tagged 6 functions "S230 AC 6"
+run_tagged 6 functions "on PostgresPitchTypeResultsRepository"
 
 # --- Check 7: laws, copy and seed ---
 CLS=functions/src/services/data-classification.ts
@@ -182,11 +198,11 @@ for t in player_game_pitch_type_facts game_pitch_type_totals player_pitch_type_r
 	awk '/export const NEVER_COPIED_WHY/,/;$/' "$COPY" | grep -qF "$t" || bad 7 "NEVER_COPIED_WHY does not name $t"
 	grep -qF "$t" functions/src/services/baseball-copy.test.ts || bad 7 "baseball-copy.test.ts does not list $t"
 done
-grep -qE 'PitchType|pitchType' functions/src/services/seed.ts || bad 7 "seed.ts does not run the daily pass"
+grep -qE 'seedPitchTypeResults\(' functions/src/services/seed.ts || bad 7 "seed.ts does not run the daily pass (seedPitchTypeResults)"
 run_tagged 7 functions "S230 AC 7"
 
 # --- Check 8: defined once ---
-for n in playerGamePitchTypeFacts PITCH_TYPE_NONE pitchTypeRates PITCH_TYPE_TOTALS_GAMES isPlateAppearance isAtBat isStrikeout isWalk isHit totalBases isSwing isBattedBall isHardHit servedSeason PLAYER_DAILY_FIGURES_CACHE_CONTROL; do
+for n in playerGamePitchTypeFacts PITCH_TYPE_NONE pitchTypeRates PITCH_TYPE_TOTALS_GAMES PITCH_TYPE_PASS_MAX_DATES PITCH_TYPE_RETENTION_MAX_ROWS isPlateAppearance isAtBat isStrikeout isWalk isHit totalBases isSwing isSwingingStrike isBattedBall isHardHit servedSeason PLAYER_DAILY_FIGURES_CACHE_CONTROL; do
 	c="$(defs "$n" | grep -c .)"
 	[ "$c" = "1" ] || bad 8 "$n has $c definitions (want 1)"
 done
@@ -209,6 +225,7 @@ else
 		grep -qF "$c" <<<"$sec" || bad 9 "the section does not give $c beside the estimate"
 	done
 	grep -qiE 'Neon' <<<"$sec" && grep -qiE 'CPU' <<<"$sec" || bad 9 "the section does not state the Neon compute and the Worker CPU separately"
+	grep -qF 'PITCH_TYPE_PASS_MAX_DATES' <<<"$sec" && grep -qF '60 s' <<<"$sec" || bad 9 "the section does not state the per-statement budget (PITCH_TYPE_PASS_MAX_DATES) against Hyperdrive's 60 s"
 fi
 sed -n 5p "$SD" | grep -qE "results by pitch type \(\`pitch-arsenal-stats\`\)" && bad 9 "$SD line 5 still says the results by pitch type are Savant's pitch-arsenal-stats"
 

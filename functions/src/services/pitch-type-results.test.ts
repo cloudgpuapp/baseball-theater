@@ -14,11 +14,13 @@ import type {
 	GameSnapshot, PitchTypeCounts, PlayerFactsRole, PlayerGameFacts, PlayerGamePitchTypeFacts,
 } from "@bt/domain";
 import {
-	addDays, emptyPitchTypeCounts, PITCH_TYPE_COUNT_FIELDS, PITCH_TYPE_NONE, PLAYER_FACTS_EXTRACTOR_VERSION, playerGameFacts, playerGamePitchTypeFacts,
+	addDays, emptyPitchTypeCounts, PITCH_TYPE_COUNT_FIELDS, PITCH_TYPE_NONE, PITCH_TYPE_PASS_MAX_DATES, PITCH_TYPE_RETENTION_MAX_ROWS, PLAYER_FACTS_EXTRACTOR_VERSION,
+	playerGameFacts, playerGamePitchTypeFacts,
 } from "@bt/domain";
 import type {
 	PitchTypeResultsRepository, PitchTypeWrite, PitchTypeWriteResult, PlayerFactsRepository,
 } from "@bt/ports";
+import { readdirSync } from "node:fs";
 import { sql } from "drizzle-orm";
 import {
 	beforeAll, describe, expect, it,
@@ -243,11 +245,16 @@ function world(stores: PitchTypeStores)
 				rest: false,
 			});
 		},
-		/** The daily pass (or the today step) for `season` as of `today`, at `at`, its watermark `at`, the state row read now. */
+		/**
+		 * The daily pass (or the today step) for `season` as of `today`, at `at`, its watermark `at`, the state row read now.
+		 * A daily pass runs until it completes (each run at most `PITCH_TYPE_PASS_MAX_DATES` dates, re-reading the state row
+		 * as the check would), unless `extra.read` names the state row, which makes it one statement; the result sums the
+		 * runs' rows, from the first run's first date to the last run's last.
+		 */
 		async write(kind: "daily" | "today", today: string, at: number, extra: Partial<PitchTypeWrite> = {}): Promise<PitchTypeWriteResult>
 		{
 			const season = extra.season ?? Number(today.slice(0, 4));
-			return stores.pitchTypes.write({
+			const once = async () => stores.pitchTypes.write({
 				kind,
 				season,
 				year: Number(today.slice(0, 4)),
@@ -259,6 +266,26 @@ function world(stores: PitchTypeStores)
 				earlier: null,
 				...extra,
 			});
+			const first = await once();
+			let result = first;
+			for (let run = 1; kind === "daily" && extra.read === undefined && result.written && !result.complete; run++)
+			{
+				expect(run, "a pass ends within ⌈366 / PITCH_TYPE_PASS_MAX_DATES⌉ runs").toBeLessThanOrEqual(Math.ceil(366 / PITCH_TYPE_PASS_MAX_DATES));
+				const next = await once();
+				result = {
+					...next,
+					written: true,
+					from: first.from,
+					rows: result.rows + next.rows,
+					changed: result.changed + next.changed,
+					moved: result.moved + next.moved,
+					otherSeasons: result.otherSeasons + next.otherSeasons,
+					earlierRows: result.earlierRows + next.earlierRows,
+					earlierRemoved: result.earlierRemoved + next.earlierRemoved,
+					retired: result.retired + next.retired,
+				};
+			}
+			return result;
 		},
 		/** A game's row as player → `role:type` → pitches (only players listed; an empty object for a player with no entries). */
 		async pitchesOf(gamePk: number): Promise<Record<number, Record<string, number>> | null>
@@ -310,10 +337,14 @@ describe.each(ADAPTERS)("the per-game totals on %s (S230 AC 3)", (_label, open) 
 			pitches: 99,
 		}], noon("2026-04-05"));
 		const result = await w.write("daily", "2026-04-05", noon("2026-04-05") + HOUR);
+		// A season's first run starts at its earliest extracted game's date.
 		expect(result).toMatchObject({
 			written: true,
-			from: "2026-01-01",
+			from: "2026-04-01",
+			to: "2026-04-05",
+			complete: true,
 			rows: 3,
+			changed: 3,
 		});
 		expect(await w.pitchesOf(1)).toEqual({
 			7: {},
@@ -769,7 +800,9 @@ describe.each(ADAPTERS)("the per-game totals on %s (S230 AC 3)", (_label, open) 
 		}
 		const first = noon("2026-05-05") + HOUR;
 		await w.write("daily", "2026-05-05", first);
-		// 05-03's game re-extracted with 4 pitches: the rows of 05-03, 05-04 and 05-05 are rewritten, the others kept.
+		// 05-03's game re-extracted with 4 pitches (a change, so its extractedAt moves): the rows of 05-03, 05-04 and 05-05
+		// are rewritten, the others kept. 05-03's own row leaves its own facts out, so its numbers stay as they were: its
+		// watermark moves, its computedAt doesn't; 05-04's and 05-05's numbers change.
 		await w.extract(12, "2026-05-03", [{
 			player: 7,
 			team: 147,
@@ -781,9 +814,17 @@ describe.each(ADAPTERS)("the per-game totals on %s (S230 AC 3)", (_label, open) 
 		expect(result).toMatchObject({
 			from: "2026-05-03",
 			rows: 3,
+			changed: 2,
 		});
-		for (const gamePk of [10, 11]) expect((await w.pitchTypes.gameTotals(gamePk))?.computedAt).toBe(iso(first));
-		for (const gamePk of [12, 13, 14]) expect((await w.pitchTypes.gameTotals(gamePk))?.computedAt).toBe(iso(second));
+		for (const gamePk of [10, 11]) expect(await w.pitchTypes.gameTotals(gamePk)).toMatchObject({
+			watermark: iso(first),
+			computedAt: iso(first),
+		});
+		expect(await w.pitchTypes.gameTotals(12)).toMatchObject({
+			watermark: iso(second),
+			computedAt: iso(first),
+		});
+		for (const gamePk of [13, 14]) expect((await w.pitchTypes.gameTotals(gamePk))?.computedAt).toBe(iso(second));
 		expect(await w.pitchesOf(14)).toEqual({
 			7: {
 				"batter:FF": 1 + 1 + 4 + 1,
@@ -1243,6 +1284,8 @@ describe.each(ADAPTERS)("the pitch-type-results step on %s, on a fake clock thro
 			ranAt: iso(t),
 			todayWatermark: iso(t - HOUR),
 			todayDate: "2026-07-10",
+			resumeDate: null,
+			writtenAt: iso(t),
 		});
 		expect((await step(stores, t + HOUR)).ran).toBe("none");
 		// Today's own game extracted: no today step, and the pass waits a day.
@@ -1698,6 +1741,443 @@ describe.each(ADAPTERS)("races on %s (S230 AC 4)", (_label, open) =>
 	});
 });
 
+describe.each(ADAPTERS)("the per-game totals' review cases on %s (S230 AC 3)", (_label, open) =>
+{
+	it("S230 AC 3: a game dated three days back re-extracted after today's rows leaves the check false; the next daily pass rewrites from its date", async () =>
+	{
+		const w = world(await open());
+		for (const [i, date] of ["2026-05-01", "2026-05-02", "2026-05-03"].entries())
+		{
+			await w.game(date, {
+				gamePk: 1 + i,
+				home: 147,
+				away: 111,
+			});
+			await w.extract(1 + i, date, [{
+				player: 7,
+				team: 147,
+				type: "FF",
+				pitches: 1,
+			}], noon(date));
+		}
+		await w.list("2026-05-04", [{
+			gamePk: 4,
+			home: 147,
+			away: 111,
+		}]);
+		await w.state(4, "2026-05-04", "S");
+		const early = Date.parse("2026-05-04T04:30:00.000Z");
+		await w.write("daily", "2026-05-04", early);
+		const check = async () => (await w.pitchTypes.check({
+			today: "2026-05-04",
+			year: 2026,
+			leaseAfter: iso(early),
+		})).todayDue;
+		expect(await check()).toBe(false);
+		// 05-01's game re-extracted with a change (a re-check, a Savant re-store): not yesterday's, so no today step.
+		await w.extract(1, "2026-05-01", [{
+			player: 7,
+			team: 147,
+			type: "FF",
+			pitches: 3,
+		}], early + 30 * MINUTE);
+		expect(await check()).toBe(false);
+		const result = await w.write("daily", "2026-05-04", early + HOUR);
+		expect(result).toMatchObject({
+			from: "2026-05-01",
+			to: "2026-05-04",
+			complete: true,
+		});
+		expect(await w.pitchesOf(4)).toEqual({
+			7: {
+				"batter:FF": 3 + 1 + 1,
+			},
+		});
+	});
+
+	it("S230 AC 3: an untyped listing beside an R game counts as regular season, one on a day with no R game doesn't, and a game or team id outside Postgres's integer range is no id", async () =>
+	{
+		const w = world(await open());
+		const listing = (gamePk: unknown, gameType?: string, home: unknown = 147) => ({
+			gamePk,
+			gameDate: "2026-06-01T23:05:00Z",
+			officialDate: "2026-06-01",
+			...gameType === undefined ? {} : {
+				gameType,
+			},
+			teams: {
+				home: {
+					id: home,
+				},
+				away: {
+					id: 111,
+				},
+			},
+			venue: null,
+		});
+		await w.schedules.upsert({
+			date: "2026-06-01",
+			fetchedAt: "2026-01-01T00:00:00.000Z",
+			windowMode: "cache",
+			version: 1,
+			lastChangedAt: "2026-01-01T00:00:00.000Z",
+			games: [listing(1, "R"), listing(2), listing(1.5, "R"), listing(3000000000, "R"), listing(3, "R", 4294967296)],
+		} as never);
+		await w.schedules.upsert({
+			date: "2026-06-02",
+			fetchedAt: "2026-01-01T00:00:00.000Z",
+			windowMode: "cache",
+			version: 1,
+			lastChangedAt: "2026-01-01T00:00:00.000Z",
+			games: [{
+				...listing(4),
+				officialDate: "2026-06-02",
+			}],
+		} as never);
+		await w.state(1, "2026-06-01");
+		await w.state(2, "2026-06-01");
+		await w.state(3, "2026-06-01");
+		await w.state(4, "2026-06-02");
+		await w.extract(1, "2026-06-01", [{
+			player: 7,
+			team: 147,
+			type: "FF",
+			pitches: 1,
+		}], noon("2026-06-01"));
+		expect(await w.pitchTypes.check({
+			today: "2026-06-01",
+			year: 2026,
+			leaseAfter: iso(noon("2026-06-01")),
+		})).toMatchObject({
+			newestFactsSeason: 2026,
+		});
+		await w.write("daily", "2026-06-02", noon("2026-06-02"));
+		// Game 2 untyped beside game 1's R: kept; game 3's out-of-range home team is no team, so only the away side's players.
+		expect((await w.pitchTypes.gameTotals(1))?.officialDate).toBe("2026-06-01");
+		expect((await w.pitchTypes.gameTotals(2))?.officialDate).toBe("2026-06-01");
+		expect(await w.pitchTypes.gameTotals(3)).toMatchObject({
+			officialDate: "2026-06-01",
+			players: [],
+		});
+		// Game 4 untyped on a day with no R game: not regular season, no row.
+		expect(await w.pitchTypes.gameTotals(4)).toBeNull();
+	});
+
+	it("S230 AC 3: a game whose facts are filed under another season counts as not extracted for this one: its players are the stints', its own facts never taken out", async () =>
+	{
+		const w = world(await open());
+		await w.game("2026-04-01", {
+			gamePk: 1,
+			home: 147,
+			away: 111,
+		});
+		await w.extract(1, "2026-04-01", [{
+			player: 7,
+			team: 147,
+			type: "FF",
+			pitches: 2,
+		}], noon("2026-04-01"));
+		await w.game("2026-04-02", {
+			gamePk: 2,
+			home: 147,
+			away: 111,
+		});
+		// Game 2's facts filed under 2025's last day (season 2025), though it is listed and stated on 2026-04-02.
+		await w.extract(2, "2025-12-31", [{
+			player: 7,
+			team: 147,
+			type: "FF",
+			pitches: 5,
+		}], noon("2026-04-02"));
+		await w.write("daily", "2026-04-03", noon("2026-04-03"));
+		expect(await w.pitchesOf(2)).toEqual({
+			7: {
+				"batter:FF": 2,
+			},
+		});
+	});
+
+	it("S230 AC 3: a game never extracted holds the players whose latest facts dated on or before its date are for its teams, not those who joined later", async () =>
+	{
+		const w = world(await open());
+		await w.game("2026-07-01", {
+			gamePk: 1,
+			home: 147,
+			away: 111,
+		});
+		await w.extract(1, "2026-07-01", [{
+			player: 7,
+			team: 147,
+			type: "FF",
+			pitches: 2,
+		}, {
+			player: 8,
+			team: 120,
+			type: "SL",
+			pitches: 1,
+		}], noon("2026-07-01"));
+		// 07-03's game is final but its facts never came (a failed extraction).
+		await w.game("2026-07-03", {
+			gamePk: 2,
+			home: 147,
+			away: 111,
+		});
+		// Player 7 moves to team 120 on 07-05; player 8 to team 147.
+		await w.game("2026-07-05", {
+			gamePk: 3,
+			home: 120,
+			away: 121,
+		});
+		await w.extract(3, "2026-07-05", [{
+			player: 7,
+			team: 120,
+			type: "FF",
+			pitches: 1,
+		}], noon("2026-07-05"));
+		await w.game("2026-07-05", {
+			gamePk: 4,
+			home: 147,
+			away: 121,
+		});
+		await w.extract(4, "2026-07-05", [{
+			player: 8,
+			team: 147,
+			type: "SL",
+			pitches: 1,
+		}], noon("2026-07-05"));
+		await w.write("daily", "2026-07-06", noon("2026-07-06"));
+		expect(await w.pitchesOf(2)).toEqual({
+			7: {
+				"batter:FF": 2,
+			},
+		});
+	});
+});
+
+describe("the in-memory double's retention batch (S230 AC 4)", () =>
+{
+	it("S230 AC 4: takes at most its limit of rows, part of a game's when the limit falls inside it, the rest on the next call", async () =>
+	{
+		const stores = memoryStores();
+		const w = world(stores);
+		for (const gamePk of [1, 2]) await w.extract(gamePk, "2024-07-01", [{
+			player: 7,
+			team: 147,
+			type: "FF",
+			pitches: 1,
+		}, {
+			player: 7,
+			team: 147,
+			type: "SL",
+			pitches: 1,
+		}], noon("2024-07-01"));
+		const playerFacts = stores.playerFacts as InMemoryPlayerFactsRepository;
+		expect(playerFacts.retirePitchTypeFacts(2025, 3)).toBe(3);
+		const left = [...(await playerFacts.pitchTypeFactsOf(1)), ...(await playerFacts.pitchTypeFactsOf(2))];
+		expect(left).toHaveLength(1);
+		expect(playerFacts.retirePitchTypeFacts(2025, 3)).toBe(1);
+		expect([...(await playerFacts.pitchTypeFactsOf(1)), ...(await playerFacts.pitchTypeFactsOf(2))]).toEqual([]);
+	});
+});
+
+describe.each(ADAPTERS)("a pass of many dates on %s (S230 AC 4)", (_label, open) =>
+{
+	/** One game a day from `first` through `last`, player 7 (team 147) seeing one four-seamer each, extracted at `at`; then a finished sweep pass. */
+	async function days(w: ReturnType<typeof world>, first: string, last: string, at: number): Promise<Map<string, number>>
+	{
+		const games = new Map<string, number>();
+		for (let date = first, i = 0; date <= last; date = addDays(date, 1), i++)
+		{
+			games.set(date, 1000 + i);
+			await w.game(date, {
+				gamePk: 1000 + i,
+				home: 147,
+				away: 111,
+			});
+			await w.extract(1000 + i, date, [{
+				player: 7,
+				team: 147,
+				type: "FF",
+				pitches: 1,
+			}], at);
+		}
+		await w.playerFacts.finishPass(PLAYER_FACTS_EXTRACTOR_VERSION, iso(at));
+		return games;
+	}
+
+	/** Runs the step a minute apart from `at` until a run completes its pass; each run's dates. */
+	async function toEnd(stores: ReturnType<typeof counted>, at: number, most: number): Promise<{ spans: [string, string][];
+		at: number; }>
+	{
+		const spans: [string, string][] = [];
+		for (let run = 0; ; run++, at += MINUTE)
+		{
+			expect(run, "a pass ends within its runs").toBeLessThan(most);
+			const result = await step(stores, at);
+			expect(result.ran, `run ${run + 1}`).toBe("daily");
+			spans.push([result.write!.from!, result.write!.to!]);
+			if (result.write!.complete) return {
+				spans,
+				at,
+			};
+		}
+	}
+
+	it("S230 AC 4: a span longer than PITCH_TYPE_PASS_MAX_DATES dates is written over several runs through the cron step, a game dated before the resume date re-extracted mid-pass is rewritten again, and the today step waits for the pass's end", async () =>
+	{
+		expect(PITCH_TYPE_PASS_MAX_DATES).toBe(30);
+		const stores = counted(await open());
+		const w = world(stores);
+		const t = noon("2026-07-15");
+		const games = await days(w, "2026-05-01", "2026-07-14", t - DAY);
+		await w.list("2026-07-15", [{
+			gamePk: 2000,
+			home: 147,
+			away: 111,
+		}]);
+		await w.state(2000, "2026-07-15", "S");
+		const spans: [string, string][] = [];
+		for (const [i, at] of [t, t + MINUTE].entries())
+		{
+			const result = await step(stores, at);
+			expect(result.ran).toBe("daily");
+			expect(result.write!.complete).toBe(false);
+			spans.push([result.write!.from!, result.write!.to!]);
+			// The season's first run sets ranAt; a later unfinished one keeps it.
+			expect(await stores.pitchTypes.state(2026, "current")).toMatchObject({
+				ranAt: iso(t),
+				writtenAt: iso(at),
+				resumeDate: i === 0 ? "2026-05-31" : "2026-06-30",
+			});
+		}
+		// 05-10's game re-extracted with a change, mid-pass: the next run starts again from it.
+		await w.extract(games.get("2026-05-10")!, "2026-05-10", [{
+			player: 7,
+			team: 147,
+			type: "FF",
+			pitches: 3,
+		}], t + 2 * MINUTE);
+		const rest = await toEnd(stores, t + 3 * MINUTE, 4);
+		expect([...spans, ...rest.spans]).toEqual([["2026-05-01", "2026-05-30"], ["2026-05-31", "2026-06-29"], ["2026-05-10", "2026-06-08"], ["2026-06-09", "2026-07-08"],
+			["2026-07-09", "2026-07-15"]]);
+		expect(await stores.pitchTypes.state(2026, "current")).toMatchObject({
+			ranAt: iso(rest.at),
+			resumeDate: null,
+			todayDate: "2026-07-15",
+		});
+		// Every row as a from-scratch count: each earlier game one pitch, 05-10's three.
+		for (const [date, gamePk] of [...games, ["2026-07-15", 2000] as const])
+		{
+			const before = [...games.keys()].filter((d) => d < date).length + (date > "2026-05-10" ? 2 : 0);
+			expect(await w.pitchesOf(gamePk), date).toEqual({
+				7: before === 0 ? {} : {
+					"batter:FF": before,
+				},
+			});
+		}
+		expect((await step(stores, rest.at + MINUTE)).ran).toBe("none");
+	});
+
+	it("S230 AC 4: a season that is over, re-extracted in January, completes at its last day within its runs, then idles", async () =>
+	{
+		const stores = counted(await open());
+		const w = world(stores);
+		const games = await days(w, "2026-09-01", "2026-09-30", noon("2026-09-30"));
+		await toEnd(stores, noon("2026-10-01"), 3);
+		// A re-store in January changes 09-20's game; 2026 is still the served season (2027 has no facts).
+		await w.extract(games.get("2026-09-20")!, "2026-09-20", [{
+			player: 7,
+			team: 147,
+			type: "FF",
+			pitches: 2,
+		}], noon("2027-01-15") - HOUR);
+		const january = await toEnd(stores, noon("2027-01-15"), Math.ceil(103 / PITCH_TYPE_PASS_MAX_DATES));
+		expect(january.spans).toEqual([["2026-09-20", "2026-10-19"], ["2026-10-20", "2026-11-18"], ["2026-11-19", "2026-12-18"], ["2026-12-19", "2026-12-31"]]);
+		expect((await stores.pitchTypes.state(2026, "current"))?.resumeDate).toBeNull();
+		expect((await step(stores, january.at + MINUTE)).ran).toBe("none");
+		expect((await step(stores, january.at + HOUR)).ran).toBe("none");
+	});
+
+	it("S230 AC 4: two unfinished daily runs built from one read: the second writes nothing, the state row as the first left it", async () =>
+	{
+		const stores = counted(await open());
+		const w = world(stores);
+		const t = noon("2026-07-15");
+		await days(w, "2026-05-01", "2026-07-14", t - DAY);
+		expect((await step(stores, t)).write?.complete).toBe(false);
+		const read = await stores.pitchTypes.state(2026, "current");
+		const run = (at: number) => stores.pitchTypes.write({
+			kind: "daily",
+			season: 2026,
+			year: 2026,
+			today: "2026-07-15",
+			at: iso(at),
+			watermark: iso(t - DAY),
+			leaseAfter: iso(at - PLAYER_FACTS_CLAIM_LEASE_MS),
+			read,
+			earlier: null,
+		});
+		const first = await run(t + MINUTE);
+		expect(first).toMatchObject({
+			written: true,
+			complete: false,
+			from: "2026-05-31",
+		});
+		const after = await stores.pitchTypes.state(2026, "current");
+		expect(await run(t + MINUTE)).toMatchObject({
+			written: false,
+			rows: 0,
+		});
+		expect(await stores.pitchTypes.state(2026, "current")).toEqual(after);
+	});
+
+	it("S230 AC 4: two today steps built from one read when only today's listing changed: the second writes nothing", async () =>
+	{
+		const stores = counted(await open());
+		const w = world(stores);
+		const t = noon("2026-07-10");
+		await days(w, "2026-07-08", "2026-07-09", t - HOUR);
+		await w.list("2026-07-10", [{
+			gamePk: 50,
+			home: 147,
+			away: 111,
+		}]);
+		await w.state(50, "2026-07-10", "S");
+		expect((await step(stores, t)).ran).toBe("daily");
+		// A second game listed today: today's rows are due, the stored today watermark and date already the new ones.
+		await w.list("2026-07-10", [{
+			gamePk: 50,
+			home: 147,
+			away: 111,
+		}, {
+			gamePk: 51,
+			home: 147,
+			away: 111,
+		}]);
+		await w.state(51, "2026-07-10", "S");
+		const read = await stores.pitchTypes.state(2026, "current");
+		const today = (at: number) => stores.pitchTypes.write({
+			kind: "today",
+			season: 2026,
+			year: 2026,
+			today: "2026-07-10",
+			at: iso(at),
+			watermark: read!.todayWatermark!,
+			leaseAfter: iso(at - PLAYER_FACTS_CLAIM_LEASE_MS),
+			read,
+			earlier: null,
+		});
+		expect(await today(t + MINUTE)).toMatchObject({
+			written: true,
+			rows: 2,
+		});
+		expect(await today(t + MINUTE)).toMatchObject({
+			written: false,
+			rows: 0,
+		});
+	});
+});
+
 describe.each(ADAPTERS)("the extractor version's raise on %s (S230 AC 2)", (_label, open) =>
 {
 	it("S230 AC 2: a game extracted before the raise gets its pitch-type rows on the new pass, and the daily pass waits for it", async () =>
@@ -1726,6 +2206,31 @@ describe.each(ADAPTERS)("the extractor version's raise on %s (S230 AC 2)", (_lab
 		await stores.playerFacts.finishPass(1, iso(t - DAY));
 		expect(PLAYER_FACTS_EXTRACTOR_VERSION).toBe(2);
 		expect(await stores.playerFacts.pitchTypeFactsOf(501)).toEqual([]);
+		// The season's state row from a pass before the raise, and a game listed today with no row: the today step's check
+		// is due through the whole new pass, so only the sweep's guard holds it back (S230 review, T4).
+		const w = world(stores);
+		await w.list("2026-07-10", [{
+			gamePk: 502,
+			home: game.teams.home.id,
+			away: game.teams.away.id,
+		}]);
+		await w.state(502, "2026-07-10", "S");
+		expect((await stores.pitchTypes.write({
+			kind: "daily",
+			season: 2026,
+			year: 2026,
+			today: "2026-07-09",
+			at: iso(t - 2 * DAY),
+			watermark: iso(t - DAY),
+			leaseAfter: iso(t - 2 * DAY),
+			read: null,
+			earlier: null,
+		})).written).toBe(true);
+		expect((await stores.pitchTypes.check({
+			today: "2026-07-10",
+			year: 2026,
+			leaseAfter: iso(t),
+		})).todayDue).toBe(true);
 		let at = t;
 		let extracted = false;
 		for (let i = 0; i < 900; i++, at += MINUTE)
@@ -1800,7 +2305,7 @@ describe("cost, counted against the estimate (S230 AC 5)", () =>
 	 * A generated database of `dates` dates up to today, built as S233 AC 6's (13 and 14 games a date alternately, 2,430
 	 * games over 180 dates), each game listed on its schedule day with two teams and its state row final, every game
 	 * before yesterday extracted long ago and yesterday's just now (today's listed, not yet final): per game, two players
-	 * a side with S233's facts row and 6 pitch types each; each game before today with a per-game row; the current
+	 * a side with S233's facts row and 6 pitch types each; each game before yesterday with a per-game row; the current
 	 * season's state row at a watermark before yesterday's extractions; a finished sweep; then `ANALYZE`.
 	 */
 	async function generated(dates: number): Promise<void>
@@ -1833,8 +2338,8 @@ describe("cost, counted against the estimate (S230 AC 5)", () =>
 		await pg.execute(sql.raw("UPDATE player_game_pitch_type_facts SET pitches = 1, plate_appearances = 1"));
 		await pg.execute(sql.raw(`INSERT INTO game_pitch_type_totals (game_pk, season, official_date, watermark, computed_at, totals)
 			SELECT game_pk, substr(day, 1, 4)::integer, day, '${WATERMARK}', '${WATERMARK}', '{}'::jsonb FROM gen_games WHERE i > 1`));
-		await pg.execute(sql.raw(`INSERT INTO player_pitch_type_aggregations (season, kind, watermark, ran_at, today_watermark, today_date)
-			VALUES (2026, 'current', '${WATERMARK}', '${iso(noon(YESTERDAY) - HOUR)}', '${WATERMARK}', '${YESTERDAY}')`));
+		await pg.execute(sql.raw(`INSERT INTO player_pitch_type_aggregations (season, kind, watermark, ran_at, today_watermark, today_date, written_at)
+			VALUES (2026, 'current', '${WATERMARK}', '${iso(noon(YESTERDAY) - HOUR)}', '${WATERMARK}', '${YESTERDAY}', '${iso(noon(YESTERDAY) - HOUR)}')`));
 		await pg.execute(sql`INSERT INTO player_facts_sweep (id, sweep_date, pass_extractor_version, passes_finished, pass_started_at, rest_until)
 			VALUES (1, NULL, ${PLAYER_FACTS_EXTRACTOR_VERSION}, 1, ${NOW.toISOString()}, NULL)`);
 		expect(await count("SELECT count(*)::integer AS n FROM gen_games")).toBe(Math.floor(dates / 2) * 27);
@@ -1865,7 +2370,8 @@ describe("cost, counted against the estimate (S230 AC 5)", () =>
 
 	it("S230 AC 5: the check reads the same rows at 2,430 and 4,860 games, through the season indexes, within PITCH_TYPE_CHECK_MAX_ROWS_READ", async () =>
 	{
-		expect(PITCH_TYPE_CHECK_MAX_ROWS_READ).toBe(4 + 2 + 1 + 4 * 20);
+		expect(PITCH_TYPE_CHECK_MAX_ROWS_READ).toBe(4 + 2 + 1 + 2 + 1 + 2 * 2 * 20);
+		expect(PITCH_TYPE_CHECK_MAX_ROWS_READ).toBe(90);
 		const reads: number[] = [];
 		for (const dates of [180, 360])
 		{
@@ -1881,6 +2387,33 @@ describe("cost, counted against the estimate (S230 AC 5)", () =>
 		expect(reads[0]).toBe(reads[1]);
 		expect(reads[0]).toBeLessThanOrEqual(PITCH_TYPE_CHECK_MAX_ROWS_READ);
 		expect(reads[0]).toBeGreaterThan(0);
+	});
+
+	it("S230 AC 5: the check with today's and yesterday's rows present and 120 older games re-extracted after the today watermark reads yesterday's games by key, within PITCH_TYPE_CHECK_MAX_ROWS_READ at both sizes", async () =>
+	{
+		const reads: number[] = [];
+		for (const dates of [180, 360])
+		{
+			await generated(dates);
+			// Today's and yesterday's rows present (conditions 1 and 2 false), yesterday's games extracted before the today
+			// watermark, and 120 older games (dates 2 to 10 back) re-extracted after it: condition 3 is evaluated in full.
+			await pg.execute(sql.raw(`INSERT INTO game_pitch_type_totals (game_pk, season, official_date, watermark, computed_at, totals)
+				SELECT game_pk, 2026, day, '${WATERMARK}', '${WATERMARK}', '{}'::jsonb FROM gen_games WHERE i <= 1`));
+			await pg.execute(sql.raw(`UPDATE player_facts_games SET extracted_at = '${iso(Date.parse(WATERMARK) - HOUR)}'
+				WHERE game_pk IN (SELECT game_pk FROM gen_games WHERE i = 1)`));
+			await pg.execute(sql.raw(`UPDATE player_facts_games SET extracted_at = '${iso(Date.parse(WATERMARK) + HOUR)}'
+				WHERE game_pk IN (SELECT game_pk FROM gen_games WHERE i BETWEEN 2 AND 10)`));
+			expect(await count(`SELECT count(*)::integer AS n FROM player_facts_games WHERE extracted_at > '${WATERMARK}'`)).toBeGreaterThanOrEqual(100);
+			await pg.execute(sql`ANALYZE`);
+			const reading = await new PostgresPitchTypeResultsRepository(pg).check(query);
+			expect(reading.todayDue).toBe(false);
+			const plan = await explain(pitchTypeCheckStatement(query));
+			const read = rowsRead(plan, READ_TABLES);
+			console.info(`S230 AC 5: the check with 120 older games re-extracted, over ${dates} dates: ${read} rows read of ${PITCH_TYPE_CHECK_MAX_ROWS_READ} allowed`);
+			reads.push(read);
+		}
+		expect(reads[0]).toBe(reads[1]);
+		expect(reads[0]).toBeLessThanOrEqual(PITCH_TYPE_CHECK_MAX_ROWS_READ);
 	});
 
 	it("S230 AC 5: an ordinary day's daily pass and a today step, at 2,430 and 4,860 games: rows written within the dates covered, rows read within PITCH_TYPE_PASS_MAX_ROWS_READ", async () =>
@@ -1915,7 +2448,8 @@ describe("cost, counted against the estimate (S230 AC 5)", () =>
 				...await writeAt("today", later),
 				watermark: iso(at),
 			}));
-			const todayWritten = await count(`SELECT count(*)::integer AS n FROM game_pitch_type_totals WHERE computed_at = '${iso(later)}'`);
+			// Rows it wrote: each moves its watermark to the step's, though equal numbers keep their computedAt.
+			const todayWritten = await count(`SELECT count(*)::integer AS n FROM game_pitch_type_totals WHERE watermark = '${iso(at)}'`);
 			const todayRead = rowsRead(todayPlan, READ_TABLES);
 			const todayCeiling = PITCH_TYPE_PASS_MAX_ROWS_READ({
 				factRows,
@@ -1939,37 +2473,55 @@ describe("cost, counted against the estimate (S230 AC 5)", () =>
 		})).toBe(180);
 	});
 
-	it("S230 AC 5: a season's first daily pass at 2,430 games writes every kept game's row, its rows read within PITCH_TYPE_PASS_MAX_ROWS_READ", async () =>
+	it("S230 AC 5: a season's first daily pass at 2,430 games writes every kept game's row, PITCH_TYPE_PASS_MAX_DATES dates a run, each run's rows read within PITCH_TYPE_PASS_MAX_ROWS_READ", async () =>
 	{
 		await generated(180);
 		await pg.execute(sql.raw("TRUNCATE player_pitch_type_aggregations, game_pitch_type_totals"));
 		const factRows = await count("SELECT count(*)::integer AS n FROM player_game_pitch_type_facts WHERE season = 2026");
 		const games = await count("SELECT count(*)::integer AS n FROM gen_games");
 		const at = noon(TODAY);
-		const started = performance.now();
-		const plan = await explain(pitchTypeWriteStatement({
-			...await writeAt("daily", at),
-			read: null,
-		}));
-		const ms = performance.now() - started;
-		const written = await count(`SELECT count(*)::integer AS n FROM game_pitch_type_totals WHERE computed_at = '${iso(at)}'`);
-		const read = rowsRead(plan, READ_TABLES);
-		const ceiling = PITCH_TYPE_PASS_MAX_ROWS_READ({
-			factRows,
-			written,
-			deleted: 0,
-			coveredRows: 2 * games + 180 + 1,
-		});
+		let runs = 0;
+		let written = 0;
+		for (let complete = false; !complete; runs++)
+		{
+			expect(runs).toBeLessThan(Math.ceil(180 / PITCH_TYPE_PASS_MAX_DATES) + 1);
+			const write = {
+				...await writeAt("daily", at + runs * MINUTE),
+				read: runs === 0 ? null : await new PostgresPitchTypeResultsRepository(pg).state(2026, "current"),
+			};
+			const started = performance.now();
+			const plan = await explain(pitchTypeWriteStatement(write));
+			const ms = performance.now() - started;
+			const state = await new PostgresPitchTypeResultsRepository(pg).state(2026, "current");
+			complete = state?.resumeDate === null;
+			const runWritten = await count(`SELECT count(*)::integer AS n FROM game_pitch_type_totals WHERE computed_at = '${iso(at + runs * MINUTE)}'`);
+			const dates = await count(`SELECT count(DISTINCT official_date)::integer AS n FROM game_pitch_type_totals WHERE computed_at = '${iso(at + runs * MINUTE)}'`);
+			const read = rowsRead(plan, READ_TABLES);
+			// What it covers: each written game's schedule-day listing and state row read, its dates' schedule days, and the state row.
+			const ceiling = PITCH_TYPE_PASS_MAX_ROWS_READ({
+				factRows,
+				written: runWritten,
+				deleted: 0,
+				coveredRows: runWritten + dates + 1,
+			});
+			console.info(`S230 AC 5: a first daily pass, run ${runs + 1}: ${runWritten} rows over ${dates} dates written, ${read} rows read of ${ceiling} allowed, ${ms.toFixed(1)} ms`);
+			expect(dates).toBeLessThanOrEqual(PITCH_TYPE_PASS_MAX_DATES);
+			expect(read).toBeLessThanOrEqual(ceiling);
+			written += runWritten;
+		}
 		const bytes = await count("SELECT pg_total_relation_size('game_pitch_type_totals')::integer AS n");
-		console.info(`S230 AC 5: a first daily pass over 180 dates: ${written} rows written, ${read} rows read of ${ceiling} allowed, ${ms.toFixed(1)} ms; game_pitch_type_totals ${bytes} bytes`);
+		console.info(`S230 AC 5: a first daily pass over 180 dates: ${written} rows written in ${runs} runs; game_pitch_type_totals ${bytes} bytes`);
+		expect(runs).toBe(Math.ceil(180 / PITCH_TYPE_PASS_MAX_DATES));
 		expect(written).toBe(games);
-		expect(read).toBeLessThanOrEqual(ceiling);
 	});
 
 	it("S230 AC 5: fact rows per game on every committed fixture game, at no more than 2 × 160", async () =>
 	{
 		const client = new FixtureMlbStatsClient();
-		for (const gamePk of [744834, 745001, 776836, 776854, 776897, 777861, 823823])
+		// Every committed fixture game, read from the folder, so a new one is counted too.
+		const gamePks = readdirSync(new URL("../../../fixtures/", import.meta.url)).map((name) => /^game-(\d+)\.json$/.exec(name)?.[1]).filter((id) => id !== undefined).map(Number);
+		expect(gamePks.length).toBeGreaterThanOrEqual(7);
+		for (const gamePk of gamePks)
 		{
 			const { game } = await client.fetchGame(gamePk);
 			const rows = playerGamePitchTypeFacts(game).length;
@@ -2030,18 +2582,26 @@ describe("cost, counted against the estimate (S230 AC 5)", () =>
 		} = await lateSeason();
 		const repo = new PostgresPitchTypeResultsRepository(pg);
 		const at = noon(today);
-		const result = await repo.write({
-			kind: "daily",
-			season: 2026,
-			year: 2026,
-			today,
-			at: iso(at),
-			watermark: iso(at),
-			leaseAfter: iso(at),
-			read: null,
-			earlier: null,
-		});
-		expect(result.rows).toBe(163);
+		// The season's first pass, run to its end (PITCH_TYPE_PASS_MAX_DATES dates a run).
+		let rows = 0;
+		for (let run = 0, complete = false; !complete; run++)
+		{
+			expect(run).toBeLessThanOrEqual(Math.ceil(163 / PITCH_TYPE_PASS_MAX_DATES));
+			const result = await repo.write({
+				kind: "daily",
+				season: 2026,
+				year: 2026,
+				today,
+				at: iso(at),
+				watermark: iso(at),
+				leaseAfter: iso(at),
+				read: await repo.state(2026, "current"),
+				earlier: null,
+			});
+			rows += result.rows;
+			complete = result.complete;
+		}
+		expect(rows).toBe(163);
 		const entries = async (gamePk: number) => ((await repo.gameTotals(gamePk))?.players ?? []).reduce((sum, player) => sum + player.entries.length, 0);
 		const extracted = await entries(last);
 		const unextracted = await entries(next);
@@ -2053,7 +2613,7 @@ describe("cost, counted against the estimate (S230 AC 5)", () =>
 		expect(unextracted).toBeLessThanOrEqual(PITCH_TYPE_UNEXTRACTED_ROW_MAX_ENTRIES);
 	});
 
-	it("S230 AC 5: an idle run is 2 statements (the check, and the gate within FACTS_BATCH_GATE_MAX_ROWS_READ), a due run 3", async () =>
+	it("S230 AC 5: an idle run is 2 statements (the check and the gate), a due run 3", async () =>
 	{
 		expect(PITCH_TYPE_IDLE_STATEMENTS).toBe(2);
 		const stores = counted(await postgresStores());
@@ -2113,5 +2673,278 @@ describe("cost, counted against the estimate (S230 AC 5)", () =>
 		expect(result.games.map((game) => game.outcome)).toEqual(["extracted", "extracted", "extracted"]);
 		expect([statements, documents]).toEqual([1 + 2 * 3, 3]);
 		for (let i = 0; i < 3; i++) expect((await stores.playerFacts.pitchTypeFactsOf(1300 + i)).length).toBeGreaterThan(0);
+	});
+
+	it("S230 AC 4: the retention delete takes at most PITCH_TYPE_RETENTION_MAX_ROWS rows a run, the rest on the next runs", async () =>
+	{
+		expect(PITCH_TYPE_RETENTION_MAX_ROWS).toBe(50_000);
+		await generated(4);
+		// 60,000 fact rows of 2024, before the year before 2026's.
+		await pg.execute(sql.raw(`INSERT INTO player_game_pitch_type_facts
+			SELECT 2024, 900000 + g / 100, g % 100, 'batter', 'T' || g, 1, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0 FROM generate_series(1, 60000) g`));
+		const repo = new PostgresPitchTypeResultsRepository(pg);
+		const run = async (at: number) => (await repo.write({
+			...await writeAt("daily", at),
+			watermark: iso(noon(YESTERDAY) + 8 * HOUR),
+		})).retired;
+		expect(await run(noon(TODAY))).toBe(PITCH_TYPE_RETENTION_MAX_ROWS);
+		expect(await count("SELECT count(*)::integer AS n FROM player_game_pitch_type_facts WHERE season = 2024")).toBe(10_000);
+		expect(await run(noon(TODAY) + MINUTE)).toBe(10_000);
+		expect(await count("SELECT count(*)::integer AS n FROM player_game_pitch_type_facts WHERE season = 2024")).toBe(0);
+	});
+
+	/**
+ * Each write statement at a realistic season's shape (S230 AC 5; the database review's generator): 2,430 games of 2026
+ * (15 a date over 162 dates up to 2026-09-30, today's not yet final), 150 pitch-type fact rows a game (11 batters with 5
+ * types and 5 pitchers with 4 a side) over 1,500 players of 30 teams, and 2025 stored at the same size. Each case sets
+ * its own state row, runs its statement under `EXPLAIN (ANALYZE …)` inside `BEGIN` … `ROLLBACK` (so the cases don't
+ * depend on their order) and asserts that it reads each CTE once (no plan node at or above a CTE scan, an InitPlan
+ * aside, runs more than once) and writes at most `PITCH_TYPE_PASS_MAX_DATES` dates' games; its milliseconds are logged
+ * for `docs/v3/SAVANT-DATA.md`, never asserted.
+ */
+	describe("each statement at a realistic season (S230 AC 5)", () =>
+	{
+		const TODAY = "2026-09-30";
+		const AT = noon(TODAY);
+		/** The newest extraction of 2026: yesterday's games, at 23:00 UTC on their day. */
+		const NEWEST = "2026-09-29T23:00:00.000Z";
+
+		beforeAll(async () =>
+		{
+			await pg.execute(sql.raw(`TRUNCATE ${TABLES}`));
+			const run = async (statement: string) => pg.execute(sql.raw(statement));
+			await run("CREATE TEMP TABLE IF NOT EXISTS real_games (game_pk integer, day text, home integer, away integer, i integer)");
+			await run("TRUNCATE real_games");
+			await run(`INSERT INTO real_games SELECT 2026 * 100000 + i * 100 + j, to_char('${TODAY}'::date - i, 'YYYY-MM-DD'), (2 * j + i) % 30 + 1, (2 * j + 1 + i) % 30 + 1, i
+			FROM generate_series(0, 161) i, generate_series(0, 14) j`);
+			await run(`INSERT INTO schedule_days (date, version, served_base, document)
+			SELECT day, 1, 0, jsonb_build_object('date', day, 'games', jsonb_agg(jsonb_build_object('gamePk', game_pk, 'gameType', 'R',
+				'teams', jsonb_build_object('home', jsonb_build_object('id', home), 'away', jsonb_build_object('id', away))))) FROM real_games GROUP BY day`);
+			await run(`INSERT INTO game_states (game_pk, version, source, official_date, document)
+			SELECT game_pk, 1, 'schedule', day, jsonb_build_object('status', jsonb_build_object('codedGameState', CASE WHEN i = 0 THEN 'S' ELSE 'F' END)) FROM real_games`);
+			await run(`INSERT INTO player_facts_games (game_pk, season, official_date, game_type, status_code, extracted_version, extractor_version, extracted_at)
+			SELECT game_pk, 2026, day, 'R', 'F', 1, ${PLAYER_FACTS_EXTRACTOR_VERSION}, to_char(day::date + interval '23 hours', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') FROM real_games WHERE i > 0`);
+			await run("CREATE TEMP TABLE IF NOT EXISTS real_players (game_pk integer, i integer, team integer, player integer, role text, k integer)");
+			await run("TRUNCATE real_players");
+			await run(`INSERT INTO real_players SELECT g.game_pk, g.i, t.team, t.team * 100 + (g.i + k) % 25, 'batter', k
+			FROM real_games g, LATERAL (VALUES (g.home), (g.away)) t(team), generate_series(0, 10) k WHERE g.i > 0`);
+			await run(`INSERT INTO real_players SELECT g.game_pk, g.i, t.team, t.team * 100 + 50 + (g.i * 5 + k) % 25, 'pitcher', k
+			FROM real_games g, LATERAL (VALUES (g.home), (g.away)) t(team), generate_series(0, 4) k WHERE g.i > 0`);
+			await run(`INSERT INTO player_game_facts SELECT 2026, game_pk, player, role, team, ${FACTS_ROW_COUNTS} FROM real_players`);
+			await run(`INSERT INTO player_game_pitch_type_facts
+			SELECT 2026, game_pk, player, role, 'T' || ((i + k + t * 2) % 10), 3, 2, 1, 1, 0, 1, 0, 1, 1, 0, 0, 0, 0 FROM real_players, generate_series(0, 4) t WHERE role = 'batter'
+			UNION ALL
+			SELECT 2026, game_pk, player, role, 'P' || ((i + k + t) % 6), 15, 7, 2, 4, 1, 5, 1, 4, 4, 1, 1, 1, 0 FROM real_players, generate_series(0, 3) t WHERE role = 'pitcher'`);
+			// 2025 at the same size: the same games a year earlier.
+			await run(`INSERT INTO player_facts_games (game_pk, season, official_date, game_type, status_code, extracted_version, extractor_version, extracted_at)
+			SELECT game_pk - 100000, 2025, to_char(official_date::date - interval '1 year', 'YYYY-MM-DD'), 'R', 'F', 1, extractor_version,
+				to_char(official_date::date - interval '1 year' + interval '23 hours', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') FROM player_facts_games WHERE season = 2026`);
+			await run("CREATE TEMP TABLE IF NOT EXISTS real_2025 AS SELECT * FROM player_game_pitch_type_facts WHERE false");
+			await run("TRUNCATE real_2025");
+			await run("INSERT INTO real_2025 SELECT * FROM player_game_pitch_type_facts WHERE season = 2026");
+			await run("UPDATE real_2025 SET season = 2025, game_pk = game_pk - 100000");
+			await run("INSERT INTO player_game_pitch_type_facts SELECT * FROM real_2025");
+			await pg.execute(sql`INSERT INTO player_facts_sweep (id, sweep_date, pass_extractor_version, passes_finished, pass_started_at, rest_until)
+			VALUES (1, NULL, ${PLAYER_FACTS_EXTRACTOR_VERSION}, 1, ${iso(AT)}, NULL)`);
+			expect(await count("SELECT count(*)::integer AS n FROM player_game_pitch_type_facts WHERE season = 2026")).toBeGreaterThanOrEqual(150 * 2415);
+			expect(await count("SELECT count(DISTINCT player_id)::integer AS n FROM player_game_pitch_type_facts WHERE season = 2026")).toBe(1500);
+			await pg.execute(sql`ANALYZE`);
+		}, 300_000);
+
+		/** Every plan node that runs more than once with a CTE scan at or below it (InitPlans, which run once, aside). */
+		function repeatedCteWork(plan: Record<string, unknown>): string[]
+		{
+			const found: string[] = [];
+			const walk = (node: Record<string, unknown>): boolean =>
+			{
+				const children = (node.Plans as Record<string, unknown>[] | undefined) ?? [];
+				let below = node["Node Type"] === "CTE Scan";
+				for (const child of children)
+				{
+					const reached = walk(child);
+					if (child["Parent Relationship"] !== "InitPlan") below = reached || below;
+				}
+				if (below && ((node["Actual Loops"] as number | undefined) ?? 1) > 1)
+				{
+					found.push(`${node["Node Type"] as string} ${(node["CTE Name"] as string | undefined) ?? ""} × ${node["Actual Loops"] as number}`);
+				}
+				return below;
+			};
+			walk(plan);
+			return found;
+		}
+
+		/** Runs `write`, given `setup` first, inside a transaction it rolls back: its plan, ms, and what it wrote. */
+		async function measured(label: string, setup: string[], write: () => Promise<PitchTypeWrite>,
+			inside?: (plan: Record<string, unknown>) => Promise<void>): Promise<{ written: number;
+			dates: number;
+			retired: number; }>
+		{
+			await pg.execute(sql`BEGIN`);
+			try
+			{
+				for (const statement of setup) await pg.execute(sql.raw(statement));
+				const built = await write();
+				const started = performance.now();
+				const plan = await explain(pitchTypeWriteStatement(built));
+				const ms = performance.now() - started;
+				const written = await count(`SELECT count(*)::integer AS n FROM game_pitch_type_totals WHERE watermark = '${built.watermark}' AND season = ${built.season}`);
+				const dates = await count(`SELECT count(DISTINCT official_date)::integer AS n FROM game_pitch_type_totals WHERE watermark = '${built.watermark}' AND season = ${built.season}`);
+				const retired = 2 * 362_250 - await count("SELECT count(*)::integer AS n FROM player_game_pitch_type_facts WHERE season < 2027");
+				console.info(`S230 AC 5 (realistic): ${label}: ${written} rows over ${dates} dates written, ${retired} fact rows retired, ${ms.toFixed(0)} ms`);
+				expect(repeatedCteWork(plan), label).toEqual([]);
+				expect(dates, label).toBeLessThanOrEqual(PITCH_TYPE_PASS_MAX_DATES);
+				expect(written, label).toBeLessThanOrEqual(dates * 15);
+				expect(retired, label).toBeLessThanOrEqual(PITCH_TYPE_RETENTION_MAX_ROWS);
+				await inside?.(plan);
+				return {
+					written,
+					dates,
+					retired,
+				};
+			}
+			finally
+			{
+				await pg.execute(sql`ROLLBACK`);
+			}
+		}
+
+		const repo = () => new PostgresPitchTypeResultsRepository(pg);
+		/** The `current` state row of `season`: watermark, resume date and today's values as given. */
+		const state = (season: number, watermark: string, resume: string | null) => `INSERT INTO player_pitch_type_aggregations
+		(season, kind, watermark, ran_at, today_watermark, today_date, resume_date, written_at)
+		VALUES (${season}, 'current', '${watermark}', '${watermark}', '${watermark}', '${TODAY}', ${resume === null ? "NULL" : `'${resume}'`}, '${watermark}')`;
+		const base = {
+			kind: "daily" as const,
+			season: 2026,
+			year: 2026,
+			today: TODAY,
+			at: iso(AT),
+			leaseAfter: iso(AT - PLAYER_FACTS_CLAIM_LEASE_MS),
+			earlier: null,
+		};
+
+		it("S230 AC 5: at a realistic season, an ordinary day's daily pass reads each CTE once", async () =>
+		{
+			const result = await measured("an ordinary day's daily pass (yesterday and today)", [state(2026, "2026-09-29T12:00:00.000Z", null)], async () => ({
+				...base,
+				watermark: NEWEST,
+				read: await repo().state(2026, "current"),
+			}));
+			expect(result.dates).toBe(2);
+		}, 300_000);
+
+		it("S230 AC 5: at a realistic season, a today step reads each CTE once", async () =>
+		{
+			const result = await measured("a today step", [state(2026, NEWEST, null)], async () => ({
+				...base,
+				kind: "today",
+				watermark: NEWEST,
+				read: await repo().state(2026, "current"),
+			}));
+			expect(result.written).toBe(15);
+		}, 300_000);
+
+		it("S230 AC 5: at a realistic season, a first pass's first run reads each CTE once and stops at PITCH_TYPE_PASS_MAX_DATES dates", async () =>
+		{
+			const result = await measured("a first pass's first run", [], async () => ({
+				...base,
+				watermark: NEWEST,
+				read: null,
+			}));
+			expect(result.dates).toBe(PITCH_TYPE_PASS_MAX_DATES);
+		}, 300_000);
+
+		it("S230 AC 5: at a realistic season, a first pass's last run (the whole season read, 30 dates written) reads each CTE once", async () =>
+		{
+			const result = await measured("a first pass's last run", [state(2026, NEWEST, addDays(TODAY, -(PITCH_TYPE_PASS_MAX_DATES - 1)))], async () => ({
+				...base,
+				watermark: NEWEST,
+				read: await repo().state(2026, "current"),
+			}));
+			expect(result.dates).toBe(PITCH_TYPE_PASS_MAX_DATES);
+		}, 300_000);
+
+		it("S230 AC 5: at a realistic season, the season's turn (2026's totals written, its per-game rows deleted, a retention batch of 2025) reads each CTE once", async () =>
+		{
+			const blob = "(SELECT jsonb_object_agg(p::text, (SELECT jsonb_agg(jsonb_build_array('batter', 'T' || e, 3, 2, 1, 1, 0, 1, 0, 1, 1, 0, 0, 0, 0)) FROM generate_series(1, 8) e)) FROM generate_series(1, 32) p)";
+			const today = "2027-03-26";
+			const result = await measured("the season's turn", [
+				`INSERT INTO game_pitch_type_totals (game_pk, season, official_date, watermark, computed_at, totals)
+				SELECT game_pk, 2026, official_date, '${NEWEST}', '${NEWEST}', ${blob} FROM player_facts_games WHERE season = 2026`,
+				`INSERT INTO schedule_days (date, version, served_base, document) VALUES ('${today}', 1, 0,
+				'{"date": "${today}", "games": [{"gamePk": 700001, "gameType": "R", "teams": {"home": {"id": 1}, "away": {"id": 2}}}]}')`,
+				`INSERT INTO game_states (game_pk, version, source, official_date, document) VALUES (700001, 1, 'schedule', '${today}', '{"status": {"codedGameState": "F"}}')`,
+				`INSERT INTO player_facts_games (game_pk, season, official_date, game_type, status_code, extracted_version, extractor_version, extracted_at)
+				VALUES (700001, 2027, '${today}', 'R', 'F', 1, ${PLAYER_FACTS_EXTRACTOR_VERSION}, '2027-03-26T20:00:00.000Z')`,
+				"INSERT INTO player_game_pitch_type_facts SELECT 2027, 700001, player_id, role, pitch_type, pitches, swings, whiffs, batted_balls, hard_hit_balls, two_strike_pitches, "
+				+ "put_aways, plate_appearances, at_bats, hits, total_bases, strikeouts, walks FROM player_game_pitch_type_facts WHERE game_pk = 2026 * 100000 + 100",
+			], async () => ({
+				...base,
+				season: 2027,
+				year: 2027,
+				today,
+				at: "2027-03-26T21:00:00.000Z",
+				watermark: "2027-03-26T20:00:00.000Z",
+				leaseAfter: "2027-03-26T20:55:00.000Z",
+				read: null,
+				earlier: {
+					season: 2026,
+					watermark: NEWEST,
+					read: null,
+				},
+			}), async () =>
+			{
+				// 2026's full totals written (1,500 players' keys) and its per-game rows gone, in the same statement.
+				expect(await count("SELECT count(*)::integer AS n FROM player_pitch_type_results WHERE season = 2026")).toBeGreaterThan(1500);
+				expect(await count("SELECT count(*)::integer AS n FROM game_pitch_type_totals WHERE season = 2026")).toBe(0);
+			});
+			expect(result.written).toBe(1);
+			expect(result.retired).toBe(PITCH_TYPE_RETENTION_MAX_ROWS);
+		}, 300_000);
+
+		it("S230 AC 5: at a realistic season, the January case (a 30-date run of the full served season with a retention batch) reads each CTE once", async () =>
+		{
+		// 2026 served in January 2027, a game of 08-20 re-extracted: a 30-date run, and 2025 (before the year before 2027) retired in a batch.
+			const result = await measured("the January case", [
+				state(2026, "2026-10-01T12:00:00.000Z", null),
+				"UPDATE player_facts_games SET extracted_at = '2027-01-15T15:00:00.000Z' WHERE game_pk = 2026 * 100000 + 41 * 100",
+			], async () => ({
+				...base,
+				year: 2027,
+				today: "2027-01-15",
+				at: "2027-01-15T16:00:00.000Z",
+				watermark: "2027-01-15T15:00:00.000Z",
+				leaseAfter: "2027-01-15T15:55:00.000Z",
+				read: await repo().state(2026, "current"),
+			}));
+			expect(result.dates).toBe(PITCH_TYPE_PASS_MAX_DATES);
+			expect(result.retired).toBe(PITCH_TYPE_RETENTION_MAX_ROWS);
+		}, 300_000);
+
+		it("S230 AC 5: at a realistic season, an off-season run over dates that list no game reads no fact rows", async () =>
+		{
+			// 2026 served in January 2027, its pass resumed at 10-20: 30 dates with no game listed.
+			const result = await measured("an off-season run over dates with no game", [state(2026, NEWEST, "2026-10-20")], async () => ({
+				...base,
+				year: 2027,
+				today: "2027-01-15",
+				at: "2027-01-15T16:00:00.000Z",
+				watermark: NEWEST,
+				leaseAfter: "2027-01-15T15:55:00.000Z",
+				read: await repo().state(2026, "current"),
+			}), async (plan) =>
+			{
+				// The rows the season's facts CTEs read (the retention batch's own read of 2025 aside).
+				const cte = (node: Record<string, unknown>, name: string): Record<string, unknown>[] => [
+					...node["Subplan Name"] === `CTE ${name}` ? [node] : [],
+					...((node.Plans as Record<string, unknown>[] | undefined) ?? []).flatMap((child) => cte(child, name)),
+				];
+				const facts = [...cte(plan, "facts"), ...cte(plan, "teams")];
+				expect(facts.length).toBeGreaterThan(0);
+				expect(facts.reduce((sum, node) => sum + rowsRead(node, ["player_game_pitch_type_facts", "player_game_facts"]), 0)).toBe(0);
+			});
+			expect(result.written).toBe(0);
+		}, 300_000);
 	});
 });

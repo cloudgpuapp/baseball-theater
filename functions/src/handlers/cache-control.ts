@@ -38,7 +38,8 @@ export function edgeCacheControl(entity: { windowMode?: "active" | "cache";
 {
 	const changedAt = entity.lastChangedAt ? Date.parse(entity.lastChangedAt) : Number.NaN;
 	if (entity.windowMode !== "cache" || Number.isNaN(changedAt)) return "no-store";
-	// `ladder` is the standings' own (S139); everything else keeps ADR-021's default.
+	// `ladder` is the standings' own (S139) or the pitch-types route's day-capped one (S230); everything else keeps
+	// ADR-021's default.
 	const lifetimeS = cacheLifetimeMs(now.getTime() - changedAt, ladder) / 1000;
 	return `public, s-maxage=${lifetimeS}, stale-while-revalidate=${STALE_WHILE_REVALIDATE_S}`;
 }
@@ -144,9 +145,10 @@ export const PLAYER_PROFILES_CACHE_CONTROL = "public, max-age=86400, s-maxage=86
 export const PLAYER_DAILY_FIGURES_CACHE_CONTROL = PLAYER_PROFILES_CACHE_CONTROL;
 
 /**
- * A pitch-types answer that may still change (S230 AC 6: a game dated today, or `unavailable` for a game that may yet get
- * a row): kept no longer than the edge floor `CACHE_LIFETIME_FLOOR_MS`, by the browser and the edge alike, with no stale
- * window, so a row the cron writes shows within that floor. An answer that can't change gets
- * {@link PLAYER_DAILY_FIGURES_CACHE_CONTROL}.
+ * A pitch-types answer that may change soon (S230 AC 6: a game dated today, a row whose game moved or whose game's facts
+ * are newer than it, or whose game isn't extracted yet, or `unavailable` for a game that may yet get a row): kept no longer than the edge floor
+ * `CACHE_LIFETIME_FLOOR_MS`, by the browser and the edge alike, with no stale window, so a row the cron writes shows
+ * within that floor. An answer that can't change gets {@link PLAYER_DAILY_FIGURES_CACHE_CONTROL}, and a row a pass may
+ * still rewrite {@link edgeCacheControl} with `PITCH_TYPES_CACHE_LIFETIME_LADDER`.
  */
 export const PITCH_TYPES_PENDING_CACHE_CONTROL = `public, max-age=${CACHE_LIFETIME_FLOOR_MS / 1000}, s-maxage=${CACHE_LIFETIME_FLOOR_MS / 1000}`;

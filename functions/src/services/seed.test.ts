@@ -3,7 +3,7 @@
  * a second time leaves every table's row count where it was.
  */
 import {
-	isFinalStatus, PLAYER_FACTS_EXTRACTOR_VERSION, playerGameFacts,
+	isFinalStatus, PLAYER_FACTS_EXTRACTOR_VERSION, playerGameFacts, playerGamePitchTypeFacts,
 } from "@bt/domain";
 import { sql } from "drizzle-orm";
 import {
@@ -18,7 +18,7 @@ import {
 	PostgresGameProjectionRepository, PostgresGameStateRepository, PostgresGameRepository, PostgresPitchTypeResultsRepository, PostgresPlayerFactsRepository,
 	PostgresScheduleRepository,
 } from "../adapters/postgres/repos.js";
-import { readGamePitchTypes } from "./pitch-type-results.js";
+import { readGamePitchTypes, runPitchTypeResults } from "./pitch-type-results.js";
 import { factsBatchDue } from "./player-facts.js";
 import { seedFromFixtures } from "./seed.js";
 
@@ -117,7 +117,7 @@ describe("seedFromFixtures (S51)", () =>
 			season,
 			kind: "current",
 		});
-		expect((await playerFacts.pitchTypeFactsOf(823823)).length).toBeGreaterThan(0);
+		expect(await playerFacts.pitchTypeFactsOf(823823)).toHaveLength(158);
 		const row = await pitchTypes.gameTotals(823823);
 		expect(row).toMatchObject({
 			season: 2026,
@@ -125,9 +125,80 @@ describe("seedFromFixtures (S51)", () =>
 		});
 		const answer = await readGamePitchTypes(pitchTypes, 823823, new Date());
 		expect(answer?.body.kind).toBe("before-game");
-		expect(answer?.body.players.length).toBeGreaterThan(20);
+		expect(answer?.body.players).toHaveLength(32);
 		// Seeding again compares and sets the state row, as the cron does, and keeps the rows.
 		await seedFromFixtures(deps, nodeFixtureFiles(FIXTURES_ROOT));
 		expect(await pitchTypes.gameTotals(823823)).not.toBeNull();
+	});
+
+	/** A migrated PGlite's seed dependencies. */
+	async function seeded()
+	{
+		const { db } = await migratedPglite();
+		const playerFacts = new PostgresPlayerFactsRepository(db);
+		const pitchTypes = new PostgresPitchTypeResultsRepository(db);
+		return {
+			mlb: new FixtureMlbStatsClient(),
+			schedules: new PostgresScheduleRepository(db),
+			games: new PostgresGameRepository(db),
+			projections: new PostgresGameProjectionRepository(db),
+			gameStates: new PostgresGameStateRepository(db),
+			playerFacts,
+			pitchTypes,
+		};
+	}
+
+	it("S230 AC 7: seeding on a January clock, the fixtures' season over, completes its pass at the season's last day", async () =>
+	{
+		const deps = await seeded();
+		const days = await seedFromFixtures(deps, nodeFixtureFiles(FIXTURES_ROOT), new Date("2027-01-15T16:00:00.000Z"));
+		const season = Number([...days].sort().at(-1)!.slice(0, 4));
+		expect(season).toBe(2026);
+		expect((await deps.pitchTypes.state(season, "current"))?.resumeDate).toBeNull();
+		expect(await deps.pitchTypes.gameTotals(823823)).toMatchObject({
+			officialDate: "2026-09-05",
+		});
+	});
+
+	it("S230 AC 7: the seed's watermark is the season's newest extraction, so after a re-seed the cron's next pass rewrites the rows a later extraction changes", async () =>
+	{
+		const deps = await seeded();
+		const t = Date.parse("2026-11-30T16:00:00.000Z");
+		await seedFromFixtures(deps, nodeFixtureFiles(FIXTURES_ROOT), new Date(t));
+		await seedFromFixtures(deps, nodeFixtureFiles(FIXTURES_ROOT), new Date(t + 60_000));
+		// The state row and the rows hold the season's newest extraction (the first seed's), never the re-seed's clock, so a
+		// cron write from a newer extraction is never refused by the rows' watermark guard.
+		expect((await deps.pitchTypes.state(2026, "current"))?.watermark).toBe(new Date(t).toISOString());
+		expect((await deps.pitchTypes.gameTotals(823823))?.watermark).toBe(new Date(t).toISOString());
+		// 823823 re-extracted with one count changed, an hour later.
+		const record = await deps.playerFacts.gameRecord(823823);
+		const game = (await deps.games.getByPk(823823))!;
+		const later = new Date(t + 3_600_000).toISOString();
+		const rows = playerGamePitchTypeFacts(game);
+		await deps.playerFacts.replaceGameFacts({
+			gamePk: 823823,
+			season: record!.season,
+			officialDate: record!.officialDate,
+			gameType: "R",
+			homeTeamId: record!.homeTeamId,
+			awayTeamId: record!.awayTeamId,
+			statusCode: "F",
+			version: record!.extractedVersion! + 1,
+			extractorVersion: PLAYER_FACTS_EXTRACTOR_VERSION,
+			at: later,
+			facts: playerGameFacts(game),
+			pitchTypeFacts: rows.map((row, i) => (i === 0 ? {
+				...row,
+				pitches: row.pitches + 1,
+			} : row)),
+			rest: false,
+		});
+		const result = await runPitchTypeResults({
+			pitchTypes: deps.pitchTypes,
+			playerFacts: deps.playerFacts,
+			now: () => new Date(t + 2 * 24 * 3_600_000),
+		});
+		expect(result.ran).toBe("daily");
+		expect((await deps.pitchTypes.gameTotals(823823))?.watermark).toBe(later);
 	});
 });

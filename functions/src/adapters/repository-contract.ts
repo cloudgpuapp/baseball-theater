@@ -1841,13 +1841,22 @@ export function describePlayerFactsContract(label: string, create: () => PlayerF
 			expect(await playerFacts.pitchTypeFactsOf(71)).toEqual([pitchType(1, "FF", 5)]);
 			expect(await playerFacts.factsOf(71)).toEqual([factsRow(1, 4)]);
 			expect((await playerFacts.gameRecord(71))?.extractedVersion).toBe(3);
-			// A write that changes only the results by pitch type still moves extractedAt (a re-extraction counts as a change).
+			// A re-extraction that comes out equal leaves extractedAt (S230 review); one that changes only the results by pitch
+			// type moves it.
+			const before = (await playerFacts.gameRecord(71))?.extractedAt;
 			const later = "2026-07-11T16:00:00.000Z";
 			expect(await playerFacts.replaceGameFacts(write(5, [factsRow(1, 4)], {
 				pitchTypeFacts: [pitchType(1, "FF", 5)],
 				at: later,
 			}))).toBe(true);
-			expect((await playerFacts.gameRecord(71))?.extractedAt).toBe(later);
+			expect((await playerFacts.gameRecord(71))?.extractedAt).toBe(before);
+			const latest = "2026-07-12T16:00:00.000Z";
+			expect(await playerFacts.replaceGameFacts(write(6, [factsRow(1, 4)], {
+				pitchTypeFacts: [pitchType(1, "FF", 6)],
+				at: latest,
+			}))).toBe(true);
+			expect((await playerFacts.gameRecord(71))?.extractedAt).toBe(latest);
+			expect(await playerFacts.pitchTypeFactsOf(71)).toEqual([pitchType(1, "FF", 6)]);
 		});
 
 		it("S233 AC 4: finishing or failing a game clears its claim; failing keeps its facts and sets triedAt", async () =>
@@ -1972,7 +1981,7 @@ export function describePlayerFactsContract(label: string, create: () => PlayerF
 			expect((await playerFacts.gameRecord(71))?.extractedVersion).toBe(2);
 		});
 
-		it("S233 AC 4: extractedAt moves only when a write stores facts rows or removes stored ones; a factless record leaves it", async () =>
+		it("S233 AC 4: extractedAt moves only when a write changes the stored rows (S230 review): an equal re-extraction and a factless record leave it", async () =>
 		{
 			const { playerFacts } = create();
 			const at = (minutes: number) => new Date(Date.parse(T) + minutes * 60_000).toISOString();
@@ -1985,15 +1994,33 @@ export function describePlayerFactsContract(label: string, create: () => PlayerF
 				extractedVersion: 1,
 				extractedAt: null,
 			});
-			// Rows stored: it moves, and again for a re-extraction holding rows.
+			// Rows stored: it moves; a re-extraction holding the same rows leaves it; one that changes a value moves it again.
 			await playerFacts.replaceGameFacts(write(2, [factsRow(1, 4)], {
 				at: at(1),
 			}));
 			expect((await playerFacts.gameRecord(71))?.extractedAt).toBe(at(1));
-			await playerFacts.replaceGameFacts(write(3, [factsRow(1, 4)], {
+			expect(await playerFacts.replaceGameFacts(write(3, [factsRow(1, 4)], {
+				at: at(2),
+			}))).toBe(true);
+			expect(await playerFacts.gameRecord(71)).toMatchObject({
+				extractedVersion: 3,
+				extractedAt: at(1),
+			});
+			await playerFacts.replaceGameFacts(write(3, [factsRow(1, 5)], {
+				extractorVersion: 9,
 				at: at(2),
 			}));
 			expect((await playerFacts.gameRecord(71))?.extractedAt).toBe(at(2));
+			// The same rows filed under another date (a game moved, re-extracted equal): it moves, since the pass dates rows by it.
+			await playerFacts.replaceGameFacts(write(3, [factsRow(1, 5)], {
+				extractorVersion: 10,
+				officialDate: "2026-07-10",
+				at: at(2.5),
+			}));
+			expect(await playerFacts.gameRecord(71)).toMatchObject({
+				officialDate: "2026-07-10",
+				extractedAt: at(2.5),
+			});
 			// Its stored rows removed by a factless write: it moves.
 			await playerFacts.replaceGameFacts(write(4, [], {
 				gameType: null,

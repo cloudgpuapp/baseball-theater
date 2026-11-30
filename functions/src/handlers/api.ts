@@ -7,7 +7,7 @@ import type { ClipEngagementRepository, SettingsRepository } from "@bt/ports";
 import {
 	API_VERSIONS, CLIP_VIEW_GAME_PK_MAX, clipViewDay, DEFAULT_SETTINGS, entitlementsForTier, parsePersonIds, PLAYER_PROFILES_MAX_IDS, playerProfileUrl,
 	SEARCH_QUERY_MAX_LENGTH, STATS_PROVIDERS,
-	SEASON_PHASES, STANDINGS_CACHE_LIFETIME_LADDER, apiVersionOf, deprecationHeaders, isCalendarDate,
+	PITCH_TYPES_CACHE_LIFETIME_LADDER, SEASON_PHASES, STANDINGS_CACHE_LIFETIME_LADDER, apiVersionOf, deprecationHeaders, isCalendarDate,
 	isCalendarMonth, isPastFinishedGame, latestScheduleMonth, scheduleMonthAnswer, scheduleMonthVersion,
 	isPatronTier, mlbDayEndsAt, mlbToday, parseAccountSettings, parseClipViewRequest, parseSearchFilters, seasonSettling,
 	toGameSnapshotResponse, toMeResponse, toScheduleDayResponse,
@@ -771,15 +771,22 @@ export const API_ROUTER: readonly RouteEntry[] = [
 		handle: async (_url, params, ctx) =>
 		{
 			// S230 AC 6: BT's own results by pitch type, read from what the cron stored (one row, or for an earlier season the
-			// game's players' totals); it never totals. A game BT knows nothing of, or an id past Postgres's integer range
-			// (`CLIP_VIEW_GAME_PK_MAX`, the same top), is a 404, as the game route answers an unknown game.
+			// game's players' totals); it never totals. A game BT knows nothing of, or an id past Postgres's integer range, is
+			// a 404, as the game route answers an unknown game: `CLIP_VIEW_GAME_PK_MAX` is that `integer` top, the bound every
+			// game id column has, not anything of clip views'.
 			const gamePk = Number(params.gamePk);
 			const repo = ctx.ingest.pitchTypes;
 			if (!repo || gamePk > CLIP_VIEW_GAME_PK_MAX) return notFound();
-			const answer = await readGamePitchTypes(repo, gamePk, ctx.ingest.now?.() ?? new Date());
+			const now = ctx.ingest.now?.() ?? new Date();
+			const answer = await readGamePitchTypes(repo, gamePk, now);
 			if (!answer) return notFound();
 			const response = sendJson(200, "GET /api/v1/games/:gamePk/pitch-types", answer.body);
-			response.headers.set("Cache-Control", answer.lifetime === "settled" ? PLAYER_DAILY_FIGURES_CACHE_CONTROL : PITCH_TYPES_PENDING_CACHE_CONTROL);
+			response.headers.set("Cache-Control", answer.lifetime === "settled" ? PLAYER_DAILY_FIGURES_CACHE_CONTROL
+				: answer.lifetime === "pending" ? PITCH_TYPES_PENDING_CACHE_CONTROL
+					: edgeCacheControl({
+						windowMode: "cache",
+						lastChangedAt: answer.lifetime.changedAt,
+					}, now, PITCH_TYPES_CACHE_LIFETIME_LADDER));
 			return response;
 		},
 	},

@@ -2,7 +2,8 @@ import {
 	describe, expect, it,
 } from "vitest";
 import {
-	CACHE_LIFETIME_CAP_MS, CACHE_LIFETIME_FLOOR_MS, CACHE_LIFETIME_LADDER, cacheLifetimeMs, STANDINGS_CACHE_LIFETIME_CAP_MS, STANDINGS_CACHE_LIFETIME_LADDER,
+	CACHE_LIFETIME_CAP_MS, CACHE_LIFETIME_FLOOR_MS, CACHE_LIFETIME_LADDER, cacheLifetimeMs, PITCH_TYPES_CACHE_LIFETIME_LADDER, STANDINGS_CACHE_LIFETIME_CAP_MS,
+	STANDINGS_CACHE_LIFETIME_LADDER,
 } from "./cache-lifetime.js";
 
 const MINUTE = 60 * 1000;
@@ -92,5 +93,17 @@ describe("cacheLifetimeMs with STANDINGS_CACHE_LIFETIME_LADDER (S139)", () =>
 	it("with no ladder given, past 7 days is still ADR-021's 48-hour cap (games and schedules)", () =>
 	{
 		expect(cacheLifetimeMs(8 * DAY_MS)).toBe(CACHE_LIFETIME_CAP_MS);
+	});
+});
+
+describe("cacheLifetimeMs with PITCH_TYPES_CACHE_LIFETIME_LADDER (S230 AC 6)", () =>
+{
+	it("S230 AC 6: follows ADR-021's ladder up to a day, and never past it, the settled answer's lifetime", () =>
+	{
+		expect(cacheLifetimeMs(0, PITCH_TYPES_CACHE_LIFETIME_LADDER)).toBe(CACHE_LIFETIME_FLOOR_MS);
+		expect(cacheLifetimeMs(3 * HOUR, PITCH_TYPES_CACHE_LIFETIME_LADDER)).toBe(cacheLifetimeMs(3 * HOUR));
+		expect(cacheLifetimeMs(30 * HOUR, PITCH_TYPES_CACHE_LIFETIME_LADDER)).toBe(24 * HOUR);
+		expect(cacheLifetimeMs(30 * 24 * HOUR, PITCH_TYPES_CACHE_LIFETIME_LADDER)).toBe(24 * HOUR);
+		expect(Math.max(...PITCH_TYPES_CACHE_LIFETIME_LADDER.map((step) => step.lifetimeMs))).toBe(24 * HOUR);
 	});
 });

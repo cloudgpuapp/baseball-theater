@@ -1113,7 +1113,7 @@
 			},
 			"PitchTypeRates": {
 				"additionalProperties": false,
-				"description": "The rates served beside a pitch type's counts (S230 AC 6), each a fraction (0 to 1; a view multiplies a percentage by 100), null when its denominator is 0: usage (the type's pitches over the player's pitches in that role with a type that is a pitch choice,  {@link  NOT_PITCH_CHOICES }  left out; null for those types themselves), batting average (hits over at-bats), slugging (total bases over at-bats), whiff rate (whiffs over swings), strikeout rate (strikeouts over plate appearances), put-away rate (put-aways over two-strike pitches) and hard-hit rate (hard-hit over batted balls).",
+				"description": "The rates served beside a pitch type's counts (S230 AC 6), each a fraction (0 to 1; a view multiplies a percentage by 100), null when its denominator is 0: usage (the type's pitches over the player's pitches in that role with a type that is a pitch choice, `none`, intentional balls `IN` and pitchouts `PO` left out; null for those types themselves), batting average (hits over at-bats), slugging (total bases over at-bats), whiff rate (whiffs over swings), strikeout rate (strikeouts over plate appearances), put-away rate (put-aways over two-strike pitches) and hard-hit rate (hard-hit over batted balls).",
 				"properties": {
 					"battingAverage": { "type": ["number", "null"] },
 					"hardHitRate": { "type": ["number", "null"] },
