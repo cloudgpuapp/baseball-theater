@@ -18,6 +18,7 @@ import {
 import {
 	afterEach, describe, expect, it, vi,
 } from "vitest";
+import type { GamePlayMetrics } from "@bt/domain";
 import { DEFAULT_SETTINGS, inningLabel } from "@bt/domain";
 import type { GamePayload } from "../../api/game.js";
 import { writeGame } from "../../api/game.js";
@@ -29,6 +30,18 @@ import { jsonResponse } from "../../test/jsonResponse.js";
 import { createRenderCounter } from "../../test/renderCount.js";
 
 const FIXTURES = join(dirname(fileURLToPath(import.meta.url)), "../../../../fixtures");
+
+/** S93's play metrics for the at-bats the live moment has played: the win-probability chart's line (S268's tests). */
+function withMetrics(game: GamePayload): GamePayload
+{
+	const metrics: GamePlayMetrics = JSON.parse(readFileSync(join(FIXTURES, "game-823823.json"), "utf8")).playMetrics;
+	return {
+		...game,
+		playMetrics: {
+			atBats: metrics.atBats.filter((m) => m.atBatIndex < game.plays.length),
+		},
+	};
+}
 
 function fixture(): GamePayload
 {
@@ -42,9 +55,9 @@ function fixture(): GamePayload
 }
 
 /** Renders `/game/823823/live` at a pairing and returns the Live tab panel. */
-async function livePanel(variant: LayoutVariant = "mobile", client = createQueryClient()): Promise<HTMLElement>
+async function livePanel(variant: LayoutVariant = "mobile", client = createQueryClient(), game = fixture()): Promise<HTMLElement>
 {
-	vi.stubGlobal("fetch", vi.fn(() => Promise.resolve(jsonResponse(fixture()))));
+	vi.stubGlobal("fetch", vi.fn(() => Promise.resolve(jsonResponse(game))));
 	render(
 		<MantineProvider>
 			<QueryClientProvider client={client}>
@@ -181,21 +194,19 @@ describe("the Live pitch theater (S64)", () =>
 	});
 
 	// S64's grid test and its "status sits beside the zone" (the `live-top` row that held the cards, zone, status
-	// and chart), rewritten for game-rooms A9 (S204): the detail is label and value rows at every pairing, and until
-	// S268 places them in the pitch view's columns the status card and chart sit in a row above the split pitch view.
-	it("sequence: at medium and desktop the detail is label and value rows, not a grid, and the status sits above the split pitch view (variant)", async () =>
+	// and chart), rewritten for game-rooms A9 (S204, then S268): the detail is label and value rows at every pairing,
+	// and the status card heads the split pitch view's right column.
+	it("sequence: at medium and desktop the detail is label and value rows, not a grid, and the status heads the split pitch view's right column (variant)", async () =>
 	{
 		for (const variant of ["medium", "desktop"] as const)
 		{
 			const panel = await livePanel(variant);
 			const detail = within(panel).getByTestId("pitch-detail");
 			expect(detail).toHaveTextContent(/^Spin rate.*Break.*Release point.*Zone.*Result detail/);
-			const top = within(panel).getByTestId("live-top");
 			const view = within(panel).getByTestId("pitch-view");
-			expect(within(top).getByTestId("live-status")).toBeInTheDocument();
-			expect(within(top).queryByTestId("live-zone")).toBeNull();
-			expect(top.compareDocumentPosition(view) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 			expect(view).toHaveAttribute("data-layout", "split");
+			expect(within(panel).queryByTestId("live-top")).toBeNull();
+			expect(within(view).getByTestId("pitch-view-right").firstElementChild).toBe(within(panel).getByTestId("live-status"));
 			expect(within(view).getByTestId("live-zone")).toBeInTheDocument();
 			cleanup();
 		}
@@ -383,6 +394,68 @@ describe("the Live pitch theater (S64)", () =>
 		await waitFor(() => expect(counter.count()).toBeGreaterThan(0));
 		await act(async () => new Promise((resolve) => setTimeout(resolve, 50)));
 		expect(counter.count()).toBe(2);
+	});
+});
+
+/**
+ * S268: at medium and desktop the Live room passes its win-probability chart and status card into the pitch view's
+ * two slots (game-rooms A9, ## Rules, **The Live room**): the chart first in the left column, above the cards, and
+ * the status card first in the right, above the pitch list. jsdom does no layout, so the one height and the
+ * columns' widths are measured by `e2e/flows/live-cards.spec.ts`; this reads where each card sits and that
+ * neither card sets a size of its own.
+ */
+describe("S268: Live's cards in the pitch view (game-rooms A9)", () =>
+{
+	it("S268 AC 1 Live: at medium and desktop the chart heads the left column and the status card the right; mobile keeps its status row and no chart", async () =>
+	{
+		for (const variant of ["medium", "desktop"] as const)
+		{
+			const panel = await livePanel(variant, createQueryClient(), withMetrics(fixture()));
+			const left = within(panel).getByTestId("pitch-view-left");
+			const right = within(panel).getByTestId("pitch-view-right");
+			const chart = within(panel).getByTestId("win-probability");
+			const status = within(panel).getByTestId("live-status");
+			expect(chart.parentElement).toBe(left);
+			expect(left.firstElementChild).toBe(chart);
+			expect(chart.compareDocumentPosition(within(left).getByTestId("matchup-cards")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+			expect(status.parentElement).toBe(right);
+			expect(right.firstElementChild).toBe(status);
+			expect(status.compareDocumentPosition(within(right).getByRole("list", {
+				name: "Pitch sequence",
+			})) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+			cleanup();
+		}
+		const mobile = await livePanel("mobile", createQueryClient(), withMetrics(fixture()));
+		expect(within(mobile).queryByTestId("win-probability")).toBeNull();
+		expect(within(mobile).getByTestId("pitch-view").contains(within(mobile).getByTestId("live-status"))).toBe(false);
+	});
+
+	it("S268 AC 2: the status card sets no height or width of its own, nor does the chart card: the row and the column size them", async () =>
+	{
+		for (const variant of ["medium", "desktop"] as const)
+		{
+			const panel = await livePanel(variant, createQueryClient(), withMetrics(fixture()));
+			for (const card of [within(panel).getByTestId("live-status"), within(panel).getByTestId("win-probability")])
+			{
+				for (const property of ["height", "min-height", "max-height", "width"]) expect(card.style.getPropertyValue(property), `${card.dataset.testid}'s ${property}`).toBe("");
+				expect(card.getAttribute("style") ?? "").not.toMatch(/(^|[;\s])(height|width)\s*:/);
+			}
+			cleanup();
+		}
+	});
+
+	it("S268 AC 4: with no play metrics there is no chart: the left column starts with the pitcher and batter cards, and the status card still heads the right", async () =>
+	{
+		for (const variant of ["medium", "desktop"] as const)
+		{
+			const panel = await livePanel(variant);
+			expect(within(panel).queryByTestId("win-probability")).toBeNull();
+			const left = within(panel).getByTestId("pitch-view-left");
+			const first = left.firstElementChild as HTMLElement;
+			expect(first.firstElementChild).toBe(within(left).getByTestId("matchup-cards"));
+			expect(within(panel).getByTestId("pitch-view-right").firstElementChild).toBe(within(panel).getByTestId("live-status"));
+			cleanup();
+		}
 	});
 });
 

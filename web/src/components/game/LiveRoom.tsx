@@ -1,4 +1,5 @@
 import type { AtBat } from "@bt/domain";
+import { winProbabilitySeries } from "@bt/domain";
 import {
 	Box, Group, Stack, Text,
 } from "@mantine/core";
@@ -41,12 +42,14 @@ type LiveChoice = { kind: "newest" } | { kind: "closed" } | { kind: "older";
  * stacked at mobile and split at medium and desktop as in Plays (owner, 2026-11-29: "Same layout as Plays
  * (Recommended)"). The newest pitch stays open, the others dimmed, by `LiveChoice`'s rules. Mobile puts the
  * status row and the matchup line above the pitch view, and no heading over the list (A9's
- * `live-newpitch-mobile`). Medium and desktop put the status card, then the Win probability card (S106; owner,
- * 2026-10-30: "Bring back win probability charts"; none at mobile, as the frame draws none), in a row above the
- * pitch view, wrapping when the room is narrow: an interim until S268 places them in the pitch view's columns
- * (A9), never a third column beside the split. A game with no plays yet shows the status alone. With Hide Scores
- * on the status masks the score and an in-play pitch reads "IN PLAY"; the result line and the batter's line stay
- * (S75).
+ * `live-newpitch-mobile`). Medium and desktop pass the Win probability card (S106; owner, 2026-10-30: "Bring back
+ * win probability charts"; none at mobile, as the frame draws none) and the status card into the pitch view's two
+ * slots, the chart atop the left column and the status card atop the right, one height (A9's `live-newpitch-medium`
+ * and `-desktop`; S268). A game with no play metrics has no chart, so the slot is left empty and the left column
+ * starts with the cards (owner, 2026-11-29, A9-Q13: "Cards move up (Recommended)"). A game with no plays yet shows
+ * the status alone, at mobile its row and at medium and desktop its card at the room's right, 320px, where the
+ * right column would start. With Hide Scores on the status masks the score, the chart reads "–", and an in-play
+ * pitch reads "IN PLAY"; the result line and the batter's line stay (S75).
  */
 export function LiveRoom({ game, variant }: { game: GamePayload;
 	variant: LayoutVariant; })
@@ -75,7 +78,14 @@ export function LiveRoom({ game, variant }: { game: GamePayload;
 		if (latest !== null && mode === "newest") setArrivals(arrivals + 1);
 	}
 	const status = <LiveStatus game={game} variant={variant} />;
-	if (!atBat) return status;
+	if (!atBat)
+	{
+		return variant === "mobile" ? status : (
+			<Group justify="flex-end">
+				<Box w={320}>{status}</Box>
+			</Group>
+		);
+	}
 
 	// Closing the open pitch closes them all; opening the newest is the default again; any other is the reader's.
 	const choose = (pitch: number | null) => setChoice(pitch === null
@@ -91,6 +101,7 @@ export function LiveRoom({ game, variant }: { game: GamePayload;
 				atBat: atBat.about.atBatIndex,
 				pitch,
 			});
+	const split = variant !== "mobile";
 	const view = (
 		<PitchView
 			plays={game.plays}
@@ -101,29 +112,19 @@ export function LiveRoom({ game, variant }: { game: GamePayload;
 			headshots
 			arrivals={arrivals}
 			scoresHidden={scoresHidden}
+			winProbability={split && winProbabilitySeries(game).currentPercent != null ? <WinProbabilityCard game={game} scoresHidden={scoresHidden} /> : undefined}
+			liveStatus={split ? status : undefined}
 		/>
 	);
 
-	if (variant === "mobile")
-	{
-		return (
-			<Stack gap={16}>
-				{status}
-				<Box data-testid="matchup-line">
-					<Text fz={15} fw={700}>{matchupTitle(atBat)}</Text>
-					{atBat.result.description ? <Text fz={13}>Result: {atBat.result.description}</Text> : null}
-				</Box>
-				{view}
-			</Stack>
-		);
-	}
-
+	if (split) return view;
 	return (
 		<Stack gap={16}>
-			<Group align="flex-start" gap={16} data-testid="live-top">
-				{status}
-				<WinProbabilityCard game={game} scoresHidden={scoresHidden} />
-			</Group>
+			{status}
+			<Box data-testid="matchup-line">
+				<Text fz={15} fw={700}>{matchupTitle(atBat)}</Text>
+				{atBat.result.description ? <Text fz={13}>Result: {atBat.result.description}</Text> : null}
+			</Box>
 			{view}
 		</Stack>
 	);
