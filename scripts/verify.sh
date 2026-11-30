@@ -66,7 +66,9 @@ fi
 # graph's in the worktree's git directory, never a file of the tree, so the stamp's manifests still match. The full
 # gate alone decides: neither's exit reaches $status or stamp_end. The shadow never calls pnpm verify, runs with
 # BT_VERIFY_FULL unset, inside this gate's hold on the verify lock; never under GitHub Actions (CI is unchanged), and
-# BT_VERIFY_SHADOW=0 turns it off (the back-out).
+# BT_VERIFY_SHADOW=0 turns it off (the back-out). A precise gate still running after 15 minutes (BT_VERIFY_SHADOW_TIMEOUT
+# seconds) is killed and recorded as timed out, so the full graph still starts; the killed child is pnpm, so turbo,
+# its tasks and any Vitest workers keep running as orphans until they finish.
 shadow_begin() {
 	if [ "${BT_VERIFY_SHADOW:-1}" = 0 ]; then
 		echo "pnpm verify: shadow gate off (BT_VERIFY_SHADOW=0)"

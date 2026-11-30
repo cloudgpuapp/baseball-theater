@@ -6,7 +6,7 @@
  * safety, not just the functions.
  */
 import {
-	execFileSync, spawnSync, type SpawnSyncReturns,
+	execFileSync, spawnSync, type SpawnSyncOptionsWithStringEncoding, type SpawnSyncReturns,
 } from "node:child_process";
 import {
 	appendFileSync, chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync,
@@ -16,7 +16,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
-	afterEach, describe, expect, it,
+	afterEach, describe, expect, it, vi,
 } from "vitest";
 import {
 	makeRunEvent, RunError, type RunJournal,
@@ -30,8 +30,8 @@ import {
 } from "./shadow-result.ts";
 import { type Unit, readTurbo } from "./verify-plan.ts";
 import {
-	countTestFiles, describePlan, failingTestFiles, fullFailures, gitDir, main, missedBy, precisePlan, preciseEnv, readShadowLog, ROOT_TASKS, runPrecise, selectionOf, SHADOW_LOG,
-	shadowBegin, shadowEnd, shadowReport, shadowResult, shadowRows, type ShadowIo,
+	countTestFiles, describePlan, failingTestFiles, fullFailures, gitDir, ioWith, main, missedBy, precisePlan, preciseEnv, preciseTimeoutMs, readShadowLog, ROOT_TASKS, runPrecise,
+	selectionOf, SHADOW_LOG, shadowBegin, shadowEnd, shadowReport, shadowResult, shadowRows, type ShadowIo,
 } from "./verify-shadow.ts";
 import { stampPath, stampSkip } from "./verify-stamp.ts";
 
@@ -201,9 +201,10 @@ describe("S226 AC 2: the precise gate's selection", () =>
 			BT_VERIFY_FULL: "1",
 			BT_VITEST_MAX_WORKERS: "50%",
 		}, io, (t) => out.push(t));
+		// The fake clock moves 1 s a reading: the start, one before each of the four parts, the end.
 		expect(r).toEqual({
 			exit: 1,
-			ms: 1000,
+			ms: 5000,
 			failed: ["turbo", "web"],
 			testFiles: 6,
 		});
@@ -323,7 +324,7 @@ describe("S226 AC 3: shadow mode at the finishing gate", () =>
 			"//#format:md: selected",
 			"@bt/web#build: not in the precise gate",
 		]);
-		expect(missedBy([], selection)).toEqual(["the full gate's failing tasks were not recorded (no Turborepo run summary)"]);
+		expect(missedBy([], selection)).toEqual(["the full gate's failing tasks were not recorded (no readable Turborepo run summary)"]);
 		expect(missedBy([{
 			task: "//#dup:check",
 			files: [],
@@ -390,6 +391,31 @@ describe("S226 AC 3: shadow mode at the finishing gate", () =>
 			miss: false,
 			missed: ["turbo", "pkg"],
 		});
+	});
+
+	it("S226 AC 3: a hanging precise gate is stopped at its time limit, and the full gate still runs and decides", () =>
+	{
+		const root = shadowRepo();
+		const started = Date.now();
+		// On a shadow with no time limit this run would block until the spawn's own 20 s timeout (status null).
+		const run = runVerify(root, ["--all"], {
+			FAKE_PRECISE_HANG: "1",
+			BT_VERIFY_SHADOW_TIMEOUT: "2",
+		}, 20_000);
+		expect(run.status, run.stdout).toBe(0);
+		expect(Date.now() - started).toBeLessThan(20_000);
+		expect(stampSkip(root).skip).toBe(true);
+		expect(readShadowLog(root)).toMatchObject([{
+			precise: {
+				exit: 1,
+				failed: ["turbo (timed out)", "pkg (not run: the precise gate's 2 s ran out)"],
+			},
+			full: {
+				exit: 0,
+			},
+			disagreement: true,
+			missed: ["turbo (timed out)", "pkg (not run: the precise gate's 2 s ran out)"],
+		}]);
 	});
 
 	it("S226 AC 3: a shadow run started with BT_VERIFY_FULL=1 leaves the stamp", () =>
@@ -513,6 +539,25 @@ describe("S226 AC 4: every shadow result is kept", () =>
 		expect(readShadowLog(lone)).toEqual([]);
 	});
 
+	it("S226 AC 4: a failed gate whose run summary can't be read still records its result", () =>
+	{
+		const root = shadowRepo();
+		const failed = runVerify(root, ["--all"], {
+			FAKE_STATUS: "1",
+			FAKE_SUMMARY: "corrupt",
+		});
+		expect(failed.status).toBe(1);
+		expect(failed.stdout).not.toContain("was not recorded");
+		expect(readShadowLog(root)).toMatchObject([{
+			miss: true,
+			full: {
+				exit: 1,
+				failed: [],
+			},
+			missed: ["the full gate's failing tasks were not recorded (no readable Turborepo run summary)"],
+		}]);
+	});
+
 	it("S226 AC 4: the shadow run event, logged under /run-backlog", () =>
 	{
 		const r = result();
@@ -563,6 +608,19 @@ describe("S226 AC 4: every shadow result is kept", () =>
 		const journal = JSON.parse(readFileSync(join(root, ".run/run.json"), "utf8")) as RunJournal;
 		expect(journal.events.map((e) => [e.kind, e.id, e.shadow?.item])).toEqual([["shadow", "S9", "S9"]]);
 		expect(journal.events[0]!.shadow).toEqual(readShadowLog(root)[0]);
+
+		// From a linked worktree the run is found in the main checkout's .run/ (the git common directory's parent).
+		const wt = join(root, "..", `${root.split("/").pop()}-wt`);
+		temps.push(wt);
+		git(root, "worktree", "add", "-q", "-b", "bug/B12", wt);
+		cpSync(join(root, ".bin"), join(wt, ".bin"), {
+			recursive: true,
+		});
+		expect(runVerify(wt, ["--all"]).status).toBe(0);
+		const after = JSON.parse(readFileSync(join(root, ".run/run.json"), "utf8")) as RunJournal;
+		expect(after.events.map((e) => [e.kind, e.id, e.shadow?.item])).toEqual([["shadow", "S9", "S9"], ["shadow", "B12", "B12"]]);
+		expect(after.events[1]!.shadow).toEqual(readShadowLog(wt)[0]);
+		expect(existsSync(join(wt, ".run"))).toBe(false);
 	});
 
 	it("S226 AC 4: the run entry's Shadow gate rows", () =>
@@ -601,15 +659,38 @@ describe("S226 AC 4: every shadow result is kept", () =>
 				{
 					kind: "shadow",
 					id: "B12",
-					shadow: b,
+					// A pull request the event claims is never taken: only the run's own pr-open gives one.
+					shadow: {
+						...b,
+						pullRequest: 1,
+					},
 					at: "2026-11-30T11:00:01.000Z",
 				},
 			],
 		};
-		const summary = summarizeRun(journal, {}, {
+		// S9 opened a pull request in the run, so its result carries it (counting S9 toward the trial); B12 opened none.
+		const withPr: RunJournal = {
+			...journal,
+			events: [...journal.events, {
+				kind: "pr-open",
+				id: "S9",
+				pr: 900,
+				at: "2026-11-30T10:30:00.000Z",
+			}],
+		};
+		const summary = summarizeRun(withPr, {}, {
 			abandoned: false,
 		});
-		expect(summary.shadows).toEqual([a, b]);
+		const aPr = {
+			...a,
+			pullRequest: 900,
+		};
+		expect(summary.shadows).toEqual([aPr, b]);
+		expect(parseShadowResult(aPr)).toEqual(aPr);
+		expect(parseShadowResult({
+			...a,
+			pullRequest: "900",
+		})).toBeUndefined();
 		// A shadow records a gate, not a step: it neither plans the bug nor moves the story's state.
 		expect(runProgress(journal)).toMatchObject({
 			planned: ["S9"],
@@ -620,9 +701,9 @@ describe("S226 AC 4: every shadow result is kept", () =>
 			stamp: "2026-11-30T12:00:00Z",
 			head: "`abc1234`",
 		});
-		expect(entry).toContain(`${shadowRow(a)}\n${shadowRow(b)}\n`);
+		expect(entry).toContain(`${shadowRow(aPr)}\n${shadowRow(b)}\n`);
 		expect(entry).toContain("**disagreement**: the precise gate failed in web");
-		expect(parseFragment(entry, "audit/2026-11-30/20261130T120000Z-R20261130T090000Z-run.md").shadowGates).toEqual([a, b]);
+		expect(parseFragment(entry, "audit/2026-11-30/20261130T120000Z-R20261130T090000Z-run.md").shadowGates).toEqual([aPr, b]);
 		// A row's record survives a `|` or a backtick in a file name, and a row that isn't one is skipped.
 		const odd = result({
 			missed: ["@bt/web#test: not selected (failing: a|b`c.test.ts)"],
@@ -745,6 +826,178 @@ describe("verify-shadow.ts, in process", () =>
 		write(root, ".turbo/runs/empty.json", "{}");
 		utimesSync(join(root, ".turbo/runs/empty.json"), new Date(since + 2000), new Date(since + 2000));
 		expect(fullFailures(root, since)).toEqual([]);
+		// A summary gone between the listing and its stat (a dangling link here) is passed over.
+		symlinkSync(join(root, "nowhere.json"), join(root, ".turbo/runs/gone.json"));
+		expect(fullFailures(root, since)).toEqual([]);
+		// A newest summary cut short, or a runs "folder" that is a file, leaves the failures unrecorded, never a throw.
+		write(root, ".turbo/runs/cut.json", "{\"tasks\":[");
+		utimesSync(join(root, ".turbo/runs/cut.json"), new Date(since + 3000), new Date(since + 3000));
+		expect(fullFailures(root, since)).toBeUndefined();
+		const flat = realpathSync(mkdtempSync(join(tmpdir(), "bt-shadow-runsfile-")));
+		temps.push(flat);
+		write(flat, ".turbo/runs", "not a folder");
+		expect(fullFailures(flat, 0)).toBeUndefined();
+	});
+
+	it("stops the precise gate at its time limit: the part that ran past it timed out, the rest not run", () =>
+	{
+		// Turbo, then web's related tests, the backlog tool's suite and the law tests' (see AC 2's in-process case).
+		const p = precisePlan(["web/src/components/Card.tsx", "scripts/backlog-vault/claims.ts"], UNITS, TURBO);
+		let t = 0;
+		const timeouts: (number | undefined)[] = [];
+		const clocked = (turbo: { ms: number;
+			timedOut: boolean }): ShadowIo => ({
+			run: (_cmd, args, opts) =>
+			{
+				timeouts.push(opts.timeoutMs);
+				const isTurbo = args.includes("turbo");
+				t += isTurbo ? turbo.ms : 1000;
+				return {
+					status: isTurbo && turbo.timedOut ? 1 : 0,
+					output: isTurbo ? "" : " Test Files  1 passed (1)\n",
+					timedOut: isTurbo && turbo.timedOut,
+				};
+			},
+			now: () => t,
+			log: () => undefined,
+		});
+		// Turbo hangs to the limit: it timed out, and at now === deadline nothing else starts (a 0 timeout would mean none).
+		expect(runPrecise("/repo", p, {
+			BT_VERIFY_SHADOW_TIMEOUT: "5",
+		}, clocked({
+			ms: 5000,
+			timedOut: true,
+		}), () => undefined)).toEqual({
+			exit: 1,
+			ms: 5000,
+			failed: ["turbo (timed out)", "web (not run: the precise gate's 5 s ran out)", "scripts/backlog-vault (not run: the precise gate's 5 s ran out)", "scripts/laws (not run: the precise gate's 5 s ran out)"],
+			testFiles: 0,
+		});
+		expect(timeouts).toEqual([5000]);
+		// Within the limit each part gets what is left of it, a positive whole number of ms.
+		t = 0;
+		timeouts.length = 0;
+		expect(runPrecise("/repo", p, {
+			BT_VERIFY_SHADOW_TIMEOUT: "5",
+		}, clocked({
+			ms: 1500.5,
+			timedOut: false,
+		}), () => undefined)).toMatchObject({
+			exit: 0,
+			failed: [],
+			testFiles: 3,
+		});
+		expect(timeouts).toEqual([5000, 3500, 2500, 1500]);
+		expect([undefined, "", "0", "x", "-3", "1.5"].map((v) => preciseTimeoutMs(v === undefined ? {} : {
+			BT_VERIFY_SHADOW_TIMEOUT: v,
+		}))).toEqual(Array(6).fill(900_000));
+		expect(preciseTimeoutMs({
+			BT_VERIFY_SHADOW_TIMEOUT: "7",
+		})).toBe(7000);
+	});
+
+	it("runs its commands through spawnSync, killing one at its timeout", () =>
+	{
+		const seen: SpawnSyncOptionsWithStringEncoding[] = [];
+		const answering = (answer: Partial<SpawnSyncReturns<string>>) => ioWith((_cmd, _args, opts) =>
+		{
+			seen.push(opts);
+			return answer as SpawnSyncReturns<string>;
+		});
+		const killed = answering({
+			status: null,
+			signal: "SIGKILL",
+			stdout: "partial",
+			stderr: "",
+			error: Object.assign(new Error("spawnSync pnpm ETIMEDOUT"), {
+				code: "ETIMEDOUT",
+			}),
+		});
+		expect(killed.run("pnpm", ["exec", "turbo"], {
+			cwd: "/r",
+			env: {},
+			timeoutMs: 1000,
+		})).toEqual({
+			status: 1,
+			output: "partial",
+			timedOut: true,
+		});
+		expect(seen[0]).toMatchObject({
+			cwd: "/r",
+			stdio: "pipe",
+			timeout: 1000,
+			killSignal: "SIGKILL",
+		});
+		const plain = answering({
+			status: 3,
+		});
+		expect(plain.run("bash", ["lock"], {
+			cwd: "/r",
+			env: {},
+			inherit: true,
+		})).toEqual({
+			status: 3,
+			output: "",
+			timedOut: false,
+		});
+		expect(seen[1]!.stdio).toBe("inherit");
+		expect(seen[1]).not.toHaveProperty("timeout");
+		expect(seen[1]).not.toHaveProperty("killSignal");
+		expect(Math.abs(plain.now() - Date.now())).toBeLessThan(1000);
+		const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+		plain.log("a line");
+		expect(log).toHaveBeenCalledWith("a line");
+		log.mockRestore();
+	});
+
+	it("never fails the gate once called rightly: what goes wrong is said, and begin and end exit 0", () =>
+	{
+		const dir = realpathSync(mkdtempSync(join(tmpdir(), "bt-shadow-throws-")));
+		temps.push(dir);
+		write(dir, "bad.json", "{");
+		const io = fakeIo();
+		expect(main(["end", join(dir, "bad.json"), "1", "0"], io)).toBe(0);
+		expect(main(["begin", join(dir, "missing", "out")], io)).toBe(0);
+		expect(io.lines[0]).toBe("pnpm verify: the shadow gate's record could not be read; nothing recorded");
+		expect(io.lines[1]).toMatch(/^pnpm verify: the shadow gate failed \(ENOENT[^)]*\); the full gate alone decides$/);
+		// A wrong call still exits 2.
+		expect(main(["end", join(dir, "bad.json"), "x", "0"], io)).toBe(2);
+		expect(io.lines).toHaveLength(2);
+		// A log it can't append to is said; the result is still returned (and its event still logged).
+		const root = shadowRepo();
+		const out = join(root, "..", `${root.split("/").pop()}.out`);
+		temps.push(out);
+		shadowBegin(root, out, {}, fakeIo());
+		mkdirSync(join(gitDir(root), SHADOW_LOG));
+		const blocked = fakeIo();
+		expect(shadowEnd(root, out, 0, 0, {}, blocked)?.item).toBe("S9");
+		expect(blocked.lines[0]).toMatch(/^pnpm verify: the shadow result was not written to bt-verify-shadow\.jsonl: EISDIR/);
+		expect(blocked.lines[1]).toMatch(/^pnpm verify: shadow gate recorded: /);
+	});
+
+	it("run alone, the precise gate queues for the verify lock, and not when the gate already holds it", () =>
+	{
+		const root = shadowRepo();
+		const argv = join(root, "..", `${root.split("/").pop()}.argv`);
+		temps.push(argv);
+		write(root, "scripts/with-verify-lock.sh", `#!/usr/bin/env bash\nprintf '%s\\n' "$*" >>${JSON.stringify(argv)}\nexec "$@"\n`);
+		git(root, "add", "-A");
+		git(root, "commit", "-q", "-m", "a lock stand-in");
+		const precise = (extra: Record<string, string>) => spawnSync("node", ["scripts/backlog-vault/verify-shadow.ts", "precise"], {
+			cwd: root,
+			encoding: "utf8",
+			env: fakeEnv(root, extra),
+		});
+		const queued = precise({});
+		expect(queued.status, queued.stderr).toBe(0);
+		expect(queued.stdout).toContain("precise gate: passed");
+		expect(readFileSync(argv, "utf8")).toBe(`node ${join(VAULT, "verify-shadow.ts")} precise --in-lock\n`);
+		const held = precise({
+			BT_VERIFY_LOCK_HELD: "1",
+		});
+		expect(held.status, held.stderr).toBe(0);
+		expect(held.stdout).toContain("precise gate: passed");
+		expect(readFileSync(argv, "utf8").split("\n").filter(Boolean)).toHaveLength(1);
 	});
 
 	it("logs the item's shadow event when a run is open, and says so when the journal refuses it", () =>
@@ -758,7 +1011,7 @@ describe("verify-shadow.ts, in process", () =>
 		const io = fakeIo(() => 1, "run S9 is interrupted");
 		const r = shadowEnd(root, out, 1, 0, {}, io);
 		expect(r?.miss).toBe(true);
-		expect(r?.missed).toEqual(["the full gate's failing tasks were not recorded (no Turborepo run summary)"]);
+		expect(r?.missed).toEqual(["the full gate's failing tasks were not recorded (no readable Turborepo run summary)"]);
 		expect(io.calls).toHaveLength(1);
 		expect(io.calls[0]).toMatch(/^node \S+claims\.ts run event shadow S9 --root \S+ --result \{/);
 		expect(io.lines.at(-1)).toBe("pnpm verify: the shadow event was not logged in the run journal: run S9 is interrupted");
@@ -854,6 +1107,19 @@ describe("S226 AC 5: the trial's report", () =>
 			disagreement: true,
 			missed: ["turbo"],
 		});
+		const b13 = result({
+			item: "B13",
+			at: "2026-11-30T13:30:00.000Z",
+			precise: {
+				...result().precise,
+				ms: 30_000,
+			},
+			full: {
+				exit: 0,
+				ms: 250_000,
+				failed: [],
+			},
+		});
 		const completed = (id: string, stamp: string, rows: ShadowResult[]) => write(dir, `audit/2026-11-30/${stamp}-${id}-completed.md`, [
 			`## 2026-11-30 — ${id} completed`,
 			"",
@@ -877,12 +1143,27 @@ describe("S226 AC 5: the trial's report", () =>
 			n: 2,
 			c: 2,
 			startedAt: "2026-11-30T09:00:00.000Z",
-			events: [s10, b12].map((r) => ({
-				kind: "shadow",
-				id: r.item!,
-				shadow: r,
-				at: r.at,
-			})),
+			// S10 and B12 opened pull requests in the run; B13 (a passing gate, then parked) opened none.
+			events: [
+				...[s10, b12, b13].map((r) => ({
+					kind: "shadow",
+					id: r.item!,
+					shadow: r,
+					at: r.at,
+				})),
+				{
+					kind: "pr-open",
+					id: "S10",
+					pr: 901,
+					at: "2026-11-30T12:01:00.000Z",
+				},
+				{
+					kind: "pr-open",
+					id: "B12",
+					pr: 902,
+					at: "2026-11-30T13:01:00.000Z",
+				},
+			],
 		}, {}, {
 			abandoned: false,
 		}), {
@@ -896,7 +1177,7 @@ describe("S226 AC 5: the trial's report", () =>
 			"- S9, gate at 2026-11-30T10:00:00.000Z (full gate exit 1): @bt/web#test: related tests only (failing: src/Card.test.tsx)",
 			"Disagreements (the precise gate failed, the full gate passed):",
 			"- B12, gate at 2026-11-30T13:00:00.000Z (full gate exit 0): turbo",
-			"Median time over 4 gates: full gate 315 s, precise gate 45 s",
+			"Median time over 5 gates: full gate 310 s, precise gate 40 s (the precise gate's tests always run, while the full gate replays every task whose inputs an earlier run already passed, so the two partly measure the cache)",
 		].join("\n");
 		expect(shadowReport(readLedger(join(dir, "AUDIT.md")))).toBe(report);
 		const io = fakeIo();
@@ -908,19 +1189,24 @@ describe("S226 AC 5: the trial's report", () =>
 			"Disagreements (the precise gate failed, the full gate passed): none",
 			"Median time: no gate recorded yet",
 		].join("\n"));
-		// Twenty items observed completes the trial: the line says to put it to the owner.
-		const twenty = Array.from({
-			length: 20,
-		}, (_, i) => result({
-			item: `S${i + 1}`,
-		}));
-		expect(shadowReport([{
+		// Twenty items with a pull request completes the trial: the line says to put it to the owner. Twenty whose run
+		// entry names no pull request count toward none.
+		const twenty = (pr: boolean) => shadowReport([{
 			line: 1,
 			date: "2026-11-30",
 			kind: "run",
 			heading: "",
-			shadowGates: twenty,
-		}]).split("\n")[0]).toBe("Shadow trial: 20 of 20 pull requests observed, 0 misses, 0 disagreements; complete: put it to the owner (adopt the precise gate, an ADR-030 rule 8 change, or keep the full gate)");
+			shadowGates: Array.from({
+				length: 20,
+			}, (_, i) => result({
+				item: `S${i + 1}`,
+				...pr ? {
+					pullRequest: 100 + i,
+				} : {},
+			})),
+		}]).split("\n")[0];
+		expect(twenty(true)).toBe("Shadow trial: 20 of 20 pull requests observed, 0 misses, 0 disagreements; complete: put it to the owner (adopt the precise gate, an ADR-030 rule 8 change, or keep the full gate)");
+		expect(twenty(false)).toBe("Shadow trial: 0 of 20 pull requests observed, 0 misses, 0 disagreements");
 		expect(main(["rows"], io)).toBe(2);
 		expect(main(["nonsense"], io)).toBe(2);
 	});
@@ -940,9 +1226,10 @@ function fakeEnv(root: string, extra: Record<string, string> = {}): NodeJS.Proce
  * the real verify.sh, the backlog tool linked in file by file (a linked module resolves its imports from the real
  * folder, and verify-shadow.ts and verify-stamp.ts take the repository from the working directory), a stub
  * verify-plan.ts for verify.sh's own call (the real one's command line reads the real repository), and a fake `pnpm`.
- * The fake answers the precise gate's turbo (`--cache=local:r`) with FAKE_PRECISE_TURBO, its Vitest runs with a
- * "2 test files" summary and FAKE_PRECISE_TESTS, logging BT_VERIFY_FULL to FAKE_ENV_LOG; the full graph with
- * FAKE_STATUS, first writing a Turborepo run summary of a failed `@t/pkg#test` given FAKE_SUMMARY and `--summarize`.
+ * The fake answers the precise gate's turbo (`--cache=local:r`) with FAKE_PRECISE_TURBO (or sleeps a minute given
+ * FAKE_PRECISE_HANG), its Vitest runs with a "2 test files" summary and FAKE_PRECISE_TESTS, logging BT_VERIFY_FULL to
+ * FAKE_ENV_LOG; the full graph with FAKE_STATUS, first writing a Turborepo run summary of a failed `@t/pkg#test` given
+ * FAKE_SUMMARY and `--summarize` (a truncated one given FAKE_SUMMARY=corrupt).
  */
 function shadowRepo(): string
 {
@@ -977,14 +1264,15 @@ function shadowRepo(): string
 	write(root, ".bin/pnpm", [
 		"#!/bin/sh",
 		"case \" $* \" in",
-		"\t*\" --cache=local:r \"*) [ -n \"$FAKE_ENV_LOG\" ] && echo \"turbo BT_VERIFY_FULL=${BT_VERIFY_FULL:-}\" >>\"$FAKE_ENV_LOG\"; exit \"${FAKE_PRECISE_TURBO:-0}\" ;;",
+		"\t*\" --cache=local:r \"*) [ -n \"$FAKE_PRECISE_HANG\" ] && exec sleep 60; [ -n \"$FAKE_ENV_LOG\" ] && echo \"turbo BT_VERIFY_FULL=${BT_VERIFY_FULL:-}\" >>\"$FAKE_ENV_LOG\"; exit \"${FAKE_PRECISE_TURBO:-0}\" ;;",
 		"\t*\" exec vitest \"*) [ -n \"$FAKE_ENV_LOG\" ] && echo \"vitest BT_VERIFY_FULL=${BT_VERIFY_FULL:-}\" >>\"$FAKE_ENV_LOG\"; echo \" Test Files  2 passed (2)\"; exit \"${FAKE_PRECISE_TESTS:-0}\" ;;",
 		"esac",
 		"if [ -n \"$FAKE_SUMMARY\" ]; then",
 		"\tcase \" $* \" in *\" --summarize \"*)",
 		"\t\tmkdir -p .turbo/runs pkg/.turbo",
 		"\t\tprintf ' FAIL  src/a.test.ts > adds\\n' >pkg/.turbo/turbo-test.log",
-		"\t\tprintf '%s' '{\"tasks\":[{\"taskId\":\"@t/pkg#test\",\"logFile\":\"pkg/.turbo/turbo-test.log\",\"execution\":{\"exitCode\":1}},{\"taskId\":\"@t/pkg#lint\",\"execution\":{\"exitCode\":0}}]}' >.turbo/runs/run.json ;;",
+		"\t\tif [ \"$FAKE_SUMMARY\" = corrupt ]; then printf '%s' '{\"tasks\":[' >.turbo/runs/run.json; else",
+		"\t\tprintf '%s' '{\"tasks\":[{\"taskId\":\"@t/pkg#test\",\"logFile\":\"pkg/.turbo/turbo-test.log\",\"execution\":{\"exitCode\":1}},{\"taskId\":\"@t/pkg#lint\",\"execution\":{\"exitCode\":0}}]}' >.turbo/runs/run.json; fi ;;",
 		"\tesac",
 		"fi",
 		"exit \"${FAKE_STATUS:-0}\"",
@@ -1000,13 +1288,15 @@ function shadowRepo(): string
 	return root;
 }
 
-function runVerify(root: string, args: string[], env: Record<string, string> = {}): { status: number | null;
+/** Runs the copied verify.sh in `root`; `timeout` (ms) stops a run that would block the test (status null). */
+function runVerify(root: string, args: string[], env: Record<string, string> = {}, timeout?: number): { status: number | null;
 	stdout: string }
 {
 	const r = spawnSync("bash", ["scripts/verify.sh", ...args], {
 		cwd: root,
 		encoding: "utf8",
 		env: fakeEnv(root, env),
+		timeout,
 	});
 	return {
 		status: r.status,

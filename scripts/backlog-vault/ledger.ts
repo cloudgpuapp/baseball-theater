@@ -135,8 +135,8 @@ export interface LedgerEntry
 	lateTripwireRuns?: string[];
 	/**
 	 * The shadow gate's results an entry records (S226 AC 4): a story completion's `| Shadow gate |` rows (its gates'
-	 * results from the worktree's shadow log) or a run entry's (the run's `shadow` events), read by verify-shadow.ts
-	 * `report`. Absent when the entry has none.
+	 * results from the worktree's shadow log) or a run entry's (the run's `shadow` events, each with the `pullRequest`
+	 * its item opened in the run, if any), read by verify-shadow.ts `report`. Absent when the entry has none.
 	 */
 	shadowGates?: ShadowResult[];
 	/**

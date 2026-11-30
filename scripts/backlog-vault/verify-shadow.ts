@@ -13,7 +13,10 @@
  * tasks read the local cache but never write it (`--cache=local:r`), so running it first never makes the full gate
  * replay what it would have run. What it leaves to the full gate and CI: coverage floors (law L6), builds and the size
  * budget, functions' workerd suite, the orphan run of the law tests a narrowed `pnpm verify` adds for a file in no unit,
- * and any test that reads from disk a file no selection rule names. A miss the trial finds is that evidence.
+ * and any test that reads from disk a file no selection rule names. A miss the trial finds is that evidence. Its parts
+ * share one time limit, 15 minutes unless `BT_VERIFY_SHADOW_TIMEOUT` names another in seconds: a part still running
+ * then is killed and recorded as failed, timed out, so the full gate still starts; the killed child is `pnpm`, so
+ * turbo, its tasks and any Vitest workers keep running as orphans until they finish (ioWith).
  *
  *   node scripts/backlog-vault/verify-shadow.ts precise     run it alone: prints its selection, exits nonzero when a part
  *                                                         fails (it queues for the verify lock unless it holds it)
@@ -26,12 +29,15 @@
  * (shadow-result.ts), appends the result to `bt-verify-shadow.jsonl` in the same git directory (never a file of the
  * tree, so the S222 stamp's manifests match), and, under `/run-backlog` (an open run in the main checkout's `.run/`),
  * logs it as the item's `shadow` event (`claims.ts run event shadow <ID> --result <json>`). Both always exit 0 unless
- * called wrongly. It never calls `pnpm verify` (a full one's `stamp_begin` would remove the gate's stamp): it runs
- * Turborepo and Vitest itself, with `BT_VERIFY_FULL` unset, inside the gate's hold on the verify lock
+ * called wrongly (exit 2): whatever fails once called rightly is said and passed over. It never calls `pnpm verify`
+ * (a full one's `stamp_begin` would remove the gate's stamp): it runs Turborepo and Vitest itself, with
+ * `BT_VERIFY_FULL` unset, inside the gate's hold on the verify lock
  * (`BT_VERIFY_LOCK_HELD`). `rows <ID>` prints the log's results for an item as `Shadow gate` rows, its failed gates'
  * first, for `scripts/audit.sh story`'s completion fragment, so a failed gate's result outlives the fix that follows.
  */
-import { spawnSync } from "node:child_process";
+import {
+	spawnSync, type SpawnSyncOptionsWithStringEncoding, type SpawnSyncReturns,
+} from "node:child_process";
 import {
 	appendFileSync, existsSync, readdirSync, readFileSync, statSync, writeFileSync,
 } from "node:fs";
@@ -133,35 +139,71 @@ export function describePlan(changed: number, p: PrecisePlan): string[]
 	];
 }
 
-/** How the precise gate runs a command: its exit status and its output (stdout and stderr), or streamed with `inherit`. */
+/**
+ * How the precise gate runs a command: its exit status and its output (stdout and stderr), or streamed with `inherit`.
+ * Given `timeoutMs` (a positive whole number), a command still running then is killed and answers `timedOut`.
+ */
 export interface ShadowIo
 {
 	run(cmd: string, args: string[], opts: { cwd: string;
 		env: NodeJS.ProcessEnv;
-		inherit?: boolean }): { status: number;
-		output: string };
+		inherit?: boolean;
+		timeoutMs?: number }): { status: number;
+		output: string;
+		timedOut?: boolean };
 	now(): number;
 	log(line: string): void;
 }
 
-const realIo: ShadowIo = {
-	run(cmd, args, opts)
-	{
-		const r = spawnSync(cmd, args, {
-			cwd: opts.cwd,
-			env: opts.env,
-			encoding: "utf8",
-			maxBuffer: 256 * 1024 * 1024,
-			stdio: opts.inherit ? "inherit" : "pipe",
-		});
-		return {
-			status: r.status ?? 1,
-			output: `${r.stdout ?? ""}${r.stderr ?? ""}`,
-		};
-	},
-	now: () => Date.now(),
-	log: (line) => console.log(line),
-};
+/** The part of `spawnSync` the real io calls, so a test can stand in for it. */
+export type SpawnFn = (cmd: string, args: string[], opts: SpawnSyncOptionsWithStringEncoding) => SpawnSyncReturns<string>;
+
+/**
+ * The real io over `spawn` (node's `spawnSync` unless a test passes another). A timeout kills the direct child with
+ * SIGKILL: `spawnSync` then closes its ends of the child's pipes and waits only for that child, so a child that ignored
+ * SIGTERM can't block it. The children stay in the gate's process group (never detached), so a Ctrl-C or a signal to
+ * a worker's group still reaches them all. The killed child is `pnpm`: turbo, its tasks and any Vitest workers under it
+ * keep running as orphans until they finish. The timeout only keeps the gate from waiting forever; stopping that tree
+ * needs an asynchronous spawn that forwards signals, which the shadow doesn't do.
+ */
+export function ioWith(spawn: SpawnFn): ShadowIo
+{
+	return {
+		run(cmd, args, opts)
+		{
+			const r = spawn(cmd, args, {
+				cwd: opts.cwd,
+				env: opts.env,
+				encoding: "utf8",
+				maxBuffer: 256 * 1024 * 1024,
+				stdio: opts.inherit ? "inherit" : "pipe",
+				...opts.timeoutMs !== undefined ? {
+					timeout: opts.timeoutMs,
+					killSignal: "SIGKILL" as const,
+				} : {},
+			});
+			return {
+				status: r.status ?? 1,
+				output: `${r.stdout ?? ""}${r.stderr ?? ""}`,
+				timedOut: (r.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT",
+			};
+		},
+		now: () => Date.now(),
+		log: (line) => console.log(line),
+	};
+}
+
+const realIo = ioWith(spawnSync);
+
+/** The precise gate's default time limit: 15 minutes, all its parts together (a hang holds the shared verify lock that long). */
+export const PRECISE_TIMEOUT_S = 900;
+
+/** The precise gate's time limit in ms: `BT_VERIFY_SHADOW_TIMEOUT` (whole seconds, above 0), else {@link PRECISE_TIMEOUT_S}. */
+export function preciseTimeoutMs(env: NodeJS.ProcessEnv): number
+{
+	const s = env.BT_VERIFY_SHADOW_TIMEOUT ?? "";
+	return (/^\d+$/.test(s) && Number(s) > 0 ? Number(s) : PRECISE_TIMEOUT_S) * 1000;
+}
 
 /** The environment the precise gate's commands get: the caller's, without `BT_VERIFY_FULL` (a full `pnpm verify` switch). */
 export function preciseEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv
@@ -185,7 +227,10 @@ export function countTestFiles(output: string): number
 /**
  * Runs the precise gate's plan under `root`: one `turbo run lint typecheck <root tasks>` with the plan's filters,
  * reading the cache but never writing it, then each test run's Vitest command (dot reporter, no coverage). Every part
- * runs, so a result names all that failed. `out` takes each command's output.
+ * runs, so a result names all that failed. `out` takes each command's output. All the parts share one time limit
+ * ({@link preciseTimeoutMs}): a part still running at it is killed and recorded as `<part> (timed out)`, and a part
+ * reached after it is not started and is recorded as `<part> (not run: …)`, so a hang never keeps the full gate from
+ * starting (see {@link ioWith} for what a kill leaves running).
  */
 export function runPrecise(root: string, p: PrecisePlan, env: NodeJS.ProcessEnv, io: ShadowIo, out: (text: string) => void): { exit: number;
 	ms: number;
@@ -193,32 +238,43 @@ export function runPrecise(root: string, p: PrecisePlan, env: NodeJS.ProcessEnv,
 	testFiles: number }
 {
 	const start = io.now();
+	const limit = preciseTimeoutMs(env);
+	const deadline = start + limit;
 	const failed: string[] = [];
 	let testFiles = 0;
 	const childEnv = preciseEnv(env);
+	/** Runs one part within what is left of the limit and returns its output, or records it not run (undefined). */
+	const part = (label: string, args: string[], cwd: string): string | undefined =>
+	{
+		// spawnSync reads a timeout of 0 as none, so a part never starts with nothing left.
+		const left = Math.ceil(deadline - io.now());
+		if (left <= 0)
+		{
+			failed.push(`${label} (not run: the precise gate's ${limit / 1000} s ran out)`);
+			return undefined;
+		}
+		const r = io.run("pnpm", args, {
+			cwd,
+			env: childEnv,
+			timeoutMs: left,
+		});
+		out(r.output);
+		if (r.timedOut) failed.push(`${label} (timed out)`);
+		else if (r.status !== 0) failed.push(label);
+		return r.output;
+	};
 	if (p.mode !== "none")
 	{
 		const args = ["exec", "turbo", "run", "lint", "typecheck", ...ROOT_TASKS, ...p.filters.map((f) => `--filter=${f}`), "--cache=local:r", "--concurrency=50%", "--output-logs=errors-only"];
 		out(`precise gate: turbo run lint typecheck ${ROOT_TASKS.join(" ")}${p.filters.map((f) => ` --filter=${f}`).join("")}\n`);
-		const r = io.run("pnpm", args, {
-			cwd: root,
-			env: childEnv,
-		});
-		out(r.output);
-		if (r.status !== 0) failed.push("turbo");
+		part("turbo", args, root);
 	}
 	const workers = env.BT_VITEST_MAX_WORKERS ? [`--maxWorkers=${env.BT_VITEST_MAX_WORKERS}`] : [];
 	for (const run of p.tests)
 	{
 		const c = testCommand(run, root, ["--reporter=dot", ...workers]);
 		out(`precise gate: ${c.label} (${c.mode})\n`);
-		const r = io.run("pnpm", ["exec", ...c.args], {
-			cwd: c.cwd,
-			env: childEnv,
-		});
-		out(r.output);
-		testFiles += countTestFiles(r.output);
-		if (r.status !== 0) failed.push(c.label);
+		testFiles += countTestFiles(part(c.label, ["exec", ...c.args], c.cwd) ?? "");
 	}
 	return {
 		exit: failed.length > 0 ? 1 : 0,
@@ -299,26 +355,46 @@ export function failingTestFiles(log: string): string[]
 
 /**
  * The full graph's failing tasks, from the newest Turborepo run summary (`.turbo/runs/*.json`) written since `since`
- * (epoch ms): each task whose exit code is nonzero, with the failing test files its log names. Empty with no summary.
+ * (epoch ms): each task whose exit code is nonzero, with the failing test files its log names. Empty with no summary;
+ * undefined when the folder or the newest summary can't be read (a truncated file, a summary removed while it looked),
+ * so a failed gate's result is still recorded (AC 4), with its failing tasks not recorded. A summary that vanishes
+ * between the listing and its `stat` is passed over.
  */
-export function fullFailures(root: string, since: number): FullFailure[]
+export function fullFailures(root: string, since: number): FullFailure[] | undefined
 {
 	const dir = join(root, ".turbo", "runs");
 	if (!existsSync(dir)) return [];
-	const newest = readdirSync(dir).filter((f) => f.endsWith(".json")).map((f) => join(dir, f))
-		.filter((f) => statSync(f).mtimeMs >= since).sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs)[0];
-	if (!newest) return [];
-	const summary = JSON.parse(readFileSync(newest, "utf8")) as { tasks?: { taskId: string;
-		logFile?: string;
-		execution?: { exitCode?: number | null } }[] };
-	return (summary.tasks ?? []).filter((t) => typeof t.execution?.exitCode === "number" && t.execution.exitCode !== 0).map((t) =>
+	try
 	{
-		const log = t.logFile ? join(root, t.logFile) : "";
-		return {
-			task: t.taskId,
-			files: log && existsSync(log) ? failingTestFiles(readFileSync(log, "utf8")) : [],
-		};
-	});
+		const times = readdirSync(dir).filter((f) => f.endsWith(".json")).flatMap((f) =>
+		{
+			try
+			{
+				return [{
+					path: join(dir, f),
+					ms: statSync(join(dir, f)).mtimeMs,
+				}];
+			}
+			catch { return []; }
+		});
+		const newest = times.filter((t) => t.ms >= since).sort((a, b) => b.ms - a.ms)[0];
+		if (!newest) return [];
+		const summary = JSON.parse(readFileSync(newest.path, "utf8")) as { tasks?: { taskId: string;
+			logFile?: string;
+			execution?: { exitCode?: number | null } }[] };
+		return (summary.tasks ?? []).filter((t) => typeof t.execution?.exitCode === "number" && t.execution.exitCode !== 0).map((t) =>
+		{
+			const log = t.logFile ? join(root, t.logFile) : "";
+			return {
+				task: t.taskId,
+				files: log && existsSync(log) ? failingTestFiles(readFileSync(log, "utf8")) : [],
+			};
+		});
+	}
+	catch
+	{
+		return undefined;
+	}
 }
 
 /**
@@ -328,7 +404,7 @@ export function fullFailures(root: string, since: number): FullFailure[]
  */
 export function missedBy(failures: FullFailure[], selection: ShadowSelection): string[]
 {
-	if (failures.length === 0) return ["the full gate's failing tasks were not recorded (no Turborepo run summary)"];
+	if (failures.length === 0) return ["the full gate's failing tasks were not recorded (no readable Turborepo run summary)"];
 	return failures.map(({ task, files }) =>
 	{
 		const at = task.lastIndexOf("#");
@@ -394,19 +470,37 @@ export function readShadowLog(root: string): ShadowResult[]
 /**
  * The shadow's second half (verify.sh, after the full graph): builds the result from `begin`'s record and the full
  * run's exit and time, appends it to the git directory's {@link SHADOW_LOG}, and logs the item's `shadow` event when a
- * `/run-backlog` run is open in the main checkout. Returns the result, or undefined when `begin` saved none.
+ * `/run-backlog` run is open in the main checkout. Returns the result, or undefined when `begin` saved none or its
+ * record can't be read. A log it can't append to is said and passed over: the journal event still carries the result.
  */
 export function shadowEnd(root: string, outFile: string, fullExit: number, fullStart: number, env: NodeJS.ProcessEnv, io: ShadowIo): ShadowResult | undefined
 {
 	const saved = existsSync(outFile) ? readFileSync(outFile, "utf8") : "";
 	if (!saved) return undefined;
+	let precise: PreciseRecord;
+	try
+	{
+		precise = JSON.parse(saved) as PreciseRecord;
+	}
+	catch
+	{
+		io.log("pnpm verify: the shadow gate's record could not be read; nothing recorded");
+		return undefined;
+	}
 	const now = io.now();
-	const result = shadowResult(itemOfBranch(git(root, ["symbolic-ref", "--quiet", "--short", "HEAD"])) ?? null, new Date(now).toISOString(), JSON.parse(saved) as PreciseRecord, {
+	const result = shadowResult(itemOfBranch(git(root, ["symbolic-ref", "--quiet", "--short", "HEAD"])) ?? null, new Date(now).toISOString(), precise, {
 		exit: fullExit,
 		ms: now - fullStart,
-		failures: fullExit === 0 ? [] : fullFailures(root, fullStart),
+		failures: fullExit === 0 ? [] : fullFailures(root, fullStart) ?? [],
 	});
-	appendFileSync(join(gitDir(root), SHADOW_LOG), `${JSON.stringify(result)}\n`);
+	try
+	{
+		appendFileSync(join(gitDir(root), SHADOW_LOG), `${JSON.stringify(result)}\n`);
+	}
+	catch (e)
+	{
+		io.log(`pnpm verify: the shadow result was not written to ${SHADOW_LOG}: ${(e as Error).message}`);
+	}
 	io.log(`pnpm verify: shadow gate recorded: ${shadowSummary(result)}`);
 	const main = dirname(git(root, ["rev-parse", "--path-format=absolute", "--git-common-dir"]));
 	if (result.item && existsSync(join(main, ".run", "run.json")))
@@ -437,33 +531,48 @@ const median = (values: number[]): number =>
 
 /**
  * Where the trial stands, from the ledger's `Shadow gate` rows (story completion fragments and run entries alike):
- * the pull requests observed (each item once, since each item lands as one pull request), each miss and disagreement
- * from any of an item's gates (a failed one's included), and the median time of each gate over every result. A result
- * recorded in both a story's fragment and its run's entry, or in two of its fragments, counts once (its item and time).
+ * the pull requests observed, each miss and disagreement from any of an item's gates (a failed one's included), and the
+ * median time of each gate over every result. A result recorded in both a story's fragment and its run's entry, or in
+ * two of its fragments, counts once (its item and time).
+ *
+ * An item counts once toward the pull requests observed (each item lands as one pull request), and only once the
+ * ledger shows it reached one: a story completion fragment (`audit.sh story` writes it in the commit that becomes the
+ * story's pull request, and step 6 reads `stage` after the run's pull requests merge), or a run entry's result its run
+ * marked `pullRequest` (runs.ts summarizeRun, from the item's `pr-open`). So an item parked or held after its gates
+ * counts toward none, though its misses and times are reported; and a bug whose gate ran in one run but whose
+ * `pr-open` was logged in a later one isn't counted (that run's entry has no result for it), a known undercount.
  * The first line is the trial's, which run-backlog's step 6 prints.
  */
 export function shadowReport(entries: LedgerEntry[]): string
 {
 	const seen = new Map<string, ShadowResult>();
+	const observed = new Set<string | null>();
 	// Rows are written only for an item's gates (audit.sh's for its story, a journal event for its item), so each has one.
-	for (const r of entries.flatMap((e) => e.shadowGates ?? [])) seen.set(`${r.item}@${r.at}`, r);
+	for (const e of entries)
+	{
+		for (const r of e.shadowGates ?? [])
+		{
+			seen.set(`${r.item}@${r.at}`, r);
+			if (e.kind === "completed" || (e.kind === "run" && r.pullRequest !== undefined)) observed.add(r.item);
+		}
+	}
 	const results = [...seen.values()].sort((a, b) => a.at.localeCompare(b.at));
-	const items = new Set(results.map((r) => r.item));
 	const misses = results.filter((r) => r.miss);
 	const disagreements = results.filter((r) => r.disagreement);
 	const plural = (n: number, word: string, many: string) => `${n} ${n === 1 ? word : many}`;
 	// A miss always names what failed (missedBy), and a disagreement the precise gate's failed parts.
 	const line = (r: ShadowResult) => `- ${r.item}, gate at ${r.at} (full gate exit ${r.full.exit}): ${r.missed.join("; ")}`;
-	const complete = items.size >= TRIAL_SIZE;
+	const complete = observed.size >= TRIAL_SIZE;
 	return [
-		`Shadow trial: ${items.size} of ${TRIAL_SIZE} pull requests observed, ${plural(misses.length, "miss", "misses")}, ${plural(disagreements.length, "disagreement", "disagreements")}${complete ? "; complete: put it to the owner (adopt the precise gate, an ADR-030 rule 8 change, or keep the full gate)" : ""}`,
+		`Shadow trial: ${observed.size} of ${TRIAL_SIZE} pull requests observed, ${plural(misses.length, "miss", "misses")}, ${plural(disagreements.length, "disagreement", "disagreements")}${complete ? "; complete: put it to the owner (adopt the precise gate, an ADR-030 rule 8 change, or keep the full gate)" : ""}`,
 		`Misses (the full gate failed, the precise gate passed):${misses.length === 0 ? " none" : ""}`,
 		...misses.map(line),
 		`Disagreements (the precise gate failed, the full gate passed):${disagreements.length === 0 ? " none" : ""}`,
 		...disagreements.map(line),
 		results.length === 0
 			? "Median time: no gate recorded yet"
-			: `Median time over ${plural(results.length, "gate", "gates")}: full gate ${Math.round(median(results.map((r) => r.full.ms)) / 1000)} s, precise gate ${Math.round(median(results.map((r) => r.precise.ms)) / 1000)} s`,
+			: `Median time over ${plural(results.length, "gate", "gates")}: full gate ${Math.round(median(results.map((r) => r.full.ms)) / 1000)} s, precise gate ${Math.round(median(results.map((r) => r.precise.ms)) / 1000)} s `
+				+ "(the precise gate's tests always run, while the full gate replays every task whose inputs an earlier run already passed, so the two partly measure the cache)",
 	].join("\n");
 }
 
@@ -504,13 +613,23 @@ export function main(argv: string[], io: ShadowIo = realIo, env: NodeJS.ProcessE
 			return r.exit;
 		}
 		case "begin":
-			if (!rest[0]) break;
-			shadowBegin(root, rest[0], env, io);
-			return 0;
 		case "end":
-			if (!rest[0] || !/^\d+$/.test(rest[1] ?? "") || !/^\d+$/.test(rest[2] ?? "")) break;
-			shadowEnd(root, rest[0], Number(rest[1]), Number(rest[2]), env, io);
+		{
+			// A wrong call exits 2 (usage, below); anything that throws once called rightly is said and exits 0, so the
+			// shadow never fails the gate (verify.sh) and the full gate alone decides.
+			const [file, exit, start] = rest;
+			if (!file || (command === "end" && (!/^\d+$/.test(exit ?? "") || !/^\d+$/.test(start ?? "")))) break;
+			try
+			{
+				if (command === "begin") shadowBegin(root, file, env, io);
+				else shadowEnd(root, file, Number(exit), Number(start), env, io);
+			}
+			catch (e)
+			{
+				io.log(`pnpm verify: the shadow gate failed (${(e as Error).message}); the full gate alone decides`);
+			}
 			return 0;
+		}
 		case "rows":
 		{
 			const rows = rest[0] ? shadowRows(readShadowLog(root), rest[0]) : "";

@@ -134,7 +134,7 @@ grep -E '^\.github/workflows/|^docs/v3/ARCHITECTURE\.md$|^docs/v3/LAWS\.md$' "$T
 # --- Check 7: AC 7: the rule says when to ask ---
 section "$RUN_SKILL" '^## 6\. Stop' >"$TMP/step6"
 grep -q 'verify-shadow.ts report' "$TMP/step6" || bad 7 "run-backlog's step 6 does not print the shadow report's trial line"
-grep -q '20' "$TMP/step6" && grep -q 'ADR-030 rule 8' "$TMP/step6" && grep -qi 'owner' "$TMP/step6" || bad 7 "run-backlog's step 6 does not put the result to the owner at 20 observed (ADR-030 rule 8)"
+grep -q 'reads 20 observed' "$TMP/step6" && grep -q 'ADR-030 rule 8' "$TMP/step6" && grep -qi 'owner' "$TMP/step6" || bad 7 "run-backlog's step 6 does not put the result to the owner at 20 observed (ADR-030 rule 8)"
 grep -qi 'shadow' "$VERIFY_SKILL" && grep -q 'BT_VERIFY_SHADOW=0' "$VERIFY_SKILL" || bad 7 "$VERIFY_SKILL does not say what the shadow run is and that BT_VERIFY_SHADOW=0 turns it off"
 
 # --- Check 8: AC 8: comments are true ---

@@ -16,7 +16,7 @@ export interface ShadowSelection
 	mode: "none" | "all" | "narrow";
 	units: string[];
 	rootTasks: string[];
-	/** One `<unit dir> <full suite|related>` per test run. */
+	/** One `<unit name> <full suite|related>` per test run (e.g. `@bt/functions related`). */
 	tests: string[];
 	testFiles: number;
 }
@@ -31,7 +31,10 @@ export interface ShadowResult
 	precise: {
 		exit: number;
 		ms: number;
-		/** The parts that failed: `turbo` (lint, type checks, root tasks) or a test run's unit dir. */
+		/**
+		 * The parts that failed: `turbo` (lint, type checks, root tasks) or a test run's unit dir, followed by ` (timed out)`
+		 * for a part killed at the precise gate's time limit, or ` (not run: …)` for one the limit left unstarted.
+		 */
 		failed: string[];
 		selection: ShadowSelection;
 	};
@@ -45,6 +48,12 @@ export interface ShadowResult
 	disagreement: boolean;
 	/** On a miss, each failing task with what the precise gate did with it; on a disagreement, the precise gate's failed parts. */
 	missed: string[];
+	/**
+	 * Only in a run entry's rows: the pull request the item opened in that run (its first `pr-open`, runs.ts
+	 * summarizeRun), which is what counts it toward the trial's pull requests observed (verify-shadow.ts shadowReport).
+	 * A gate never knows it, so the shadow log, a journal event and a completion fragment's rows carry none.
+	 */
+	pullRequest?: number;
 }
 
 /** The two flags from the two exits: a miss is full failed and precise passed; a disagreement the reverse. */
@@ -71,7 +80,8 @@ export function parseShadowResult(value: unknown): ShadowResult | undefined
 		&& typeof p === "object" && p !== null && isNumber(p.exit) && isNumber(p.ms) && isStrings(p.failed)
 		&& typeof s === "object" && s !== null && ["none", "all", "narrow"].includes(s.mode) && isStrings(s.units) && isStrings(s.rootTasks) && isStrings(s.tests) && isNumber(s.testFiles)
 		&& typeof f === "object" && f !== null && isNumber(f.exit) && isNumber(f.ms) && isStrings(f.failed)
-		&& typeof r.miss === "boolean" && typeof r.disagreement === "boolean" && isStrings(r.missed);
+		&& typeof r.miss === "boolean" && typeof r.disagreement === "boolean" && isStrings(r.missed)
+		&& (r.pullRequest === undefined || isNumber(r.pullRequest));
 	return ok ? r as ShadowResult : undefined;
 }
 

@@ -25,8 +25,9 @@
  *
  * What it leaves to the full gate and CI: coverage floors (law L6), functions' workerd suite
  * (`vitest.workers.config.ts`), lint, type checks and builds (the precise gate adds the narrowed lint and type
- * checks itself), and whatever a test reads from disk that no rule above names. Pure: the caller reads the units
- * and turbo.json.
+ * checks itself), and whatever a test reads from disk that no rule above names. {@link selectTests} is pure (the
+ * caller reads the units and turbo.json, {@link readWorkspace}); {@link testCommand} looks on disk for a unit's Vitest
+ * config.
  */
 import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";

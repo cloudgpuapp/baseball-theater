@@ -259,7 +259,9 @@ export interface RunSummary extends RunRecord
 	/**
 	 * The run's shadow gate results (S226 AC 4), from its `shadow` events in journal order: one per finishing gate an item
 	 * ran under the run, a bug's included, so the result outlives the item's worktree. The run entry gives each its
-	 * `Shadow gate` row (shadow-result.ts shadowRow); they move no figure.
+	 * `Shadow gate` row (shadow-result.ts shadowRow); they move no figure. Each whose item opened a pull request in the
+	 * run (its first `pr-open`) carries that `pullRequest`, which counts the item toward the trial's pull requests
+	 * observed (verify-shadow.ts shadowReport); one whose item opened none here carries none.
 	 */
 	shadows: ShadowResult[];
 }
@@ -635,7 +637,16 @@ export function summarizeRun(journal: RunJournal, findingsByPr: Record<number, n
 		verdict: verdict?.verdict ?? null,
 		verdictReason: verdict?.reason ?? null,
 		stageCi,
-		shadows: events.filter((e) => e.kind === "shadow" && e.shadow !== undefined).map((e) => e.shadow!),
+		shadows: events.filter((e) => e.kind === "shadow" && e.shadow !== undefined).map((e) =>
+		{
+			// The pull request is the run's own word (the item's first `pr-open`), never one the event carried.
+			const { pullRequest: _carried, ...gate } = e.shadow!;
+			const pr = [...prItem].find(([, item]) => item === gate.item)?.[0];
+			return pr === undefined ? gate : {
+				...gate,
+				pullRequest: pr,
+			};
+		}),
 		counted,
 		clean,
 	};
