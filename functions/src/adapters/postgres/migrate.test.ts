@@ -11,7 +11,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { PGlite } from "@electric-sql/pglite";
+import type { PGlite } from "@electric-sql/pglite";
 import { PGLiteSocketServer } from "@electric-sql/pglite-socket";
 import { sql } from "drizzle-orm";
 import { drizzle as drizzlePglite } from "drizzle-orm/pglite";
@@ -21,6 +21,7 @@ import {
 } from "vitest";
 import { DATA_CLASSIFICATION } from "../../services/data-classification.js";
 import { FIRST_WHEN, migrationsWith } from "../../test/migrations-folder.js";
+import { reusedPglites } from "../../test/reused-pglite.js";
 import {
 	MAY_BE_AHEAD_ENV, MIGRATIONS_FOLDER, mayBeAheadFrom, migrateDatabaseAt, migrationDrift,
 } from "./migrate.js";
@@ -32,11 +33,19 @@ afterEach(async () =>
 	stop = undefined;
 });
 
-/** An empty PGlite served on a local port, and a connection string for it. */
+/**
+ * The databases this file's tests share (S223; `reusedPglites`), one a test: each test used to start a new `new PGlite()`
+ * (~1.9 s, initdb), most of the file's time. A test takes it reset to what a new one is (no table, no migration recorded,
+ * no role or setting a previous test left), so no state passes from test to test; it is never closed, only the server
+ * over it stopped.
+ */
+const databases = reusedPglites(1);
+
+/** An empty PGlite (a reset shared one, as a new one is) served on a local port, and a connection string for it. */
 async function emptyDatabase(): Promise<{ pglite: PGlite;
 	url: string; }>
 {
-	const pglite = new PGlite();
+	const { pglite } = await databases.unmigrated();
 	// A port of its own, so this file can't collide with the workerd tests' server.
 	const port = 55000 + Math.floor(Math.random() * 4000);
 	const server = new PGLiteSocketServer({
@@ -48,7 +57,6 @@ async function emptyDatabase(): Promise<{ pglite: PGlite;
 	stop = async () =>
 	{
 		await server.stop();
-		await pglite.close();
 	};
 	return {
 		pglite,
@@ -423,7 +431,7 @@ describe("the game_states migration (S150 AC 3)", () =>
 	/** A PGlite database migrated to just before S150, holding `days` and `games`, then migrated to the code's. */
 	async function migratedWith(days: [string, unknown[], string][], snapshots: [number, string][])
 	{
-		const pglite = new PGlite();
+		const { pglite } = await databases.unmigrated();
 		const db = drizzlePglite(pglite);
 		await migratePglite(db, {
 			migrationsFolder: folderBeforeGameStates(),
@@ -456,7 +464,7 @@ describe("the game_states migration (S150 AC 3)", () =>
 	{
 		// Game 10 is listed on two days (suspended, resumed); the earlier date's copy is the one changed last, so the
 		// copy is chosen by when it changed, never by its date.
-		const { pglite, db } = await migratedWith([
+		const { db } = await migratedWith([
 			["2026-09-04", [listed(10, "F", 5)], "2026-09-06T04:00:00.000Z"],
 			["2026-09-05", [listed(10, "S", null)], "2026-09-05T20:00:00.000Z"],
 		], [[20, snapshot(20, "F", 4, "2026-09-04T01:00:00.000Z")]]);
@@ -492,12 +500,11 @@ describe("the game_states migration (S150 AC 3)", () =>
 		}, {
 			served_base: 0,
 		}]);
-		await pglite.close();
 	});
 
 	it("S150 AC 3 migration: a day's copy that isn't over loses to a snapshot that changed later; a finished day copy is kept", async () =>
 	{
-		const { pglite, db } = await migratedWith([
+		const { db } = await migratedWith([
 			["2026-09-05", [listed(30, "I", 2), listed(40, "F", 7), listed(50, "D", null), listed(60, "I", 1)], "2026-09-05T20:00:00.000Z"],
 		], [
 			// Stored mid-game on the day, final in its snapshot later: the snapshot's final.
@@ -539,7 +546,6 @@ describe("the game_states migration (S150 AC 3)", () =>
 		]);
 		// A source other than the two is refused (S150: the column's CHECK).
 		await expect(db.execute(sql`INSERT INTO game_states (game_pk, version, source, official_date, document) VALUES (70, 1, 'cron', '2026-09-05', '{}')`)).rejects.toThrow();
-		await pglite.close();
 	});
 
 	it("S150 AC 3 migration locks: the lock timeout is set first, and schedule_days is altered only after every read of the stored data", () =>
