@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import type { AtBatAction } from "@bt/domain";
 import type { LiveGamePlay, LiveGamePlayEvent } from "@bt/mlb-api";
 import { parseGameContentResponse, parseLiveFeedResponse } from "@bt/mlb-api";
 import {
@@ -7,7 +8,7 @@ import {
 } from "vitest";
 import { mapContentHighlights, mapRecap } from "./content.js";
 import {
-	mapAtBat, mapBoxscore, mapBoxscoreBatting, mapBoxscorePitching, mapLive, mapLiveFeed, mapPitchEvent,
+	mapAtBat, mapBoxscore, mapBoxscoreBatting, mapBoxscorePitching, mapLive, mapLiveFeed, mapPitchEvent, mapPlays,
 } from "./live.js";
 
 const rawDir = fileURLToPath(new URL("../../../fixtures/raw/", import.meta.url));
@@ -189,7 +190,10 @@ describe("mapAtBat — sparse input", () =>
 			},
 			playEvents: [],
 		};
-		const mapped = mapAtBat(bare);
+		const mapped = mapAtBat(bare, {
+			away: 0,
+			home: 0,
+		});
 
 		expect(mapped.about).toEqual({
 			atBatIndex: 2,
@@ -248,9 +252,491 @@ describe("mapAtBat — sparse input", () =>
 				inning: 1,
 			},
 			playEvents: events,
+		}, {
+			away: 0,
+			home: 0,
 		});
 		expect(mapped.about.halfInning).toBe("bottom");
 		expect(mapped.pitches).toHaveLength(1);
+	});
+});
+
+/** A pitch, which `actions` never keeps. */
+function pitch(index: number): LiveGamePlayEvent
+{
+	return {
+		index,
+		isPitch: true,
+		playId: `pitch-${index}`,
+	};
+}
+
+/** A non-pitch play event (an action) with the given details, ids and outs (`outs` null: MLB sent no count). */
+function action(index: number, details: NonNullable<LiveGamePlayEvent["details"]>, ids: Pick<LiveGamePlayEvent, "actionPlayId" | "playId"> = {
+	actionPlayId: `action-${index}`,
+}, outs: number | null = 1): LiveGamePlayEvent
+{
+	return {
+		index,
+		isPitch: false,
+		type: "action",
+		...ids,
+		...outs !== null && {
+			count: {
+				balls: 1,
+				strikes: 1,
+				outs,
+			},
+		},
+		details,
+	};
+}
+
+/** An at-bat ending in `event` with the score after it (`score` null: MLB sent none). */
+function play(atBatIndex: number, playEvents: LiveGamePlayEvent[], event: string, score: [number, number] | null): LiveGamePlay
+{
+	return {
+		result: {
+			event,
+			...score && {
+				awayScore: score[0],
+				homeScore: score[1],
+			},
+		},
+		about: {
+			atBatIndex,
+			halfInning: "bottom",
+			isTopInning: false,
+			inning: 3,
+		},
+		playEvents,
+	};
+}
+
+const WILD_PITCH = "Wild Pitch";
+/** The at-bat before every case's last one: the score is 2–1 when the case's at-bat starts. */
+const BEFORE = play(0, [pitch(0)], "Groundout", [2, 1]);
+
+/**
+ * S266 AC 2: which non-pitch events `mapPlays` keeps as `actions` on the last at-bat of each case, given the at-bats
+ * before it (the running score carried from them). `want` undefined: `actions` is absent. Every row is built inline:
+ * no recorded feed holds a scoring action (the design intake of 2026-11-29 scanned every `fixtures/raw/live-*.json`),
+ * so the names, descriptions and ids are made up; the one recording with action events, `fixtures/raw/live-12048.json`,
+ * has its own case below.
+ */
+const ACTION_CASES: { name: string;
+	plays: LiveGamePlay[];
+	want: AtBatAction[] | undefined }[] = [
+	{
+		name: "a wild pitch that scores one run mid at-bat: one action, one run above the score before the at-bat",
+		plays: [BEFORE, play(1, [pitch(0), action(1, {
+			event: WILD_PITCH,
+			eventType: "wild_pitch",
+			description: "With Jarren Duran batting, wild pitch by Carlos Rodón. Ceddanne Rafaela scores.",
+			isScoringPlay: true,
+			awayScore: 2,
+			homeScore: 2,
+		}), pitch(2)], "Strikeout", [2, 2])],
+		want: [{
+			index: 1,
+			actionPlayId: "action-1",
+			event: WILD_PITCH,
+			eventType: "wild_pitch",
+			description: "With Jarren Duran batting, wild pitch by Carlos Rodón. Ceddanne Rafaela scores.",
+			awayScore: 2,
+			homeScore: 2,
+			outs: 1,
+		}],
+	},
+	{
+		name: "a steal of home: one action",
+		plays: [BEFORE, play(1, [pitch(0), action(1, {
+			event: "Stolen Base Home",
+			eventType: "stolen_base_home",
+			description: "Ceddanne Rafaela steals (1) home.",
+			isScoringPlay: true,
+			awayScore: 2,
+			homeScore: 2,
+		}), pitch(2)], "Flyout", [2, 2])],
+		want: [{
+			index: 1,
+			actionPlayId: "action-1",
+			event: "Stolen Base Home",
+			eventType: "stolen_base_home",
+			description: "Ceddanne Rafaela steals (1) home.",
+			awayScore: 2,
+			homeScore: 2,
+			outs: 1,
+		}],
+	},
+	{
+		name: "two scoring actions in one at-bat: two actions, in order, the second measured from the first",
+		plays: [BEFORE, play(1, [pitch(0), action(1, {
+			event: WILD_PITCH,
+			eventType: "wild_pitch",
+			description: "Wild pitch. Rafaela scores.",
+			isScoringPlay: true,
+			awayScore: 2,
+			homeScore: 2,
+		}), pitch(2), action(3, {
+			event: "Passed Ball",
+			eventType: "passed_ball",
+			description: "Passed ball. Duran scores.",
+			awayScore: 2,
+			homeScore: 3,
+		}, {
+			actionPlayId: "action-3",
+		}, 2), action(4, {
+			event: "Pitching Substitution",
+			eventType: "pitching_substitution",
+			description: "Pitching change.",
+			awayScore: 2,
+			homeScore: 3,
+		}), pitch(5)], "Strikeout", [2, 3])],
+		want: [{
+			index: 1,
+			actionPlayId: "action-1",
+			event: WILD_PITCH,
+			eventType: "wild_pitch",
+			description: "Wild pitch. Rafaela scores.",
+			awayScore: 2,
+			homeScore: 2,
+			outs: 1,
+		}, {
+			index: 3,
+			actionPlayId: "action-3",
+			event: "Passed Ball",
+			eventType: "passed_ball",
+			description: "Passed ball. Duran scores.",
+			awayScore: 2,
+			homeScore: 3,
+			outs: 2,
+		}],
+	},
+	{
+		name: "one action that scores two runs: one action",
+		plays: [BEFORE, play(1, [pitch(0), action(1, {
+			event: "Balk",
+			eventType: "balk",
+			description: "Balk. Two runners score.",
+			isScoringPlay: true,
+			awayScore: 2,
+			homeScore: 3,
+		}), pitch(2)], "Lineout", [2, 3])],
+		want: [{
+			index: 1,
+			actionPlayId: "action-1",
+			event: "Balk",
+			eventType: "balk",
+			description: "Balk. Two runners score.",
+			awayScore: 2,
+			homeScore: 3,
+			outs: 1,
+		}],
+	},
+	{
+		name: "an action with no scores: not kept",
+		plays: [BEFORE, play(1, [pitch(0), action(1, {
+			event: WILD_PITCH,
+			eventType: "wild_pitch",
+			description: "Wild pitch. Rafaela scores.",
+			isScoringPlay: true,
+		}), pitch(2)], "Strikeout", [2, 2])],
+		want: undefined,
+	},
+	{
+		name: "a walk-off wild pitch, the at-bat's last event and its result: not kept",
+		plays: [BEFORE, play(1, [pitch(0), pitch(1), action(2, {
+			event: WILD_PITCH,
+			eventType: "wild_pitch",
+			description: "Wild pitch. Rafaela scores.",
+			isScoringPlay: true,
+			awayScore: 2,
+			homeScore: 2,
+		})], WILD_PITCH, [2, 2])],
+		want: undefined,
+	},
+	{
+		name: "a walk-off wild pitch followed by a trailing non-pitch event: not kept (#794)",
+		plays: [BEFORE, play(1, [pitch(0), pitch(1), action(2, {
+			event: WILD_PITCH,
+			eventType: "wild_pitch",
+			description: "Wild pitch. Rafaela scores.",
+			isScoringPlay: true,
+			awayScore: 2,
+			homeScore: 2,
+		}), action(3, {
+			event: "Pitching Substitution",
+			eventType: "pitching_substitution",
+			description: "Pitching change.",
+			awayScore: 2,
+			homeScore: 2,
+		})], WILD_PITCH, [2, 2])],
+		want: undefined,
+	},
+	{
+		name: "a scoring wild pitch mid at-bat, then a non-scoring wild pitch that ends it: the scoring one is kept (#794)",
+		plays: [BEFORE, play(1, [pitch(0), action(1, {
+			event: WILD_PITCH,
+			eventType: "wild_pitch",
+			description: "Wild pitch. Rafaela scores.",
+			isScoringPlay: true,
+			awayScore: 2,
+			homeScore: 2,
+		}), pitch(2), action(3, {
+			event: WILD_PITCH,
+			eventType: "wild_pitch",
+			description: "Wild pitch. Duran to 3rd.",
+			isScoringPlay: false,
+			awayScore: 2,
+			homeScore: 2,
+		})], WILD_PITCH, [2, 2])],
+		want: [{
+			index: 1,
+			actionPlayId: "action-1",
+			event: WILD_PITCH,
+			eventType: "wild_pitch",
+			description: "Wild pitch. Rafaela scores.",
+			awayScore: 2,
+			homeScore: 2,
+			outs: 1,
+		}],
+	},
+	{
+		name: "an action carrying only actionPlayId keeps it as given",
+		plays: [BEFORE, play(1, [action(0, {
+			event: WILD_PITCH,
+			eventType: "wild_pitch",
+			description: "Wild pitch.",
+			isScoringPlay: true,
+			awayScore: 3,
+			homeScore: 1,
+		}, {
+			actionPlayId: "00120486-0926-0043-000c-f08cd117d70a",
+		}), pitch(1)], "Single", [3, 1])],
+		want: [{
+			index: 0,
+			actionPlayId: "00120486-0926-0043-000c-f08cd117d70a",
+			event: WILD_PITCH,
+			eventType: "wild_pitch",
+			description: "Wild pitch.",
+			awayScore: 3,
+			homeScore: 1,
+			outs: 1,
+		}],
+	},
+	{
+		name: "an action carrying no id: actionPlayId null, and outs null with no count",
+		plays: [BEFORE, play(1, [action(0, {
+			event: WILD_PITCH,
+			eventType: "wild_pitch",
+			description: "Wild pitch.",
+			isScoringPlay: true,
+			awayScore: 3,
+			homeScore: 1,
+		}, {}, null), pitch(1)], "Single", [3, 1])],
+		want: [{
+			index: 0,
+			actionPlayId: null,
+			event: WILD_PITCH,
+			eventType: "wild_pitch",
+			description: "Wild pitch.",
+			awayScore: 3,
+			homeScore: 1,
+			outs: null,
+		}],
+	},
+	{
+		name: "an action carrying only a playId falls back to it",
+		plays: [BEFORE, play(1, [action(0, {
+			event: WILD_PITCH,
+			eventType: "wild_pitch",
+			description: "Wild pitch.",
+			isScoringPlay: true,
+			awayScore: 3,
+			homeScore: 1,
+		}, {
+			playId: "play-0",
+		}), pitch(1)], "Single", [3, 1])],
+		want: [{
+			index: 0,
+			actionPlayId: "play-0",
+			event: WILD_PITCH,
+			eventType: "wild_pitch",
+			description: "Wild pitch.",
+			awayScore: 3,
+			homeScore: 1,
+			outs: 1,
+		}],
+	},
+	{
+		name: "an at-bat whose result has no scores, then a non-scoring passed ball at the game's real score: measured from the at-bat before, not kept",
+		plays: [BEFORE, play(1, [pitch(0)], "Groundout", null), play(2, [pitch(0), action(1, {
+			event: "Passed Ball",
+			eventType: "passed_ball",
+			description: "Passed ball. Rafaela to 3rd.",
+			isScoringPlay: false,
+			awayScore: 2,
+			homeScore: 1,
+		}), pitch(2)], "Strikeout", [2, 1])],
+		want: undefined,
+	},
+	{
+		name: "a score-raising action MLB doesn't mark isScoringPlay is still kept",
+		plays: [BEFORE, play(1, [pitch(0), action(1, {
+			event: "Passed Ball",
+			eventType: "passed_ball",
+			description: "Passed ball. Rafaela scores.",
+			isScoringPlay: false,
+			awayScore: 3,
+			homeScore: 1,
+		}), pitch(2)], "Strikeout", [3, 1])],
+		want: [{
+			index: 1,
+			actionPlayId: "action-1",
+			event: "Passed Ball",
+			eventType: "passed_ball",
+			description: "Passed ball. Rafaela scores.",
+			awayScore: 3,
+			homeScore: 1,
+			outs: 1,
+		}],
+	},
+	{
+		name: "a play with no non-pitch events: actions absent",
+		plays: [BEFORE, play(1, [pitch(0), pitch(1)], "Home Run", [2, 2])],
+		want: undefined,
+	},
+	{
+		name: "an action MLB marks isScoringPlay at the score before it is kept",
+		plays: [BEFORE, play(1, [pitch(0), action(1, {
+			event: "Stolen Base Home",
+			eventType: "stolen_base_home",
+			description: "Rafaela steals home; the run is credited on the play.",
+			isScoringPlay: true,
+			awayScore: 2,
+			homeScore: 1,
+		}), pitch(2)], "Strikeout", [2, 1])],
+		want: [{
+			index: 1,
+			actionPlayId: "action-1",
+			event: "Stolen Base Home",
+			eventType: "stolen_base_home",
+			description: "Rafaela steals home; the run is credited on the play.",
+			awayScore: 2,
+			homeScore: 1,
+			outs: 1,
+		}],
+	},
+	{
+		name: "an action with no isScoringPlay at the score before it is not kept",
+		plays: [BEFORE, play(1, [pitch(0), action(1, {
+			event: "Pickoff Attempt 1B",
+			eventType: "pickoff_attempt_1b",
+			description: "Pickoff attempt at 1st base.",
+			awayScore: 2,
+			homeScore: 1,
+		}), pitch(2)], "Strikeout", [2, 1])],
+		want: undefined,
+	},
+	{
+		name: "a pitch whose details carry a scoring run is never an action (the at-bat's own row shows it)",
+		plays: [BEFORE, play(1, [pitch(0), {
+			index: 1,
+			isPitch: true,
+			playId: "pitch-1",
+			details: {
+				event: "Single",
+				eventType: "single",
+				isScoringPlay: true,
+				awayScore: 2,
+				homeScore: 2,
+			},
+		}, pitch(2)], "Single", [2, 2])],
+		want: undefined,
+	},
+	{
+		name: "a scoring action named like the result, then a pitch: the at-bat's last scoring action, not kept (#794)",
+		plays: [BEFORE, play(1, [pitch(0), action(1, {
+			event: WILD_PITCH,
+			eventType: "wild_pitch",
+			description: "Wild pitch. Rafaela scores.",
+			isScoringPlay: true,
+			awayScore: 2,
+			homeScore: 2,
+		}), pitch(2)], WILD_PITCH, [2, 2])],
+		want: undefined,
+	},
+];
+
+describe("S266 AC 2: mapPlays keeps the runs scored during an at-bat as actions", () =>
+{
+	it.each(ACTION_CASES)("S266 AC 2: $name", ({ plays, want }) =>
+	{
+		const mapped = mapPlays(plays).at(-1)!;
+		if (want === undefined)
+		{
+			expect("actions" in mapped).toBe(false);
+		}
+		else
+		{
+			expect(mapped.actions).toEqual(want);
+		}
+	});
+
+	it("S266 AC 2: mapAtBat measures from the score its caller gives", () =>
+	{
+		const passedBall = play(0, [pitch(0), action(1, {
+			event: "Passed Ball",
+			eventType: "passed_ball",
+			description: "Passed ball.",
+			isScoringPlay: false,
+			awayScore: 0,
+			homeScore: 1,
+		}), pitch(2)], "Single", [0, 1]);
+		expect(mapAtBat(passedBall, {
+			away: 0,
+			home: 0,
+		}).actions).toHaveLength(1);
+		expect("actions" in mapAtBat(passedBall, {
+			away: 0,
+			home: 1,
+		})).toBe(false);
+	});
+
+	it("S266 AC 2: fixtures/raw/live-12048.json's balk, passed ball and wild pitch, each with the real score before its at-bat, are not kept", () =>
+	{
+		const feed = parseLiveFeedResponse(readRaw("live-12048.json"));
+		const found = feed.liveData.plays.allPlays.flatMap((p) => p.playEvents
+			.filter((event) => !event.isPitch && ["balk", "passed_ball", "wild_pitch"].includes(event.details?.eventType ?? ""))
+			.map((event) => ({
+				atBatIndex: p.about.atBatIndex,
+				eventType: event.details?.eventType,
+				homeScore: event.details?.homeScore,
+				isScoringPlay: event.details?.isScoringPlay,
+			})));
+		expect(found).toEqual([
+			{
+				atBatIndex: 12,
+				eventType: "balk",
+				homeScore: 0,
+				isScoringPlay: false,
+			},
+			{
+				atBatIndex: 26,
+				eventType: "passed_ball",
+				homeScore: 4,
+				isScoringPlay: false,
+			},
+			{
+				atBatIndex: 91,
+				eventType: "wild_pitch",
+				homeScore: 7,
+				isScoringPlay: false,
+			},
+		]);
+		const game = mapLiveFeed(feed, FETCHED_AT);
+		for (const atBat of game.plays) expect("actions" in atBat, `at-bat ${atBat.about.atBatIndex}`).toBe(false);
 	});
 });
 

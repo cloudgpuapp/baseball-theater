@@ -3,6 +3,7 @@ import {
 } from "@mantine/core";
 import { Link, useLocation } from "react-router-dom";
 import { bottomFloat } from "../components/videos/CornerPlayer.js";
+import { BOTTOM_BAR_VAR } from "./bottomBar.js";
 import { CHANGELOG_PATH, isChangelog } from "./nav.js";
 
 /**
@@ -64,10 +65,12 @@ export function NoticeBanner({ notice }: { notice: Notice })
 /**
  * Where the shell draws its one notice (S31 `notice-slot`; A6). A reload notice floats fixed
  * at the bottom right, clear of the home indicator when installed (`env(safe-area-inset-bottom)`
- * is 0 in a browser tab), as wide as the screen's gutters allow on mobile and at most 420px
- * otherwise. Its z-index (150) is above the page, Plays' sticky inning sidebar included, and
- * below Mantine's modals and drawers (200), so the video player's scrim covers it. Its `bottomFloat` ref
- * keeps the corner mini-player above it (S198). Any other
+ * is 0 in a browser tab) and 12px above a bar the page docks at the bottom (`bottomBar`: the
+ * Plays room's inning strip at mobile, S202; owner, 2026-11-29, A9-Q7: "Above the strip
+ * (Recommended)"), as wide as the screen's gutters allow on mobile and at most 420px otherwise.
+ * Its z-index (150) is above the page, Plays' sticky inning picker (100) included, and below
+ * Mantine's modals and drawers (200), so the video player's scrim covers it. Its `bottomFloat`
+ * ref keeps the corner mini-player above it (S198). Any other
  * notice sits in the slot directly under the header. `flush` is a slot drawn inside the page's own
  * content, already inset by `<main>`'s padding (S74: the offline marker under the game top bar,
  * game-rooms A1), so it adds no side inset of its own.
@@ -82,7 +85,7 @@ export function NoticeSlot({ notice, flush = false }: { notice: Notice | null;
 			<div data-testid="notice-float" ref={bottomFloat} style={{
 				position: "fixed",
 				right: 16,
-				bottom: "calc(16px + env(safe-area-inset-bottom, 0px))",
+				bottom: `max(calc(16px + env(safe-area-inset-bottom, 0px)), calc(var(${BOTTOM_BAR_VAR}, 0px) + 12px))`,
 				zIndex: 150,
 				width: "min(420px, calc(100vw - 32px))",
 			}}>

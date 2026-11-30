@@ -178,6 +178,7 @@
         "fan-duel",
         "apple-news"
       ],
+      "mlbPageUrl": "https://www.mlb.com/video/griffin-conine-homers-15-on-a-fly-ball-to-right-field-javier-sanoja-scores",
       "playLink": "mlb"
     },
     {
@@ -222,6 +223,7 @@
         "eclat-feed",
         "apple-news"
       ],
+      "mlbPageUrl": "https://www.mlb.com/video/ian-happ-singles-on-a-sharp-line-drive-to-right-fielder-owen-caissie-migu",
       "playLink": "mlb"
     },
     {
@@ -268,6 +270,7 @@
         "fan-duel",
         "apple-news"
       ],
+      "mlbPageUrl": "https://www.mlb.com/video/kyle-stowers-homers-19-on-a-fly-ball-to-center-field",
       "playLink": "mlb"
     },
     {
@@ -307,6 +310,7 @@
         "imagen-feed",
         "fan-duel"
       ],
+      "mlbPageUrl": "https://www.mlb.com/video/calvin-faucher-in-play-run-s-to-michael-busch",
       "playLink": "mlb"
     },
     {
@@ -355,6 +359,7 @@
         "international-feed",
         "apple-news"
       ],
+      "mlbPageUrl": "https://www.mlb.com/video/ryan-gusto-in-play-run-s-to-michael-conforto",
       "playLink": "mlb"
     },
     {
@@ -395,6 +400,7 @@
         "bet-mgm",
         "player-of-the-game"
       ],
+      "mlbPageUrl": "https://www.mlb.com/video/ryan-zeferjahn-in-play-out-s-to-otto-lopez",
       "playLink": "mlb"
     },
     {
@@ -434,6 +440,7 @@
         "eclat-feed",
         "fan-duel"
       ],
+      "mlbPageUrl": "https://www.mlb.com/video/ryan-gusto-in-play-run-s-to-nico-hoerner",
       "playLink": "mlb"
     },
     {
@@ -476,6 +483,7 @@
         "fan-duel",
         "eclat-feed"
       ],
+      "mlbPageUrl": "https://www.mlb.com/video/strike-1-confirmed-after-abs-challenge-x3644",
       "playLink": "challenge"
     },
     {
@@ -516,6 +524,7 @@
         "fan-duel",
         "imagen-feed"
       ],
+      "mlbPageUrl": "https://www.mlb.com/video/ryan-gusto-in-play-run-s-to-pete-crow-armstrong",
       "playLink": "mlb"
     },
     {
@@ -556,6 +565,7 @@
         "fan-duel",
         "bet-mgm"
       ],
+      "mlbPageUrl": "https://www.mlb.com/video/marlins-challenged-pitch-result-griffin-conine-called-out-on-strikes-capture-rev",
       "playLink": "mlb"
     },
     {
@@ -596,6 +606,7 @@
         "eclat-feed",
         "fan-duel"
       ],
+      "mlbPageUrl": "https://www.mlb.com/video/cubs-challenged-pitch-result-call-on-the-field-was-confirmed-jakob-marsee-walks",
       "playLink": "mlb"
     },
     {
@@ -633,6 +644,7 @@
         "imagen-feed",
         "eclat-feed"
       ],
+      "mlbPageUrl": "https://www.mlb.com/video/javier-assad-foul-tip-to-kyle-stowers",
       "playLink": "mlb"
     },
     {
@@ -674,6 +686,7 @@
         "imagen-feed",
         "international-feed"
       ],
+      "mlbPageUrl": "https://www.mlb.com/video/pete-crow-armstrong-grounds-out-second-baseman-javier-sanoja-to-first-bas",
       "playLink": "mlb"
     },
     {
@@ -709,6 +722,7 @@
         "bet-mgm",
         "eclat-feed"
       ],
+      "mlbPageUrl": "https://www.mlb.com/video/ball-1-overturned-after-abs-challenge-ce1ab5",
       "playLink": "challenge"
     },
     {
@@ -748,6 +762,7 @@
         "international-feed",
         "eclat-feed"
       ],
+      "mlbPageUrl": "https://www.mlb.com/video/javier-assad-in-play-run-s-to-owen-caissie",
       "playLink": "mlb"
     },
     {
@@ -788,6 +803,7 @@
         "fan-duel",
         "eclat-feed"
       ],
+      "mlbPageUrl": "https://www.mlb.com/video/dax-fulton-ball-to-pete-crow-armstrong-capture-review",
       "playLink": "mlb"
     },
     {
@@ -830,6 +846,7 @@
         "fan-duel",
         "eclat-feed"
       ],
+      "mlbPageUrl": "https://www.mlb.com/video/jakob-marsee-lines-out-to-left-fielder-ian-happ",
       "playLink": "mlb"
     },
     {
@@ -874,6 +891,7 @@
         "bet-mgm",
         "international-feed"
       ],
+      "mlbPageUrl": "https://www.mlb.com/video/ryan-gusto-in-play-no-out-to-nico-hoerner",
       "playLink": "mlb"
     },
     {
@@ -921,6 +939,7 @@
         "international-feed",
         "bet-mgm"
       ],
+      "mlbPageUrl": "https://www.mlb.com/video/javier-assad-in-play-run-s-to-joe-mack",
       "playLink": "mlb"
     },
     {
@@ -959,6 +978,7 @@
         "international-feed",
         "bet-mgm"
       ],
+      "mlbPageUrl": "https://www.mlb.com/video/michael-conforto-called-out-on-strikes-ju6lir",
       "playLink": "mlb"
     },
     {
@@ -988,7 +1008,8 @@
         "data-visualization",
         "in-game-data-visualization",
         "darkroom-bat-track"
-      ]
+      ],
+      "mlbPageUrl": "https://www.mlb.com/video/an-animated-look-at-griffin-conine-s-home-run-x7803"
     },
     {
       "id": "breaking-down-kyle-stowers-home-run-x7115",
@@ -1017,7 +1038,8 @@
         "data-visualization",
         "in-game-data-visualization",
         "darkroom-home-run-single"
-      ]
+      ],
+      "mlbPageUrl": "https://www.mlb.com/video/breaking-down-kyle-stowers-home-run-x7115"
     },
     {
       "id": "griffin-conine-s-430-foot-home-run-vs-cubs",
@@ -1051,7 +1073,8 @@
         "alexa",
         "game-action-tracking",
         "player-tracking"
-      ]
+      ],
+      "mlbPageUrl": "https://www.mlb.com/video/griffin-conine-s-430-foot-home-run-vs-cubs"
     },
     {
       "id": "kyle-stowers-442-foot-home-run",
@@ -1085,7 +1108,8 @@
         "alexa",
         "game-action-tracking",
         "player-tracking"
-      ]
+      ],
+      "mlbPageUrl": "https://www.mlb.com/video/kyle-stowers-442-foot-home-run"
     },
     {
       "id": "kyle-stowers-home-run-through-bat-tracking-data-x1113",
@@ -1114,7 +1138,8 @@
         "data-visualization",
         "in-game-data-visualization",
         "darkroom-bat-track"
-      ]
+      ],
+      "mlbPageUrl": "https://www.mlb.com/video/kyle-stowers-home-run-through-bat-tracking-data-x1113"
     },
     {
       "id": "measuring-the-stats-on-michael-conforto-s-home-run-x6434",
@@ -1143,7 +1168,8 @@
         "data-visualization",
         "in-game-data-visualization",
         "darkroom-home-run-single"
-      ]
+      ],
+      "mlbPageUrl": "https://www.mlb.com/video/measuring-the-stats-on-michael-conforto-s-home-run-x6434"
     },
     {
       "id": "the-distance-behind-griffin-conine-s-home-run-x9673",
@@ -1172,7 +1198,8 @@
         "data-visualization",
         "in-game-data-visualization",
         "darkroom-home-run-single"
-      ]
+      ],
+      "mlbPageUrl": "https://www.mlb.com/video/the-distance-behind-griffin-conine-s-home-run-x9673"
     },
     {
       "id": "anibal-sanchez-joins-the-broadcast",
@@ -1207,7 +1234,8 @@
         "vod",
         "game-action-tracking",
         "interview"
-      ]
+      ],
+      "mlbPageUrl": "https://www.mlb.com/video/anibal-sanchez-joins-the-broadcast"
     },
     {
       "id": "bench-availability-for-chicago-september-5-vs-marlins",
@@ -1232,7 +1260,8 @@
       "teamIds": [],
       "tags": [
         "data-visualization"
-      ]
+      ],
+      "mlbPageUrl": "https://www.mlb.com/video/bench-availability-for-chicago-september-5-vs-marlins"
     },
     {
       "id": "bench-availability-for-miami-september-5-vs-cubs",
@@ -1257,7 +1286,8 @@
       "teamIds": [],
       "tags": [
         "data-visualization"
-      ]
+      ],
+      "mlbPageUrl": "https://www.mlb.com/video/bench-availability-for-miami-september-5-vs-cubs"
     },
     {
       "id": "breaking-down-javier-assad-s-pitches-x7260",
@@ -1286,7 +1316,8 @@
         "data-visualization",
         "in-game-data-visualization",
         "darkroom-pitcher-diagram"
-      ]
+      ],
+      "mlbPageUrl": "https://www.mlb.com/video/breaking-down-javier-assad-s-pitches-x7260"
     },
     {
       "id": "breaking-down-ryan-gusto-s-pitches-x2340",
@@ -1315,7 +1346,8 @@
         "data-visualization",
         "in-game-data-visualization",
         "darkroom-pitcher-diagram"
-      ]
+      ],
+      "mlbPageUrl": "https://www.mlb.com/video/breaking-down-ryan-gusto-s-pitches-x2340"
     },
     {
       "id": "bullpen-availability-for-chicago-september-5-vs-marlins",
@@ -1351,7 +1383,8 @@
       "tags": [
         "data-visualization",
         "darkroom-bullpen"
-      ]
+      ],
+      "mlbPageUrl": "https://www.mlb.com/video/bullpen-availability-for-chicago-september-5-vs-marlins"
     },
     {
       "id": "clayton-mccullough-discusses-loss-to-cubs",
@@ -1385,7 +1418,8 @@
         "imagen-feed",
         "send-to-news-mlb-feed",
         "manager-postgame"
-      ]
+      ],
+      "mlbPageUrl": "https://www.mlb.com/video/clayton-mccullough-discusses-loss-to-cubs"
     },
     {
       "id": "condensed-game-chc-mia-9-5-26",
@@ -1423,7 +1457,8 @@
         "imagen-feed",
         "alexa",
         "roku-vod"
-      ]
+      ],
+      "mlbPageUrl": "https://www.mlb.com/video/condensed-game-chc-mia-9-5-26"
     },
     {
       "id": "conforto-clubs-cubs-200th-homer-in-close-win",
@@ -1462,7 +1497,8 @@
         "apple-news",
         "send-to-news-mlb-feed",
         "alexa"
-      ]
+      ],
+      "mlbPageUrl": "https://www.mlb.com/video/conforto-clubs-cubs-200th-homer-in-close-win"
     },
     {
       "id": "fielding-alignment-for-chicago-september-5-vs-marlins",
@@ -1498,7 +1534,8 @@
       "tags": [
         "data-visualization",
         "darkroom-fielding-alignment"
-      ]
+      ],
+      "mlbPageUrl": "https://www.mlb.com/video/fielding-alignment-for-chicago-september-5-vs-marlins"
     },
     {
       "id": "fielding-alignment-for-miami-september-5-vs-cubs",
@@ -1534,7 +1571,8 @@
       "tags": [
         "data-visualization",
         "darkroom-fielding-alignment"
-      ]
+      ],
+      "mlbPageUrl": "https://www.mlb.com/video/fielding-alignment-for-miami-september-5-vs-cubs"
     },
     {
       "id": "japanese-highlights-cubs-marlins-x0558",
@@ -1567,7 +1605,8 @@
       "tags": [
         "japanese-language",
         "vod"
-      ]
+      ],
+      "mlbPageUrl": "https://www.mlb.com/video/japanese-highlights-cubs-marlins-x0558"
     },
     {
       "id": "starting-lineups-for-cubs-at-marlins-september-5-2026",
@@ -1604,7 +1643,8 @@
       "tags": [
         "data-visualization",
         "darkroom-starting-lineup"
-      ]
+      ],
+      "mlbPageUrl": "https://www.mlb.com/video/starting-lineups-for-cubs-at-marlins-september-5-2026"
     }
   ],
   "boxscore": {

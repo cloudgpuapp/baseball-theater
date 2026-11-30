@@ -270,12 +270,13 @@ export function GamePage({ variant, setFooter }: { variant: LayoutVariant;
 
 					{rooms.includes("live") ? (
 						<Tabs.Panel value="live" pt="md">
-							<LiveRoom game={game} variant={variant} />
+							{/* Keyed on the game: each game's Live room starts on its default, even after a move from another game already loaded. */}
+							<LiveRoom key={game.gamePk} game={game} variant={variant} />
 						</Tabs.Panel>
 					) : null}
 
 					<Tabs.Panel value="plays" pt="md">
-						<PlaysPanel game={game} />
+						<PlaysPanel game={game} variant={variant} />
 					</Tabs.Panel>
 
 					<Tabs.Panel value="box" pt="md">

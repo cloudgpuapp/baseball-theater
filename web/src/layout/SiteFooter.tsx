@@ -51,8 +51,16 @@ function PageLink({ to, children }: { to: string;
  * nothing beside it. Then a hairline (Light at 12%), two columns of links under their headings,
  * 48px apart at mobile and 64px at medium and desktop, inset 16px or 24px (A14's `Width=Mobile` /
  * `Width=Wide`; owner, 2026-11-19: "24px, as drawn"), and last a centred, muted
- * "© {year} Baseball Theater", the year from `copyrightYear`. Nothing else: no age, no logo, no
- * site address (A14 Nothing else).
+ * "© {year} Baseball Theater", the year from `copyrightYear`, with no age, no logo and no site
+ * address (A14 Nothing else).
+ *
+ * After the copyright, in the same line and style, MLB's credit (S253), in the owner's words
+ * (2026-11-28: "It should say video is from MLBAM and data is sourced from MLB and others, with a link
+ * to a page called Attributions."): "Video is from MLBAM and data is sourced from MLB and others." in
+ * its own span (the copyright in another, so each reads apart), then an Attributions link to `/attributions`, the page naming each source, drawn as
+ * `PageLink` draws the footer's page links (an `Anchor` in Light) at the line's 12px. The owner chose
+ * no design for it (2026-11-28: "S252 needs no design"), so it adds nothing newly drawn. It is in this
+ * one footer, so every page the shell draws carries it.
  *
  * The list is A14's, all six links: "Baseball Theater" reads About, Changelog, Support & Community,
  * and "Legal" Privacy policy, Terms of use, then Your data (S154 added About, Privacy policy and
@@ -103,7 +111,11 @@ export function SiteFooter({ live, variant }: { live: boolean;
 					</Stack>
 				</Group>
 				<Text fz={12} c="var(--bt-muted)" ta="center" py={24} lh="16px">
-					© {copyrightYear(new Date())} Baseball Theater
+					<span>© {copyrightYear(new Date())} Baseball Theater</span>{" "}
+					<span>Video is from MLBAM and data is sourced from MLB and others.</span>{" "}
+					<Anchor component={Link} to="/attributions" fz={12} c="var(--bt-light)" lh="16px">
+						Attributions
+					</Anchor>
 				</Text>
 			</Box>
 		</Box>

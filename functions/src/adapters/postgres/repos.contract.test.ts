@@ -22,9 +22,10 @@ import type { ScheduleRepository } from "@bt/ports";
 import { FixtureMlbStatsClient } from "../fixtures/mlb.js";
 import { memoryScheduleStores } from "../memory/repos.js";
 import {
-	describeClipEngagementContract, describeGameHighlightContract, describeExtrasRepairContract, describeGameRecheckContract, describeGameStateContract,
+	describeClipEngagementContract, describeGameActionsContract, describeGameHighlightContract,
+	describeExtrasRepairContract, describeGameRecheckContract, describeGameStateContract,
 	describeLateAsksMarkContract, describeOwedEdgePurgeContract,
-	describePlayerIdContract, describeServedBaseContract,
+	describePlayerIdContract, describeServedBaseContract, withOneAtBat,
 } from "../repository-contract.js";
 import { contractGame, describeStorageContract } from "../storage-contract.js";
 import type { PostgresDb } from "./repos.js";
@@ -366,6 +367,24 @@ describe.each([
 		expect((await repo.listScheduleMonthChecks("2026-09", "2026-09"))[0]?.claimedAt).toBe(later(25 * 60_000));
 		expect(await repo.claimScheduleMonth("2026-09", later(30 * 60_000 - 1))).toBe(false);
 		expect(await repo.claimScheduleMonth("2026-09", later(30 * 60_000))).toBe(true);
+	});
+});
+
+// S266 AC 5: an at-bat's actions are part of the stored document, so they read back as written (case (t)).
+describeGameActionsContract("S266 AC 5 PostgresGameRepository", fresh((d) => new PostgresGameRepository(d)), contractGame);
+
+describe("S266 AC 5 Postgres games stored before S266", () =>
+{
+	it("S266 AC 5: a game stored before S266, with no actions, reads as none without an error", async () =>
+	{
+		await emptied();
+		const old = withOneAtBat(await contractGame(266002, "2024-07-04"));
+		// Written as a row stored before S266 was, by SQL rather than through the repository.
+		await db.execute(sql`INSERT INTO games (game_pk, official_date, version, document)
+			VALUES (${old.gamePk}, ${old.officialDate}, ${old.version}, ${JSON.stringify(old)}::jsonb)`);
+		const stored = await new PostgresGameRepository(db).getByPk(266002);
+		expect(stored?.plays).toHaveLength(1);
+		expect(stored?.plays[0] && "actions" in stored.plays[0]).toBe(false);
 	});
 });
 

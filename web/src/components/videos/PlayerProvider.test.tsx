@@ -352,6 +352,102 @@ describe("S198: out of the way (AC 4)", () =>
 	});
 });
 
+describe("S253: the full player's Direct and MLB.com, wherever the provider draws it (AC 5)", () =>
+{
+	const PAGE = "https://www.mlb.com/video/conforto-clubs-cubs-200th-homer-in-close-win";
+	const CONFORTO: Video = {
+		...clip("conforto", "Conforto homers"),
+		mlbPageUrl: PAGE,
+	};
+	/** A game's recap with its MLB.com page, whose title Hide Scores changes (S75). */
+	const RECAP_ON_MLB: Video = {
+		...RECAP,
+		mlbPageUrl: "https://www.mlb.com/video/yankees-beat-red-sox",
+	};
+
+	function renderPages()
+	{
+		render(
+			<MantineProvider>
+				<MemoryRouter initialEntries={["/videos"]}>
+					<PlayerProvider variant="desktop">
+						<Chrome />
+						<Routes>
+							<Route path="/videos" element={<ClipsPage name="Videos" clips={[CONFORTO]} />} />
+							<Route path="/game" element={<ClipsPage name="Game" clips={[RECAP_ON_MLB]} gamePk={823823} />} />
+							<Route path="/stage" element={<PlayerStage video={CONFORTO} autoPlay={false} />} />
+							<Route path="*" element={<h1>Standings</h1>} />
+						</Routes>
+					</PlayerProvider>
+				</MemoryRouter>
+			</MantineProvider>,
+		);
+	}
+
+	/** The actions row's links inside `host`, by their visible text, with each one's href. */
+	async function actionLinks(host: HTMLElement): Promise<[string, string | null][]>
+	{
+		const row = await within(host).findByRole("toolbar", {
+			name: "Video actions",
+		});
+		return within(row).getAllByRole("link").map((link) => [link.textContent ?? "", link.getAttribute("href")]);
+	}
+
+	it("S253 AC 5: a clip opened in the dialog shows Direct and MLB.com", async () =>
+	{
+		renderPages();
+		fireEvent.click(screen.getByRole("link", {
+			name: "Play Conforto homers",
+		}));
+		expect(await actionLinks(await screen.findByRole("dialog"))).toEqual([["Direct", CONFORTO.playbackUrl], ["MLB.com", PAGE]]);
+	});
+
+	it("S253 AC 5: the same clip on the stage shows Direct and MLB.com", async () =>
+	{
+		renderPages();
+		fireEvent.click(screen.getByRole("link", {
+			name: "Stage",
+		}));
+		const stage = await screen.findByRole("region", {
+			name: "Video player",
+		});
+		expect(await actionLinks(stage)).toEqual([["Direct", CONFORTO.playbackUrl], ["MLB.com", PAGE]]);
+	});
+
+	it("S253 AC 5: sent to the corner, the clip shows neither", async () =>
+	{
+		renderPages();
+		const video = await play(CONFORTO.title, 4);
+		fireEvent.click(within(screen.getByRole("toolbar", {
+			name: "Video actions",
+		})).getByRole("button", {
+			name: "Mini player",
+		}));
+		await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+		expectInCorner(video, 4);
+		expect(within(corner()).queryByRole("toolbar")).toBeNull();
+		expect(within(corner()).queryByRole("link")).toBeNull();
+		expect(screen.queryByText("MLB.com")).toBeNull();
+	});
+
+	it("S253 AC 5: Hide Scores changes neither action, on or off", async () =>
+	{
+		for (const hidden of [true, false])
+		{
+			await act(() => setHideScores(hidden));
+			renderPages();
+			fireEvent.click(screen.getByRole("link", {
+				name: "Game",
+			}));
+			fireEvent.click(await screen.findByRole("link", {
+				name: `Play ${RECAP_ON_MLB.title}`,
+			}));
+			expect(await actionLinks(await screen.findByRole("dialog"))).toEqual([["Direct", RECAP_ON_MLB.playbackUrl], ["MLB.com", RECAP_ON_MLB.mlbPageUrl]]);
+			cleanup();
+		}
+	});
+});
+
 describe("S198: one player above the routes (AC 3)", () =>
 {
 	it("S198 AC 3: a stage waiting on its first clip never takes the player from the corner, and takes it once the corner closes", async () =>

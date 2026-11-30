@@ -99,7 +99,7 @@ const FRAMES: { frame: string;
 		ready: async (page) =>
 		{
 			await page.getByRole("navigation", {
-				name: "Inning sidebar",
+				name: "Inning picker",
 			}).getByRole("button", {
 				name: "Runs",
 			}).click();

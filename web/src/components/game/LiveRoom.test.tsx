@@ -140,9 +140,26 @@ describe("the Live pitch theater (S64)", () =>
 	{
 		const panel = await livePanel();
 		expect(within(panel).getByTestId("card-pitcher")).toHaveTextContent("Ryan Gusto");
-		expect(within(panel).getByTestId("card-pitcher")).toHaveTextContent("RHP · 55 Pitches (35 S)");
+		expect(within(panel).getByTestId("card-pitcher")).toHaveTextContent("RHP · 55 P (35 S / 20 B)");
 		expect(within(panel).getByTestId("card-batter")).toHaveTextContent("Alex Bregman");
 		expect(within(panel).getByTestId("card-batter")).toHaveTextContent("RHB · 0-1");
+	});
+
+	it("S267 AC 5: the Live room turns the cards' headshots on, each the player's photo named by its alt text", async () =>
+	{
+		for (const variant of ["mobile", "medium"] as const)
+		{
+			const panel = await livePanel(variant);
+			const pitcher = within(panel).getByTestId("card-pitcher");
+			const batter = within(panel).getByTestId("card-batter");
+			expect(within(pitcher).getByRole("img", {
+				name: "Ryan Gusto",
+			})).toHaveAttribute("src", expect.stringContaining("/people/687473/headshot/"));
+			expect(within(batter).getByRole("img", {
+				name: "Alex Bregman",
+			})).toHaveAttribute("src", expect.stringContaining("/people/608324/headshot/"));
+			cleanup();
+		}
 	});
 
 	it("sequence: newest first, the newest expanded with spin, break, release, zone and result; the rest collapsed", async () =>
@@ -159,19 +176,27 @@ describe("the Live pitch theater (S64)", () =>
 		]);
 		expect(list.map((row) => row.dataset.expanded)).toEqual(["true", "false", "false", "false", "false"]);
 		const detail = within(list[0]!).getByTestId("pitch-detail");
-		for (const text of ["2,329 RPM", "6.4 in / 15.6 in", "6.4 ft", "Outside, Up-Left", "Hit By Pitch"]) expect(detail).toHaveTextContent(text);
-		expect(list[0]).toHaveTextContent("96.0 mph");
+		for (const text of ["2,329 RPM", "6.4 in (H) · 15.6 in (V)", "6.4 ft", "Outside, Up-Left", "Hit By Pitch"]) expect(detail).toHaveTextContent(text);
+		expect(list[0]).toHaveTextContent("96.0 MPH");
 	});
 
-	it("sequence: at medium and desktop the detail is the four-column grid and the status sits beside the zone (variant)", async () =>
+	// S64's grid test and its "status sits beside the zone" (the `live-top` row that held the cards, zone, status
+	// and chart), rewritten for game-rooms A9 (S204): the detail is label and value rows at every pairing, and until
+	// S268 places them in the pitch view's columns the status card and chart sit in a row above the split pitch view.
+	it("sequence: at medium and desktop the detail is label and value rows, not a grid, and the status sits above the split pitch view (variant)", async () =>
 	{
 		for (const variant of ["medium", "desktop"] as const)
 		{
 			const panel = await livePanel(variant);
-			expect(within(panel).getByTestId("pitch-detail-grid")).toBeInTheDocument();
+			const detail = within(panel).getByTestId("pitch-detail");
+			expect(detail).toHaveTextContent(/^Spin rate.*Break.*Release point.*Zone.*Result detail/);
 			const top = within(panel).getByTestId("live-top");
-			expect(within(top).getByTestId("live-zone")).toBeInTheDocument();
+			const view = within(panel).getByTestId("pitch-view");
 			expect(within(top).getByTestId("live-status")).toBeInTheDocument();
+			expect(within(top).queryByTestId("live-zone")).toBeNull();
+			expect(top.compareDocumentPosition(view) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+			expect(view).toHaveAttribute("data-layout", "split");
+			expect(within(view).getByTestId("live-zone")).toBeInTheDocument();
 			cleanup();
 		}
 	});
@@ -200,7 +225,7 @@ describe("the Live pitch theater (S64)", () =>
 		expect(rows(panel)[2]).toHaveAttribute("data-expanded", "true");
 	});
 
-	it("zone: the catcher's view alone, a dot per pitch, the batter on their side; Side view and Top view links show those charts", async () =>
+	it("zone: the catcher's view alone, a dot per pitch, the batter on their side; one link shows the side and top charts together (A9, S204)", async () =>
 	{
 		const panel = await livePanel();
 		const scene = within(panel).getByTestId("catcher-view");
@@ -212,21 +237,15 @@ describe("the Live pitch theater (S64)", () =>
 		expect(within(panel).queryByText(/Top-down/)).toBeNull();
 
 		fireEvent.click(within(panel).getByRole("button", {
-			name: "Side view",
+			name: "Show side and top views",
 		}));
 		expect(within(panel).getByText(/Side view \(/)).toBeInTheDocument();
-		expect(within(panel).queryByText(/Top-down/)).toBeNull();
-		fireEvent.click(within(panel).getByRole("button", {
-			name: "Top view",
-		}));
 		expect(within(panel).getByText(/Top-down/)).toBeInTheDocument();
 		fireEvent.click(within(panel).getByRole("button", {
-			name: "Side view",
+			name: "Hide side and top views",
 		}));
 		expect(within(panel).queryByText(/Side view \(/)).toBeNull();
-		expect(within(panel).getByRole("button", {
-			name: "Top view",
-		})).toHaveAttribute("aria-pressed", "true");
+		expect(within(panel).queryByText(/Top-down/)).toBeNull();
 	});
 
 	it("live: a new pitch arriving jumps to it and replays it in the zone; the pitch there on opening doesn't", async () =>
@@ -255,26 +274,6 @@ describe("the Live pitch theater (S64)", () =>
 		expect(rows(panel)[0]).toHaveAttribute("data-expanded", "true");
 	});
 
-	it("live: with every pitch closed, a new pitch arrives open (#522)", async () =>
-	{
-		const client = createQueryClient();
-		const panel = await livePanel("mobile", client);
-		fireEvent.click(within(rows(panel)[0]!).getByRole("button"));
-		await throwPitch(client);
-		await waitFor(() => expect(rows(panel)[0]).toHaveTextContent(/^6 · /));
-		expect(rows(panel).map((row) => row.dataset.expanded)).toEqual(["true", "false", "false", "false", "false", "false"]);
-	});
-
-	it("live: with an older pitch open by choice, a new pitch arrives closed and the chosen one stays open (#522)", async () =>
-	{
-		const client = createQueryClient();
-		const panel = await livePanel("mobile", client);
-		// Pitch 2 (fourth from the top), opened by hand.
-		fireEvent.click(within(rows(panel)[3]!).getByRole("button"));
-		await throwPitch(client);
-		await waitFor(() => expect(rows(panel)[0]).toHaveTextContent(/^6 · /));
-		expect(rows(panel).map((row) => row.dataset.expanded)).toEqual(["false", "false", "false", "false", "true", "false"]);
-	});
 
 	it("no win probability renders", async () =>
 	{
@@ -308,7 +307,7 @@ describe("the Live pitch theater (S64)", () =>
 		expect(screen.queryAllByTestId("pitch-row")).toHaveLength(0);
 		expect(within(within(screen.getByRole("tabpanel")).getByTestId("catcher-view")).queryAllByRole("button")).toHaveLength(0);
 		fireEvent.click(within(screen.getByRole("tabpanel")).getByRole("button", {
-			name: "Side view",
+			name: "Show side and top views",
 		}));
 		expect(within(screen.getByRole("tabpanel")).getByText("Select a pitch to see trajectory.")).toBeInTheDocument();
 		cleanup();
@@ -471,6 +470,302 @@ describe("one status row (S109):", () =>
 			expect(status.textContent).toMatch(/Top 3rd$/);
 			expect(status).not.toHaveTextContent(/\bOuts?\b/);
 			expect(panel).not.toHaveTextContent(/Count:/);
+			cleanup();
+		}
+	});
+});
+
+/**
+ * S204 AC 7: which pitch Live keeps open (game-rooms A9, ## Rules, **The Live room**), from the owner's answers
+ * of 2026-11-29: the newest open by default and an arrival opening; an older pitch the reader opened kept, the
+ * arrival joining dimmed; every pitch closed kept closed, arrivals opening nothing, across new batters too (A9-Q11,
+ * A9-Q14); reopening the newest or leaving the room (unmount and mount) back to the default. The live fixture's
+ * at-bat has five pitches; each step serves a newer version of the game through the query cache, as the live
+ * socket does.
+ */
+describe("S204: Live keeps its newest pitch open (game-rooms A9)", () =>
+{
+	/** The live moment with `extra` more pitches to the current batter, or, with `newBatter`, a new at-bat after his of 1 + `extra` pitches. */
+	function moment(version: number, extra: number, newBatter = false): GamePayload
+	{
+		const game = fixture();
+		const last = game.plays.at(-1)!;
+		const thrown = last.pitches.at(-1)!;
+		const pitches = (index: number, from: number, count: number) => Array.from({
+			length: count,
+		}, (_, i) => ({
+			...thrown,
+			pitchNumber: from + i,
+			playId: `s204-${index}-${from + i}`,
+		}));
+		const current = {
+			...last,
+			pitches: [...last.pitches, ...(newBatter ? [] : pitches(last.about.atBatIndex, last.pitches.length + 1, extra))],
+		};
+		const next = {
+			...last,
+			about: {
+				...last.about,
+				atBatIndex: last.about.atBatIndex + 1,
+			},
+			pitches: pitches(last.about.atBatIndex + 1, 1, 1 + extra),
+		};
+		return {
+			...game,
+			version,
+			plays: [...game.plays.slice(0, -1), current, ...(newBatter ? [next] : [])],
+		};
+	}
+
+	/** Each replay's first frame lands ten seconds in, so an arrival's replay ends at once and its dot is drawn. */
+	function fastReplays(): void
+	{
+		vi.stubGlobal("requestAnimationFrame", (tick: FrameRequestCallback) => setTimeout(() => tick(performance.now() + 10_000), 0));
+		vi.stubGlobal("cancelAnimationFrame", (id: number) => clearTimeout(id));
+	}
+
+	/** Renders the Live room at mobile on `client`, its fetch serving `game`, and returns the tab panel. */
+	async function mount(client: ReturnType<typeof createQueryClient>, game: GamePayload): Promise<HTMLElement>
+	{
+		vi.stubGlobal("fetch", vi.fn(() => Promise.resolve(jsonResponse(game))));
+		render(
+			<MantineProvider>
+				<QueryClientProvider client={client}>
+					<MemoryRouter initialEntries={["/game/823823/live"]}>
+						<Routes>
+							<Route path="/game/:gamePk/:tab" element={<GamePage variant="mobile" />} />
+						</Routes>
+					</MemoryRouter>
+				</QueryClientProvider>
+			</MantineProvider>,
+		);
+		await screen.findByTestId("matchup-cards");
+		return screen.getByRole("tabpanel");
+	}
+
+	/** A room on the live moment, with `serve` to push a newer game and `remount` to leave the room and come back. */
+	async function room()
+	{
+		fastReplays();
+		const client = createQueryClient();
+		let version = 1;
+		let current = moment(version, 0);
+		let panel = await mount(client, current);
+		return {
+			panel: () => panel,
+			async serve(extra: number, newBatter = false)
+			{
+				version += 1;
+				current = moment(version, extra, newBatter);
+				const newest = current.plays.at(-1)!.pitches.at(-1)!.pitchNumber;
+				await act(async () =>
+				{
+					writeGame(client, current);
+				});
+				await waitFor(() => expect(rows(panel)[0]).toHaveTextContent(new RegExp(`^${newest} · `)));
+			},
+			async remount()
+			{
+				cleanup();
+				panel = await mount(client, current);
+			},
+		};
+	}
+
+	/** Each row, newest first, as its pitch number, then `open`, `dimmed` or `plain`. */
+	function list(panel: HTMLElement): string[]
+	{
+		return rows(panel).map((row) =>
+		{
+			const n = row.textContent!.split(" ·")[0];
+			return `${n} ${row.dataset.expanded === "true" ? "open" : row.dataset.dimmed === "true" ? "dimmed" : "plain"}`;
+		});
+	}
+
+	/**
+	 * Every row in the list, newest first, with `open` (or none) open and the rest dimmed, or plain with none open;
+	 * and the zone's chosen dot the same pitch, once a replaying arrival has landed (its dot is drawn when it lands).
+	 */
+	async function expectOpen(panel: HTMLElement, open: number | null): Promise<void>
+	{
+		expect(list(panel)).toEqual(rows(panel).map((row) =>
+		{
+			const n = Number(row.textContent!.split(" ·")[0]);
+			return `${n} ${open === null ? "plain" : n === open ? "open" : "dimmed"}`;
+		}));
+		await waitFor(() =>
+		{
+			const pressed = within(within(panel).getByTestId("catcher-view")).queryAllByRole("button", {
+				pressed: true,
+			});
+			expect(pressed.map((dot) => dot.getAttribute("aria-label"))).toEqual(open === null ? [] : [`Pitch ${open}`]);
+		});
+	}
+
+	/** Taps the row of pitch `n`. */
+	function tap(panel: HTMLElement, n: number): void
+	{
+		const row = rows(panel).find((r) => r.textContent!.startsWith(`${n} · `))!;
+		fireEvent.click(within(row).getByRole("button"));
+	}
+
+	it("S204 AC 7 Default, then an arrival: the new pitch opens, the rest dimmed, and it replays in the zone", async () =>
+	{
+		const live = await room();
+		await expectOpen(live.panel(), 5);
+		await live.serve(1);
+		// It replays in the zone: its ball is in the air.
+		await waitFor(() => expect(within(live.panel()).getByTestId("zone-ball")).toBeInTheDocument());
+		await expectOpen(live.panel(), 6);
+	});
+
+	it("S204 AC 7 Older, then an arrival: it joins dimmed, and the zone and the reader's choice stay on theirs", async () =>
+	{
+		const live = await room();
+		tap(live.panel(), 3);
+		await expectOpen(live.panel(), 3);
+		const replays = vi.spyOn(window, "requestAnimationFrame");
+		await live.serve(1);
+		await expectOpen(live.panel(), 3);
+		// Nothing replayed: the zone stays on theirs.
+		expect(replays).not.toHaveBeenCalled();
+	});
+
+	it("S204 AC 7 Older, then reopening the newest: back to Default, so the next arrival opens", async () =>
+	{
+		const live = await room();
+		tap(live.panel(), 3);
+		tap(live.panel(), 5);
+		await expectOpen(live.panel(), 5);
+		await live.serve(1);
+		await expectOpen(live.panel(), 6);
+	});
+
+	it("S204 AC 7 Older, then a new batter: back to Default, his newest pitch open, and his next arrival opens", async () =>
+	{
+		const live = await room();
+		tap(live.panel(), 3);
+		await live.serve(0, true);
+		await expectOpen(live.panel(), 1);
+		await live.serve(1, true);
+		await expectOpen(live.panel(), 2);
+	});
+
+	it("S204 AC 7 Older, then unmount and mount: back to Default", async () =>
+	{
+		const live = await room();
+		tap(live.panel(), 3);
+		await live.serve(1);
+		await expectOpen(live.panel(), 3);
+		await live.remount();
+		await expectOpen(live.panel(), 6);
+		await live.serve(2);
+		await expectOpen(live.panel(), 7);
+	});
+
+	it("S204 AC 7 Default, then closing the open pitch, then two arrivals: none open after each, nothing dimmed", async () =>
+	{
+		const live = await room();
+		tap(live.panel(), 5);
+		await expectOpen(live.panel(), null);
+		await live.serve(1);
+		await expectOpen(live.panel(), null);
+		const replays = vi.spyOn(window, "requestAnimationFrame");
+		await live.serve(2);
+		await expectOpen(live.panel(), null);
+		expect(replays).not.toHaveBeenCalled();
+	});
+
+	it("S204 AC 7 Closed, then opening an older pitch, then an arrival: the arrival joins dimmed", async () =>
+	{
+		const live = await room();
+		tap(live.panel(), 5);
+		tap(live.panel(), 3);
+		await live.serve(1);
+		await expectOpen(live.panel(), 3);
+	});
+
+	it("S204 AC 7 Closed, then opening an older pitch, then closing it: Closed, so the next arrival opens nothing", async () =>
+	{
+		const live = await room();
+		tap(live.panel(), 5);
+		tap(live.panel(), 3);
+		tap(live.panel(), 3);
+		await expectOpen(live.panel(), null);
+		await live.serve(1);
+		await expectOpen(live.panel(), null);
+	});
+
+	it("S204 AC 7 Closed, then a new batter: still none open, and his next arrival opens nothing", async () =>
+	{
+		const live = await room();
+		tap(live.panel(), 5);
+		await live.serve(0, true);
+		await expectOpen(live.panel(), null);
+		await live.serve(1, true);
+		await expectOpen(live.panel(), null);
+	});
+
+	it("S204 AC 7 Closed, then opening the newest: Default, so the next arrival opens", async () =>
+	{
+		const live = await room();
+		tap(live.panel(), 5);
+		tap(live.panel(), 5);
+		await expectOpen(live.panel(), 5);
+		await live.serve(1);
+		await expectOpen(live.panel(), 6);
+	});
+
+	it("S204 AC 7 Closed, then unmount and mount: Default, the newest open", async () =>
+	{
+		const live = await room();
+		tap(live.panel(), 5);
+		await live.serve(1);
+		await expectOpen(live.panel(), null);
+		await live.remount();
+		await expectOpen(live.panel(), 6);
+	});
+
+	it("an older pitch a later update no longer holds gives way to the newest, rather than leave every row dimmed", async () =>
+	{
+		fastReplays();
+		const client = createQueryClient();
+		const panel = await livePanel("mobile", client);
+		tap(panel, 4);
+		const game = fixture();
+		const last = game.plays.at(-1)!;
+		await act(async () =>
+		{
+			writeGame(client, {
+				...game,
+				version: 2,
+				plays: [...game.plays.slice(0, -1), {
+					...last,
+					pitches: last.pitches.slice(0, 3),
+				}],
+			});
+		});
+		await waitFor(() => expect(rows(panel)).toHaveLength(3));
+		await expectOpen(panel, 3);
+	});
+
+	it("S204 AC 7 no Pitch sequence heading at mobile: the list follows the pitch view's zone with no heading over it", async () =>
+	{
+		const panel = await livePanel("mobile");
+		expect(within(panel).queryByText("Pitch sequence")).toBeNull();
+		expect(within(panel).getByTestId("pitch-view")).toHaveAttribute("data-layout", "stacked");
+	});
+
+	it("S204 AC 7 side-and-top view starts closed at every pairing, behind Show side and top views", async () =>
+	{
+		for (const variant of ["mobile", "medium", "desktop"] as const)
+		{
+			const panel = await livePanel(variant);
+			expect(within(panel).getByRole("button", {
+				name: "Show side and top views",
+			})).toHaveAttribute("aria-expanded", "false");
+			expect(within(panel).queryByText(/Side view \(/)).toBeNull();
+			expect(within(panel).queryByText(/Top-down/)).toBeNull();
 			cleanup();
 		}
 	});

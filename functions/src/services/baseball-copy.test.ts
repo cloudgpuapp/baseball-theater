@@ -6,18 +6,16 @@
  */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { PGlite } from "@electric-sql/pglite";
 import type { GameSnapshot } from "@bt/domain";
 import { applyIfNewer, projectGame } from "@bt/domain";
 import { sql } from "drizzle-orm";
 import type { SQL } from "drizzle-orm";
 import { PgDialect } from "drizzle-orm/pg-core";
-import { drizzle as drizzlePglite } from "drizzle-orm/pglite";
 import { migrate as migratePglite } from "drizzle-orm/pglite/migrator";
 import {
-	afterEach, describe, expect, it, vi,
+	describe, expect, it, vi,
 } from "vitest";
-import { MIGRATIONS_FOLDER, migratedPglite } from "../adapters/postgres/migrate.js";
+import { MIGRATIONS_FOLDER } from "../adapters/postgres/migrate.js";
 import { FixtureMlbStatsClient } from "../adapters/fixtures/mlb.js";
 import type { PostgresDb } from "../adapters/postgres/repos.js";
 import { PostgresGameProjectionRepository, upsertGame } from "../adapters/postgres/repos.js";
@@ -28,33 +26,24 @@ import {
 } from "./baseball-copy.js";
 import { DATA_CLASSIFICATION } from "./data-classification.js";
 import { FIRST_WHEN, migrationsWith } from "../test/migrations-folder.js";
+import type { ReusedPglite } from "../test/reused-pglite.js";
+import { reusedPglites } from "../test/reused-pglite.js";
 
 /**
- * Every database a test here opened, closed once it ends. This file opens one or two per test, ~60 in all, each holding
- * 100–200 MB; left open, they took a worker past 8 GB once each was loaded from the migrated-database snapshot (whose
- * copies weigh more), and CI's functions shard ran out of memory (#398).
+ * The databases this file's tests share (S223; `reusedPglites`): four, the most one test takes (the refusal test's two
+ * productions, its target and its keyless target). A test used to open one or two of its own, ~60 in all, at ~0.6 s each
+ * (a bare `new PGlite()` for an unmigrated target ~1.9 s), most of the file's time; each now takes them reset to what a
+ * new one would be, so whatever a test left in a database (rows, a column added, a trigger, a role, `SET ROLE`) is gone
+ * before the next test takes it, and no state passes from test to test. Never close one. Four open at once also keep the
+ * worker's memory down, which ~60 opened in turn once took past 8 GB until each was closed (#398).
  */
-const opened: PGlite[] = [];
+const databases = reusedPglites(4);
 
-/** Records `pglite` to be closed after the current test, and returns it. */
-function opening(pglite: PGlite): PGlite
+/** A migrated database with no rows, as a newly opened `migratedPglite` is. */
+function openDb(): Promise<ReusedPglite>
 {
-	opened.push(pglite);
-	return pglite;
+	return databases.migrated();
 }
-
-/** A fresh migrated database (`migratedPglite`) that is closed after the current test. */
-async function openDb(): ReturnType<typeof migratedPglite>
-{
-	const made = await migratedPglite();
-	opened.push(made.pglite);
-	return made;
-}
-
-afterEach(async () =>
-{
-	await Promise.all(opened.splice(0).map((pglite) => pglite.close()));
-});
 
 const PERSONAL_TABLES = Object.entries(DATA_CLASSIFICATION.postgresTables).filter(([, label]) => label.kind !== "none").map(([table]) => table);
 
@@ -214,10 +203,10 @@ function copy(source: PostgresDb, target: PostgresDb, extra: Partial<CopyDeps> =
 
 const NOW = new Date("2026-11-13T12:00:00.000Z");
 
-/** A fresh PGlite migrated from `folder`. */
+/** A database migrated from nothing from `folder`, as a fresh PGlite would be. */
 async function migratedFrom(folder: string): Promise<PostgresDb>
 {
-	const db = drizzlePglite(opening(new PGlite())) as unknown as PostgresDb;
+	const { db } = await databases.unmigrated();
 	await migratePglite(db as Parameters<typeof migratePglite>[0], {
 		migrationsFolder: folder,
 	});
@@ -852,7 +841,7 @@ describe("copyBaseballData (S117)", () =>
 	it("AC 3 ahead: an unmigrated target is migrated, from the folder the copy compares against, before anything is copied", async () =>
 	{
 		const source = await production();
-		const target = drizzlePglite(opening(new PGlite())) as unknown as PostgresDb;
+		const { db: target } = await databases.unmigrated();
 		const folders: string[] = [];
 		await copy(source, target, {
 			migrateTarget: async (folder) =>

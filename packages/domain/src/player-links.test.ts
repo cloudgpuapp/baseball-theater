@@ -4,7 +4,7 @@ import {
 import { entitlementsForTier, PATRON_TIERS } from "./entitlements.js";
 import type { PlayerIds, StatsProvider } from "./player-links.js";
 import {
-	effectiveStatsProvider, gamePersonIds, playerProfileUrl, STATS_PROVIDERS,
+	effectiveStatsProvider, gamePersonIds, mlbVideoPageUrl, PERSON_ID_MAX, playerHeadshotUrl, playerProfileUrl, STATS_PROVIDERS,
 } from "./player-links.js";
 import type { GameSnapshot } from "./types.js";
 
@@ -49,6 +49,71 @@ describe("playerProfileUrl (S209 AC 2)", () =>
 	it("S209 AC 2: no URL carries a name, so a renamed player's link still works", () =>
 	{
 		for (const provider of STATS_PROVIDERS) expect(playerProfileUrl(provider, ASSAD)).not.toMatch(/javier|assad-/i);
+	});
+});
+
+describe("mlbVideoPageUrl (S253 AC 1)", () =>
+{
+	it("S253 AC 1: a real slug from the content feed is its clip's page on MLB.com", () =>
+	{
+		expect(mlbVideoPageUrl("conforto-clubs-cubs-200th-homer-in-close-win")).toBe("https://www.mlb.com/video/conforto-clubs-cubs-200th-homer-in-close-win");
+		expect(mlbVideoPageUrl("abs-challenge-2026-09-05-9")).toBe("https://www.mlb.com/video/abs-challenge-2026-09-05-9");
+	});
+
+	it("S253 AC 1: an empty or missing slug has no page", () =>
+	{
+		expect(mlbVideoPageUrl("")).toBeNull();
+		expect(mlbVideoPageUrl(undefined)).toBeNull();
+		expect(mlbVideoPageUrl(null)).toBeNull();
+	});
+
+	it("S253 AC 1: a slug of hyphens alone, or one starting with a hyphen, names no clip, so it has no page", () =>
+	{
+		for (const slug of ["-", "---", "-clip"]) expect(mlbVideoPageUrl(slug), slug).toBeNull();
+		expect(mlbVideoPageUrl("a-")).toBe("https://www.mlb.com/video/a-");
+	});
+
+	it("S253 AC 1: an uppercase slug is not MLB's form, so it has no page", () =>
+	{
+		expect(mlbVideoPageUrl("Conforto-Clubs")).toBeNull();
+	});
+
+	it("S253 AC 1: a slug with a / or ? would point elsewhere, so it has no page", () =>
+	{
+		expect(mlbVideoPageUrl("../news/other")).toBeNull();
+		expect(mlbVideoPageUrl("a/b")).toBeNull();
+		expect(mlbVideoPageUrl("clip?autoplay=1")).toBeNull();
+	});
+
+	it("S253 AC 1: any other character (a space, #, %, a dot, a non-ASCII letter) has no page", () =>
+	{
+		for (const slug of ["a b", "a#b", "a%2Fb", "a.b", "café", "a_b", " clip"]) expect(mlbVideoPageUrl(slug), slug).toBeNull();
+	});
+});
+
+describe("playerHeadshotUrl (S267 AC 5)", () =>
+{
+	it("S267 AC 5: builds the player's headshot on MLB's image server from MLB's person id", () =>
+	{
+		// This address answered 200 with a JPEG on 2026-11-29 (Ryan Gusto, the live fixture's pitcher).
+		expect(playerHeadshotUrl(687473)).toBe("https://img.mlbstatic.com/mlb-photos/image/upload/d_people:generic:headshot:67:current.png/w_120,q_auto:best/v1/people/687473/headshot/67/current");
+		expect(playerHeadshotUrl(PERSON_ID_MAX)).toContain(`/people/${PERSON_ID_MAX}/headshot/`);
+	});
+
+	it("S267 AC 5: id 0, what mapAtBat writes for a player MLB left out, has no headshot", () =>
+	{
+		expect(playerHeadshotUrl(0)).toBeNull();
+	});
+
+	it("S267 AC 5: a negative id has no headshot", () =>
+	{
+		expect(playerHeadshotUrl(-1)).toBeNull();
+		expect(playerHeadshotUrl(-687473)).toBeNull();
+	});
+
+	it("S267 AC 5: an id that isn't an integer (a fraction, NaN, Infinity, past the safe range) has no headshot", () =>
+	{
+		for (const id of [1.5, Number.NaN, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER + 1]) expect(playerHeadshotUrl(id), String(id)).toBeNull();
 	});
 });
 

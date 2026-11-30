@@ -29,7 +29,6 @@ import { HttpMlbStatsClient } from "../adapters/http/mlb.js";
 import {
 	InMemoryGameProjectionRepository, InMemoryGameRepository, memoryScheduleStores,
 } from "../adapters/memory/repos.js";
-import { migratedPglite } from "../adapters/postgres/migrate.js";
 import {
 	PostgresGameProjectionRepository, PostgresGameStateRepository, PostgresGameRepository, PostgresScheduleRepository,
 } from "../adapters/postgres/repos.js";
@@ -40,6 +39,7 @@ import { runBackfill } from "./backfill.js";
 import { fileResumeStore } from "./backfill-state.js";
 import { switchGameState } from "./game-state.js";
 import { ingestGame } from "./ingest.js";
+import { reusedPglites } from "../test/reused-pglite.js";
 import {
 	OLD_GAP_MS, PoliteFetch, RECENT_GAP_MS,
 } from "./polite-fetch.js";
@@ -48,6 +48,13 @@ const NOW = () => new Date("2026-11-08T17:00:00.000Z");
 const TEMPLATE_SUMMARY = (JSON.parse(readFileSync(path.join(FIXTURES_ROOT, "schedule-2026-09-05.json"), "utf8")) as { games: ScheduleGameSummary[] }).games
 	.find((game) => game.gamePk === 823823)!;
 const TEMPLATE_FEED = (await new FixtureMlbStatsClient().fetchGameFeed(823823)).game;
+
+/**
+ * The migrated database the recorded-day cases share (S223; `reusedPglites`), in place of one opened per case (~0.6 s
+ * each). A case takes it reset to a newly migrated database with no rows, so no day or game one case stored is there for
+ * the next and no state passes between tests.
+ */
+const databases = reusedPglites(1);
 
 const dirs: string[] = [];
 afterEach(async () =>
@@ -1482,7 +1489,7 @@ describe("runBackfill on the recordings through PGlite (S122 AC 3)", () =>
 
 	it("823823: stores the day and its game through the version-guarded path, and a game stored unchanged is not rewritten", async () =>
 	{
-		const { db } = await migratedPglite();
+		const { db } = await databases.migrated();
 		const asked: string[] = [];
 		const polite = new PoliteFetch({
 			today: "2026-11-08",
@@ -1578,7 +1585,7 @@ describe("runBackfill on records before 2005 (#359)", () =>
 		const raw = path.join(FIXTURES_ROOT, "raw");
 		parseScheduleResponse(JSON.parse(readFileSync(path.join(raw, `schedule-${date}.json`), "utf8")));
 		parseLiveFeedResponse(JSON.parse(readFileSync(path.join(raw, `live-${gamePk}.json`), "utf8")));
-		const { db } = await migratedPglite();
+		const { db } = await databases.migrated();
 		const mlb = new HttpMlbStatsClient({
 			fetchImpl: oldDayFetch(),
 			now: NOW,

@@ -26,7 +26,7 @@ async function plays(page: Page, runs: boolean): Promise<void>
 {
 	await page.goto("/game/823823/plays");
 	const nav = page.getByRole("navigation", {
-		name: "Inning sidebar",
+		name: "Inning picker",
 	});
 	await nav.waitFor();
 	if (runs)

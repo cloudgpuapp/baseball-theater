@@ -9,7 +9,7 @@ import type {
 	GameRecap, HighlightKind, MediaHighlight, VideoRendition,
 } from "@bt/domain";
 import type { ContentHighlightItem, GameContentResponse } from "@bt/mlb-api";
-import { isGameRecapHighlight } from "@bt/domain";
+import { isGameRecapHighlight, mlbVideoPageUrl } from "@bt/domain";
 
 /**
  * The clip's one default URL: MLB's standard MP4 (`mp4Avc`, 720p at about 4 Mbps), which
@@ -71,6 +71,11 @@ function highlightKind(tags: readonly string[], keywords: readonly string[]): Hi
 	return "video";
 }
 
+/**
+ * One clip of MLB's content feed as BT's `MediaHighlight`: its id (MLB's, else its slug or title), the pitch MLB
+ * links it to, its words and still, the encodings `pickPlaybackUrl` / `pickRenditions` choose, what it is and
+ * whom it features (S69), and its page on MLB.com (S253), built only by `mlbVideoPageUrl` from the clip's slug.
+ */
 export function mapHighlightItem(item: ContentHighlightItem): MediaHighlight
 {
 	const keywords = item.keywordsAll ?? [];
@@ -90,6 +95,8 @@ export function mapHighlightItem(item: ContentHighlightItem): MediaHighlight
 		date: item.date ?? null,
 		teamIds,
 		tags,
+		// The clip's page on MLB.com (S253), from the slug MLB gives it; null when the slug isn't MLB's form.
+		mlbPageUrl: mlbVideoPageUrl(item.slug),
 	};
 }
 

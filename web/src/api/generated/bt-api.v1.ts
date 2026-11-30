@@ -372,6 +372,8 @@ export interface components {
                 isComplete: boolean;
                 isScoringPlay: boolean;
             };
+            /** @description The runs that scored during the at-bat rather than on its result (S266), in their order within it; absent (never `[]`) when there were none, and on games stored before S266 until they are ingested again. */
+            actions?: components["schemas"]["AtBatAction"][];
             /** @description The challenge made during the at-bat (S95); absent when there was none, and on older recordings. */
             challenge?: components["schemas"]["AtBatChallenge"];
             count: {
@@ -402,6 +404,29 @@ export interface components {
                 isOut: boolean;
                 rbi: number;
             };
+        };
+        /**
+         * @description A run that scored during an at-bat rather than on its result (S266): a wild pitch, a passed ball, a steal of home, a balk. Game-rooms A9 (## Rules, **Runs**) draws it as its own play row, `Wild Pitch` with MLB's description, the pitcher, the outs and the score, on the owner's answer (2026-11-29): *"Its own row (Recommended)"*. S203 builds that row from this.
+         *
+         *     The keep rule (applied by `mapActions` in `functions/src/mappers/live.ts`, which `mapAtBat` calls with the score before the at-bat that `mapPlays` carries): a non-pitch play event of the at-bat is kept when it carries both scores and either MLB marks it `isScoringPlay` or one of its scores is above the running score just before it: the previous kept action's in the same at-bat, else the `result` score of the nearest earlier at-bat whose result has both scores, else 0–0. The last event that rule would keep is dropped when it is the at-bat's last non-pitch event whose `event` is the at-bat's own `result.event` (a walk-off wild pitch), since the at-bat's row already shows it, even when other events follow it (B794).
+         */
+        AtBatAction: {
+            /** @description MLB's id for the action event: its `actionPlayId`, else its `playId`, else null. Every recorded action carries `actionPlayId` or no id at all; it is not a pitch's `playId`, and no one has checked whether Savant serves a video for it. */
+            actionPlayId: string | null;
+            /** @description The away team's score after the event; an event without both scores is never kept. */
+            awayScore: number;
+            /** @description MLB's sentence for the event, as sent. */
+            description: string;
+            /** @description MLB's name for the event (`Wild Pitch`). */
+            event: string;
+            /** @description MLB's code for the event (`wild_pitch`). */
+            eventType: string;
+            /** @description The home team's score after the event; an event without both scores is never kept. */
+            homeScore: number;
+            /** @description The event's place among the at-bat's play events (MLB's `index`), pitches included. */
+            index: number;
+            /** @description The outs when the event happened, or null when MLB sent no count for it. */
+            outs: number | null;
         };
         /** @description A call challenged during the at-bat (S95; the live feed's `reviewDetails`, on the play or on one of its events): who challenged it, whether it was overturned, and the challenged pitch's `playId` when the review sits on a pitch (null when it sits on the play as a whole). */
         AtBatChallenge: {
@@ -749,6 +774,7 @@ export interface components {
             role: components["schemas"]["Role"];
             uid: string;
         };
+        /** @description One video of a game (MLB's content feed, `mapHighlightItem`) or of a Search result (`mapSearchResults`), as BT stores and serves it: what the Videos room lists and the player plays, and, since S253, the clip's page on MLB.com where MLB gives one (`mlbPageUrl`). Newer fields are optional, so a clip stored before them reads. */
         MediaHighlight: {
             blurb: string | null;
             /** @description S69: when MLB published it (ISO instant); absent on older recordings. */
@@ -758,6 +784,8 @@ export interface components {
             imageUrl: string | null;
             /** @description S69: what the video is; absent on older recordings. */
             kind?: components["schemas"]["HighlightKind"];
+            /** @description S253: the clip's own page on MLB.com (`mlbVideoPageUrl` of the content feed's `slug`), which the full player's MLB.com action opens; null when MLB gave no usable slug and on Search's results (whose answer carries none). Absent on games stored before S253 and on older recordings, which have no link. */
+            mlbPageUrl?: string | null;
             /** @description The pitch the video shows (S95): MLB's link, or a matched ABS challenge (`playLink`); null when it shows no single play. */
             playId: string | null;
             /**

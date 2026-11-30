@@ -89,17 +89,21 @@ afterEach(async () =>
 
 describe("the Live room's Win probability card (S106)", () =>
 {
-	it.each(["medium", "desktop"] as const)("S106 AC 2: at %s, under the status card beside the zone: title, current percent, line and area, dashed 50% line, innings", async (variant) =>
+	// Rewritten for game-rooms A9 (S204): until S268 places it in the pitch view's columns, the card follows the
+	// status card in a row above the pitch view, never a third column beside it.
+	it.each(["medium", "desktop"] as const)("S106 AC 2: at %s, after the status card in the row above the pitch view: title, current percent, line and area, dashed 50% line, innings", async (variant) =>
 	{
 		const game = liveGame();
 		const panel = await livePanel(game, variant);
 		const card = within(panel).getByTestId("win-probability");
-		// Same column as the status card, right under it; the zone is in the column beside.
+		// The status card's row, right after it; the pitch view (cards and zone) below the row.
 		const status = within(panel).getByTestId("live-status");
-		const column = card.parentElement!;
-		expect(column.contains(status)).toBe(true);
+		const row = card.parentElement!;
+		expect(row).toHaveAttribute("data-testid", "live-top");
+		expect(row.contains(status)).toBe(true);
 		expect(status.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-		expect(column.contains(within(panel).getByTestId("matchup-cards"))).toBe(false);
+		expect(row.contains(within(panel).getByTestId("matchup-cards"))).toBe(false);
+		expect(row.compareDocumentPosition(within(panel).getByTestId("pitch-view")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 
 		expect(within(card).getByText("Win probability (MIA)")).toBeTruthy();
 		const last = game.playMetrics!.atBats.at(-1)!.homeWinProbability!;
@@ -133,8 +137,9 @@ describe("the Live room's Win probability card (S106)", () =>
 	{
 		const panel = await livePanel(liveGame(undefined, 1, false), "medium");
 		expect(within(panel).queryByTestId("win-probability")).toBeNull();
-		expect(within(panel).getByTestId("live-status")).toBeTruthy();
-		expect(within(panel).getByTestId("live-top")).toBeTruthy();
+		// The status card alone in the row above the pitch view (game-rooms A9's interim, S204).
+		expect(within(within(panel).getByTestId("live-top")).getByTestId("live-status")).toBeTruthy();
+		expect(within(panel).getByTestId("pitch-view")).toBeTruthy();
 	});
 
 	it("S106 AC 5: a newer game in the cache with another at-bat's metrics adds that point without a reload", async () =>

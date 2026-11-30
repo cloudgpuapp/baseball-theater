@@ -104,6 +104,7 @@ describe("pitcherLine (S64)", () =>
 		expect(pitcherLine(PLAYS, GUSTO, 3)).toEqual({
 			pitches: 13,
 			strikes: 6,
+			balls: 7,
 		});
 	});
 
@@ -112,6 +113,7 @@ describe("pitcherLine (S64)", () =>
 		expect(pitcherLine(PLAYS, GUSTO, 20)).toEqual({
 			pitches: 55,
 			strikes: 35,
+			balls: 20,
 		});
 	});
 
@@ -120,6 +122,68 @@ describe("pitcherLine (S64)", () =>
 		expect(pitcherLine(PLAYS, 1, 20)).toEqual({
 			pitches: 0,
 			strikes: 0,
+			balls: 0,
+		});
+	});
+
+	// S267 AC 1: balls over the same pitches, pinned on constructed at-bats.
+	const PITCHER = 4242;
+	const base = PLAYS[0]!;
+	const pitch = (kind: "ball" | "strike" | "inPlay"): AtBat["pitches"][number] => ({
+		...base.pitches[0]!,
+		details: {
+			...base.pitches[0]!.details,
+			isStrike: kind === "strike",
+			isInPlay: kind === "inPlay",
+		},
+	});
+	const atBat = (index: number, kinds: ("ball" | "strike" | "inPlay")[]): AtBat => ({
+		...base,
+		about: {
+			...base.about,
+			atBatIndex: index,
+		},
+		matchup: {
+			...base.matchup,
+			pitcher: {
+				id: PITCHER,
+				fullName: "Test Pitcher",
+			},
+		},
+		pitches: kinds.map(pitch),
+	});
+
+	it("S267 AC 1 counts 3 strikes and 2 balls over a pair of at-bats", () =>
+	{
+		const plays = [atBat(0, ["ball", "strike", "inPlay"]), atBat(1, ["strike", "ball"])];
+		expect(pitcherLine(plays, PITCHER, 1)).toEqual({
+			pitches: 5,
+			strikes: 3,
+			balls: 2,
+		});
+		// Through the first at-bat only, the second's pitches aren't counted.
+		expect(pitcherLine(plays, PITCHER, 0)).toEqual({
+			pitches: 3,
+			strikes: 2,
+			balls: 1,
+		});
+	});
+
+	it("S267 AC 1 a pitcher with only balls", () =>
+	{
+		expect(pitcherLine([atBat(0, ["ball", "ball", "ball", "ball"])], PITCHER, 0)).toEqual({
+			pitches: 4,
+			strikes: 0,
+			balls: 4,
+		});
+	});
+
+	it("S267 AC 1 a pitcher with none: strikes only, no balls", () =>
+	{
+		expect(pitcherLine([atBat(0, ["strike", "strike", "inPlay"])], PITCHER, 0)).toEqual({
+			pitches: 3,
+			strikes: 3,
+			balls: 0,
 		});
 	});
 });

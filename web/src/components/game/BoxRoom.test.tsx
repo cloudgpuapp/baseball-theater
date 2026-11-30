@@ -564,6 +564,17 @@ describe("the Box room against the live baseball.theater (S207 AC 3)", () =>
 		}
 	});
 
+	it("S202 AC 3 Box: the shared line score has no inning control and no marked column", async () =>
+	{
+		const panel = await boxPanel(fixture(823823), "mobile");
+		const linescore = within(panel).getByRole("table", {
+			name: "Linescore",
+		});
+		expect(within(linescore).queryAllByRole("button")).toHaveLength(0);
+		expect(linescore.querySelectorAll("[aria-current], [data-selected]")).toHaveLength(0);
+		expect(within(linescore).getAllByTestId("linescore-column")).toHaveLength(12);
+	});
+
 	it("S207 AC 3 kept linescore: v3's boxed linescore keeps the team abbreviations and every inning, eleven on the extra-innings game (776897)", async () =>
 	{
 		const panel = await boxPanel(fixture(776897), "desktop");

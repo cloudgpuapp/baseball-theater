@@ -19,12 +19,14 @@
  * read (S150). Case (p) is the player-id repository's register sync and batched read (S209). Case (q) is the venue
  * field repository's keep rule (S105): a later ask that got no drawing never replaces a kept one. Case (r) is the clip
  * engagement repository's counting (S174): one row per key, raised by one per record, two at once ending at 2.
+ * Case (t) is the game repository's keeping of an at-bat's actions (S266): written by `upsert` or `upsertMany`, they
+ * read back as written.
  */
 import {
 	beforeEach, describe, expect, it,
 } from "vitest";
 import type {
-	GameSnapshot, GameStateRow, ScheduleDay, StoredScheduleDay, UserProfile,
+	AtBat, AtBatAction, GameSnapshot, GameStateRow, ScheduleDay, StoredScheduleDay, UserProfile,
 } from "@bt/domain";
 import {
 	entitlementsForTier, EXTRAS_REPAIR_LEASE_MS, GAME_RECHECK_CLAIM_LEASE_MS, LATE_ASKS_CLAIM_LEASE_MS, projectGame, SCHEDULE_MONTH_REFRESH_INTERVAL_MS,
@@ -1297,6 +1299,90 @@ export function describeGameHighlightContract(label: string, create: () => GameR
 			expect(await games.hasHighlight(2, clip!.id)).toBe(false);
 			expect(await games.hasHighlight(3, clip!.id)).toBe(false);
 			expect(await games.hasHighlight(1, "\"}]\\")).toBe(false);
+		});
+	});
+}
+
+/** A run scored on a wild pitch mid at-bat (S266), as the live mapper keeps it; the ids and words are made up. */
+export const CONTRACT_WILD_PITCH: AtBatAction = {
+	index: 1,
+	actionPlayId: "00120486-0926-0043-000c-f08cd117d70a",
+	event: "Wild Pitch",
+	eventType: "wild_pitch",
+	description: "With Jarren Duran batting, wild pitch by Carlos Rodón. Ceddanne Rafaela scores.",
+	awayScore: 2,
+	homeScore: 2,
+	outs: null,
+};
+
+/** `game` with one at-bat of its own (S266), carrying `actions` when given and no `actions` key otherwise. */
+export function withOneAtBat(game: GameSnapshot, actions?: AtBatAction[]): GameSnapshot
+{
+	const atBat: AtBat = {
+		about: {
+			atBatIndex: 0,
+			halfInning: "bottom",
+			inning: 3,
+			isComplete: true,
+			isScoringPlay: true,
+		},
+		result: {
+			event: "Strikeout",
+			description: "Jarren Duran strikes out swinging.",
+			eventType: "strikeout",
+			isOut: true,
+			rbi: 0,
+			awayScore: 2,
+			homeScore: 2,
+		},
+		matchup: {
+			batter: {
+				id: 1,
+				fullName: "Jarren Duran",
+			},
+			pitcher: {
+				id: 2,
+				fullName: "Carlos Rodón",
+			},
+			batSide: "L",
+			pitchHand: "L",
+		},
+		count: {
+			balls: 1,
+			strikes: 3,
+			outs: 2,
+		},
+		pitches: [],
+		...actions && {
+			actions,
+		},
+	};
+	return {
+		...game,
+		plays: [atBat],
+	};
+}
+
+/**
+ * Case (t), a game repository's at-bat actions (S266 AC 5), for any `GameRepository` adapter: a game written with
+ * `actions` by `upsert` or by `upsertMany` reads back with them through `getByPk` and `getMany`, and one written with
+ * none reads with no `actions` key, as games stored before S266 do.
+ */
+export function describeGameActionsContract(label: string, create: () => GameRepository, make: (gamePk: number, date: string) => Promise<GameSnapshot>): void
+{
+	describe(`${label} — game actions contract`, () =>
+	{
+		it("S266 AC 5: a game written with actions by upsert or upsertMany reads back with them; one with none reads none", async () =>
+		{
+			const games = create();
+			await games.upsert(withOneAtBat(await make(1, "2024-07-04"), [CONTRACT_WILD_PITCH]));
+			await games.upsertMany([withOneAtBat(await make(2, "2024-07-04"), [CONTRACT_WILD_PITCH]), withOneAtBat(await make(3, "2024-07-04"))]);
+			for (const gamePk of [1, 2]) expect((await games.getByPk(gamePk))?.plays[0]?.actions, `game ${gamePk}`).toEqual([CONTRACT_WILD_PITCH]);
+			const many = await games.getMany([1, 2, 3]);
+			expect(many.filter((game) => game.gamePk !== 3).map((game) => game.plays[0]?.actions)).toEqual([[CONTRACT_WILD_PITCH], [CONTRACT_WILD_PITCH]]);
+			const none = many.find((game) => game.gamePk === 3)?.plays[0];
+			expect(none).toBeDefined();
+			expect("actions" in none!).toBe(false);
 		});
 	});
 }
