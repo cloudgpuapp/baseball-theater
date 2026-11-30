@@ -1,7 +1,9 @@
 /**
  * `reusedPglites` (S223): a database a test takes is, catalog for catalog, one a new open would give, whatever the
  * previous test left in it. The tests run in order: each "leaves" test dirties the databases it takes, and the test after
- * it takes the same ones back and compares them with newly opened ones.
+ * it takes the same ones back and compares them with newly opened ones. No single test can do both, since a test gets the
+ * same database back only after `afterEach` ends its takes, so a "checks" test run without its "leaves" test (a `-t`
+ * filter naming it alone) fails at once, naming the test to run first, rather than passing having compared nothing.
  */
 import { PGlite } from "@electric-sql/pglite";
 import {
@@ -70,7 +72,7 @@ async function dirty(pglite: PGlite, migrated: boolean): Promise<void>
 		GRANT USAGE ON SCHEMA public TO copier;
 		GRANT SELECT ON public.games TO copier;
 		CREATE TEMP TABLE scratch (id integer);
-		SET statement_timeout = '7s';
+		SET work_mem = '7MB';
 		PREPARE left_prepared AS SELECT 1;
 	`);
 	await pglite.exec("BEGIN; SET ROLE copier;");
@@ -79,6 +81,7 @@ async function dirty(pglite: PGlite, migrated: boolean): Promise<void>
 describe("reusedPglites (S223)", () =>
 {
 	let held: ReusedPglite[] = [];
+	let heldBlank: PGlite | undefined;
 
 	it("S223 leaves: a test changes both migrated databases it takes and leaves a transaction open as another role", async () =>
 	{
@@ -89,6 +92,7 @@ describe("reusedPglites (S223)", () =>
 
 	it("S223 migrated: the next test gets the same databases back, each matching a newly opened migrated one", async () =>
 	{
+		expect(held, "runs after the 'S223 leaves' test, which dirties these databases").toHaveLength(2);
 		const fresh = await fingerprint((await migratedPglite()).pglite);
 		const again = [await reused.migrated(), await reused.migrated()];
 		expect(again.map(({ pglite }) => pglite)).toEqual(held.map(({ pglite }) => pglite));
@@ -106,6 +110,7 @@ describe("reusedPglites (S223)", () =>
 	it("S223 leaves unmigrated: a test changes an unmigrated database it takes", async () =>
 	{
 		const { pglite } = await reused.unmigrated();
+		heldBlank = pglite;
 		await dirty(pglite, false);
 	});
 
@@ -114,7 +119,9 @@ describe("reusedPglites (S223)", () =>
 		const blank = new PGlite();
 		const fresh = await fingerprint(blank);
 		await blank.close();
+		expect(heldBlank, "runs after the 'S223 leaves unmigrated' test, which dirties this database").toBeDefined();
 		const { pglite } = await reused.unmigrated();
+		expect(pglite).toBe(heldBlank);
 		const reset = await fingerprint(pglite);
 		expect(reset).toEqual(fresh);
 		expect(reset.tables).toEqual([]);
@@ -126,5 +133,10 @@ describe("reusedPglites (S223)", () =>
 		await reused.unmigrated();
 		await reused.migrated();
 		await expect(reused.migrated()).rejects.toThrow("reusedPglites(2): this test asked for database 3; raise the count");
+	});
+
+	it("S223 count: a count below one or not a whole number is refused where it is written", () =>
+	{
+		for (const count of [0, -1, Number.NaN, 1.5]) expect(() => reusedPglites(count)).toThrow(`reusedPglites(${count}): the count must be a whole number of at least 1`);
 	});
 });

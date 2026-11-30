@@ -19,7 +19,7 @@ check 3 "AC 3: every test Vitest lists at the base (vitest.config.ts and, when r
 check 4 "AC 3: no .skip, .todo, .only, skipIf, runIf or describe.skip added, no timeout raised, and no fixture (a .json name or a game number) a changed test read dropped, in the story's own diff"
 check 5 "AC 3: the count of expect( calls over the changed test files, the test files the story adds and AC 4's four test-only modules is not lower at the tip than at the base, nor (when no split-off test file is added) over the files the base had"
 check 6 "AC 4: no file under functions/ changed other than *.test.ts, functions/src/test/, the four test-only modules and functions/vitest.config.ts, and no coverage floor there is lower"
-check 7 "AC 5: each changed helper under functions/src/test/, and each changed test file adding a beforeAll( or a helper import from functions/src/test/, says in a comment what it shares, what is reset, and why no state leaks between tests"
+check 7 "AC 5: each changed helper under functions/src/test/, and each changed test file adding a beforeAll( or a helper import from functions/src/test/, says in a comment it adds what it shares, what is reset, and why no state leaks between tests"
 check 8 "AC 6: S223 changed no file outside its fence (functions/src/, functions/vitest.config.ts, docs/v3/backlog/, docs/v3/audit/, changelog.d/, its own records) and under scripts/ only created scripts/verify-S223.sh"
 check 9 "AC 6: S223's Status is done: its snapshot records done"
 
@@ -147,19 +147,24 @@ else
 fi
 
 # --- Check 4: AC 3: no skip, only or timeout added; no fixture dropped ---
-# Lines the story's own diff adds under functions/, less the same lines it removes (a moved line is neither).
-story_own_diff S223 "$BASE" -U0 -- functions/ >"$TMP/diff"
-node -e '
-	const lines = require("node:fs").readFileSync(process.argv[1], "utf8").split("\n");
-	const net = new Map();
-	for (const l of lines)
-	{
-		if (/^(\+\+\+|---) /.test(l)) continue;
-		const sign = l[0] === "+" ? 1 : l[0] === "-" ? -1 : 0;
-		if (sign) net.set(l.slice(1).trim(), (net.get(l.slice(1).trim()) ?? 0) + sign);
-	}
-	for (const [l, n] of net) if (n > 0) console.log(l);
-' "$TMP/diff" >"$TMP/added"
+# net_added <paths>… — the lines the story's own diff adds under <paths>, trimmed, less the same lines it removes: a
+# moved line is neither, and a line one commit adds and a later commit (or the working tree) removes is gone.
+net_added() {
+	story_own_diff S223 "$BASE" -U0 -- "$@" >"$TMP/diff"
+	node -e '
+		const lines = require("node:fs").readFileSync(process.argv[1], "utf8").split("\n");
+		const net = new Map();
+		for (const l of lines)
+		{
+			if (/^(\+\+\+|---) /.test(l)) continue;
+			const sign = l[0] === "+" ? 1 : l[0] === "-" ? -1 : 0;
+			if (sign) net.set(l.slice(1).trim(), (net.get(l.slice(1).trim()) ?? 0) + sign);
+		}
+		for (const [l, n] of net) if (n > 0) console.log(l);
+	' "$TMP/diff"
+}
+# Lines the story's own diff adds under functions/.
+net_added functions/ >"$TMP/added"
 markers="$(grep -nE '\.(skip|todo|only|skipIf|runIf)\b|\b(xit|xdescribe|fit|fdescribe)\(' "$TMP/added" || true)"
 [ -z "$markers" ] || bad 4 "the story adds a skip, todo, only, skipIf or runIf: $markers"
 timeouts="$(grep -niE 'timeout|^\}\s*,\s*[0-9][0-9_]*\s*\)' "$TMP/added" | grep -vE '^[0-9]+:\s*(//|\*|/\*)' || true)"
@@ -249,7 +254,9 @@ while IFS= read -r f; do
 			story_own_diff S223 "$BASE" -U0 -- "$f" | grep -qE '^\+.*(beforeAll\(|from "(\.\./)+test/[^"]+")' && shares=1 ;;
 	esac
 	[ "$shares" -eq 1 ] || continue
-	comments="$(grep -E '^\s*(\*|//|/\*)' "$f")"
+	# Only the comment lines the story's own diff adds (net of any it later removes): a comment the base already had says
+	# nothing about what this story shares.
+	comments="$(net_added "$f" | grep -E '^(\*|//|/\*)' || true)"
 	grep -qiE 'shar' <<<"$comments" || bad 7 "$f's comments don't say what it shares"
 	grep -qiE 'reset|fresh|clean|truncat|rolled back|roll back' <<<"$comments" || bad 7 "$f's comments don't say what each test resets"
 	grep -qiE 'leak|between tests|from test to test|no test sees|cannot see|never sees|isolat' <<<"$comments" || bad 7 "$f's comments don't say why sharing can't leak state between tests"

@@ -41,6 +41,9 @@ export type ReusedPglites = {
  * Drops everything a test can have added to `pglite`, leaving it as initdb does: no role but the cluster's own, no
  * schema but Postgres's own and an empty `public` with initdb's owner and grant, default session settings, no
  * transaction. `ROLLBACK` first, since `DISCARD ALL` can't run inside a transaction (it is silent when none is open).
+ * Not reset: state the database holds outside its schemas (`ALTER DATABASE`/`ALTER ROLE … SET` on the cluster's own role,
+ * publications, large objects, event triggers, extensions in `pg_catalog`). No test uses any today; one that does adds
+ * its cleanup here and a field to `reused-pglite.test.ts`'s `fingerprint`.
  */
 async function emptied(pglite: PGlite): Promise<void>
 {
@@ -63,10 +66,12 @@ async function emptied(pglite: PGlite): Promise<void>
 
 /**
  * `count` databases shared by the calling test file (call it at the file's top level, where its `beforeAll` and
- * `afterEach` apply to every test). A test asking for more than `count` fails with the count to raise.
+ * `afterEach` apply to every test). A test asking for more than `count` fails with the count to raise; a `count` below
+ * one or not a whole number throws here, so the file fails as it is collected rather than at a later take.
  */
 export function reusedPglites(count: number): ReusedPglites
 {
+	if (!Number.isInteger(count) || count < 1) throw new Error(`reusedPglites(${count}): the count must be a whole number of at least 1`);
 	const pool: ReusedPglite[] = [];
 	let taken = 0;
 
@@ -75,6 +80,8 @@ export function reusedPglites(count: number): ReusedPglites
 		for (let i = 0; i < count; i++) pool.push(await migratedPglite());
 	});
 
+	// A test that times out with work still running can go on using a database after this, alongside the next test that
+	// takes it; that only ever follows a test already failed, and the next take resets the database again.
 	afterEach(() =>
 	{
 		taken = 0;
