@@ -9,8 +9,8 @@
  * Judged: the two cards only (owner, 2026-10-28: "Judge only the story's own parts"): the PITCHER /
  * BATTER band, the name on its own line, the detail line and its count "55 P (35 S / 20 B)", the headshots
  * in Live, and the two cards' one height. The rest of each frame is expected to differ: the frames' sample
- * game (NYY @ BOS) versus the fixtures; the opened at-bat around the cards is today's build until S204
- * (one pitch view, which still selects the last pitch) and S268; the line score and inning picker are
+ * game (NYY @ BOS) versus the fixtures; the rest of the opened at-bat is S204's pitch view and S268's,
+ * judged in their own design matches; the line score and inning picker are
  * S202's; the stand-in headshot stands for MLB's photo.
  */
 import { test } from "@playwright/test";

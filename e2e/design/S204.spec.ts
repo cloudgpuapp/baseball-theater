@@ -6,7 +6,7 @@
  * pitch open) and `live-newpitch-kept-mobile` (the reader on pitch 3, an older one), desktop at 1200px (owner,
  * 2026-10-28: "Capture at 1200px"). Every one opens the side-and-top view first, since these frames draw it open.
  * Plays is the 823823 fixture game (CHC @ MIA, Final 6–5), whose last at-bat has three pitches, the third put in
- * play, so its chosen pitch is pitch 2, a called pitch as the frames' pitch 3 is; Live is `stubLiveGame`'s moment
+ * play, so its chosen pitch is pitch 2, a foul (a strike not put in play), as the frames' pitch 3 is a called strike; Live is `stubLiveGame`'s moment
  * (S267: top 3rd, Gusto to Bregman, five pitches, pitch 5 the newest), its headshots a stand-in image. The kept
  * frame draws pitch 5 arriving while pitch 3 is open, which shows the same as pitch 3 opened with pitch 5 there
  * (the arrival itself is AC 7's RTL).
@@ -58,9 +58,8 @@ async function choose(page: Page, n: number): Promise<void>
 async function plays(page: Page, pitch?: number): Promise<void>
 {
 	await page.goto("/game/823823/plays");
+	// Returns once the opening replay is over, as the frames draw it (no ball in the air).
 	await openLastAtBat(page);
-	// The opening replay over, as the frames draw it (no ball in the air).
-	await page.locator("[data-testid=at-bat-viewer][data-replayed=true]").waitFor();
 	await openViews(page);
 	if (pitch !== undefined) await choose(page, pitch);
 	await page.evaluate(() => window.scrollTo(0, 0));

@@ -5,8 +5,8 @@
  * at-bat opened in Plays and its side-and-top view opened, as A9's `plays-atbat-medium` / `-desktop` draw it: the
  * left column (cards, zone, links, the side-and-top view) is 326px wide, the zone's width, within 1px; and the
  * at-bat's pitch view is as tall with pitch 2 chosen as with none (A9: "the box is tall enough for the left side
- * with the views open, so choosing a pitch doesn't change its height"). Pitch 2 is a called pitch, as A9's
- * `plays-atbat-pitch-*` frames choose one (their pitch 3, a called strike); a pitch put in play adds S64's
+ * with the views open, so choosing a pitch doesn't change its height"). Pitch 2 is a foul, a strike not put in
+ * play, as A9's `plays-atbat-pitch-*` frames choose a called strike (their pitch 3); a pitch put in play adds S64's
  * batted-ball arc under the views, which A9's frames don't draw.
  *
  * The widths are set by the spec itself, so it runs in the mobile project only.
@@ -34,8 +34,11 @@ async function measure(browser: Browser, width: number): Promise<{ left: number;
 	{
 		await page.goto("/game/823823/plays");
 		await openLastAtBat(page);
-		// The opening replay over, so nothing still moving changes the measurements.
-		await page.locator("[data-testid=at-bat-viewer][data-replayed=true]").waitFor();
+		// The opening replay over, so nothing still moving changes the measurements: `openLastAtBat` waits it out for
+		// every caller, the design captures among them. Read once, without waiting, so a helper that returned
+		// early fails here.
+		const replayDone = await page.getByTestId("at-bat-viewer").getAttribute("data-replayed");
+		expect(replayDone, "openLastAtBat returned only once the opening replay had ended").toBe("true");
 		const view = page.getByTestId("pitch-view");
 		await expect(view).toHaveAttribute("data-layout", "split");
 		await view.getByRole("button", {

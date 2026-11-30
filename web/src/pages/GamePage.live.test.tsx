@@ -13,7 +13,7 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import {
-	MemoryRouter, Route, Routes,
+	MemoryRouter, Route, Routes, useNavigate,
 } from "react-router-dom";
 import {
 	afterEach, beforeEach, describe, expect, it, vi,
@@ -216,6 +216,46 @@ describe("GamePage live (S19)", () =>
 		await waitFor(() => expect(button).toHaveAttribute("aria-expanded", "true"));
 		await push(update(2, 3, 1));
 		expect(within(screen.getAllByTestId("pitch-row").at(-1)!).getAllByRole("button")[0]).toHaveAttribute("aria-expanded", "true");
+	});
+
+	it("each game's Live room starts at its default: a pitch closed in one game isn't closed in the next one opened", async () =>
+	{
+		// A second game in progress, told apart by its status (bottom 7th, CHC 4).
+		const other = {
+			...update(1, 7, 4),
+			gamePk: 823824,
+		};
+		vi.stubGlobal("fetch", vi.fn((request: Request) => Promise.resolve(jsonResponse(new URL(request.url).pathname.startsWith("/api/v1/games/823824") ? other : live()))));
+		function GoTo({ to }: { to: string })
+		{
+			const navigate = useNavigate();
+			return <button type="button" onClick={() => void navigate(to)}>{`Go to ${to}`}</button>;
+		}
+		const user = userEvent.setup();
+		renderGame("live", ({ children }) => (
+			<>
+				<GoTo to="/game/823824/live" />
+				<GoTo to="/game/823823/live" />
+				{children}
+			</>
+		));
+		const status = () => screen.getAllByTestId("live-status")[0]!;
+		const newest = () => within(screen.getAllByTestId("pitch-row")[0]!).getAllByRole("button")[0]!;
+		await waitFor(() => expect(newest()).toHaveAttribute("aria-expanded", "true"));
+		// To the other game, and close its open pitch.
+		await user.click(screen.getByRole("button", {
+			name: "Go to /game/823824/live",
+		}));
+		await waitFor(() => expect(status()).toHaveTextContent("Bot 7th"));
+		await waitFor(() => expect(newest()).toHaveAttribute("aria-expanded", "true"));
+		await user.click(newest());
+		expect(newest()).toHaveAttribute("aria-expanded", "false");
+		// Back to the first game, already loaded, so it shows at once: its newest pitch is open.
+		await user.click(screen.getByRole("button", {
+			name: "Go to /game/823823/live",
+		}));
+		await waitFor(() => expect(status()).not.toHaveTextContent("Bot 7th"));
+		expect(newest()).toHaveAttribute("aria-expanded", "true");
 	});
 
 	it("keeps an open at-bat row through an update (Plays)", async () =>

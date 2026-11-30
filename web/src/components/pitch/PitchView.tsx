@@ -41,6 +41,13 @@ type Props = {
  * the right under `PITCHES · newest first` (owner, 2026-11-23: "the pitcher and batter boxes the strike zone and
  * the top and side view if they're showing on the left and then the list of pitches on the right"). A dot in
  * the zone toggles its pitch as a row does: tapping the chosen pitch's dot closes it.
+ *
+ * The two layouts have different roots (a `Stack`, a `Group`), so a pairing change across 768px (a window
+ * resized, a small tablet turned) mounts the view afresh: the side-and-top view closes, a zone replay stops and
+ * the list loses focus. Accepted rather than one root for both (S204's review): the rooms remount it at that
+ * width anyway (Plays moves its list into the split's column, S202, so its open at-bat and chosen pitch start
+ * over; `LiveRoom` places it at another spot in each layout), so one root here would save nothing. Live's chosen
+ * pitch lives in `LiveRoom`, above the remount, and stays. Medium and desktop share the split root.
  */
 export function PitchView({
 	plays, atBat, variant, chosen, onChoose, headshots = false, arrivals, replayingAll, onReplayAllEnd, scoresHidden = false,

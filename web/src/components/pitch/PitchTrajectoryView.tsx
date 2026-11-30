@@ -15,11 +15,16 @@ import {
 
 type Props = {
 	/**
-	 * The pitches whose flights to draw: the chosen pitch alone, with its header, Animate button and batted ball,
-	 * or every pitch of the at-bat while none is chosen, each in its outcome color (game-rooms A9, S204: "Every
-	 * pitch's flight"). Pitches with no tracking data are left out.
+	 * Every pitch of the at-bat: while none is chosen each one's flight is drawn in its outcome color (game-rooms
+	 * A9, S204: "Every pitch's flight"). Pitches with no tracking data are left out.
 	 */
 	pitches: readonly PitchEvent[];
+	/**
+	 * The chosen pitch, drawn alone with its header, Animate button and batted ball, or `null` with none chosen.
+	 * Passed on its own, never read off the list, so an at-bat with one tracked pitch still draws "Every pitch · 1"
+	 * until that pitch is chosen (S204's review).
+	 */
+	chosen: PitchEvent | null;
 	/** The batter's side, "R" or "L", so the top view labels the right box. */
 	batSide?: string | null;
 	/** The pitcher's throwing hand, "R" or "L", named on the charts. */
@@ -155,17 +160,19 @@ function FieldPanel({
 }
 
 /**
- * The side and top views (S64; game-rooms A9's `side-top-view`, S204): with one pitch, its flight, a header
- * naming it, its own Animate button (owner, 2026-10-29) and, put in play, the batted ball's arc; with several
- * (no pitch chosen), every pitch's flight in its outcome color, the header counting them and Animate off, so
- * the view keeps its height whichever it draws (A9: choosing a pitch doesn't change the at-bat's height).
+ * The side and top views (S64; game-rooms A9's `side-top-view`, S204): with a pitch chosen, its flight, a header
+ * naming it, its own Animate button (owner, 2026-10-29) and, put in play, the batted ball's arc; with none chosen,
+ * every pitch's flight in its outcome color, the header counting them and Animate off, so the view keeps its
+ * height whichever it draws (A9: choosing a pitch doesn't change the at-bat's height). A chosen pitch MLB didn't
+ * track keeps its header over charts with no flight; an at-bat with no tracked pitch at all has no charts to
+ * draw (no strike zone to place), so it says so instead.
  */
 export function PitchTrajectoryView({
-	pitches, batSide, pitchHand,
+	pitches, chosen, batSide, pitchHand,
 }: Props)
 {
 	const tracked = pitches.filter((p) => p.pitchData);
-	const pitch = tracked.length === 1 ? tracked[0]! : null;
+	const pitch = chosen;
 	// The charts' own replay, started by the Animate button under them (owner, 2026-10-29).
 	const [playing, setPlaying] = useState(false);
 	const {
@@ -177,10 +184,11 @@ export function PitchTrajectoryView({
 		setPlaying(false);
 	}, [pitch?.playId]);
 
-	const first = tracked[0]?.pitchData;
+	// The batter's zone, from the chosen pitch or any tracked one: every pitch of the at-bat carries the same.
+	const first = pitch?.pitchData ?? tracked[0]?.pitchData;
 	if (!first)
 	{
-		return <Text c="dimmed">Select a pitch to see trajectory.</Text>;
+		return <Text c="dimmed">{pitch ? "No tracking data for this pitch." : "Select a pitch to see trajectory."}</Text>;
 	}
 
 	const hitPoint = playing ? replay.hitBall : null;
@@ -188,20 +196,20 @@ export function PitchTrajectoryView({
 	// up to the ball, then whole once it's hit; the batted ball's from contact.
 	const flightDrawn = playing && replay.ball ? pathUpTo(pitchPath, replay.ball) : pitchPath;
 	const hitDrawn = !playing ? hitPath : hitPoint ? pathUpTo(hitPath, hitPoint) : [];
-	// While playing the ball travels the flight; at rest it sits where it crossed the plate. Several flights have no ball.
+	// While playing the ball travels the flight; at rest it sits where it crossed the plate. Several flights have no
+	// ball, nor does a chosen pitch with no tracking, whose charts draw no flight at all.
 	const ball = !pitch ? null : playing ? replay.ball : (pitchPath.at(-1) ?? null);
 	const flights: Flight[] = pitch
-		? [{
+		? (pitchPath.length === 0 ? [] : [{
 			key: pitch.playId || String(pitch.pitchNumber),
 			points: flightDrawn,
 			color: pitchDotColor(pitch),
-		}]
+		}])
 		: tracked.map((p) => ({
 			key: p.playId || String(p.pitchNumber),
 			points: pitchFlight(p.pitchData!),
 			color: pitchDotColor(p),
 		}));
-	// One batter's zone: every pitch of the at-bat carries the same.
 	const zone = {
 		top: first.strikeZoneTop,
 		bottom: first.strikeZoneBottom,
@@ -239,7 +247,7 @@ export function PitchTrajectoryView({
 					<Text size="sm" c="dimmed" truncate="end">
 						{speedLabel(pitch.pitchData.startSpeed)} → {speedLabel(pitch.pitchData.endSpeed)}
 						{pitch.pitchData.breaks?.spinRate
-							? ` · ${pitch.pitchData.breaks.spinRate.toFixed(0)} rpm`
+							? ` · ${pitch.pitchData.breaks.spinRate.toFixed(0)} RPM`
 							: ""}
 					</Text>
 				) : null}
@@ -257,7 +265,7 @@ export function PitchTrajectoryView({
 			{pitch?.hitData && pitch.details.isInPlay ? (
 				<Box mt="md">
 					<Text size="sm" c="dimmed" mb={4}>
-						Batted ball · {pitch.hitData.launchSpeed.toFixed(0)} mph /{" "}
+						Batted ball · {pitch.hitData.launchSpeed.toFixed(0)} MPH /{" "}
 						{pitch.hitData.launchAngle.toFixed(0)}° · {pitch.hitData.trajectory} (
 						{pitch.hitData.totalDistance} ft)
 					</Text>

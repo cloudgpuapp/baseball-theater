@@ -54,15 +54,19 @@ export async function openSettings(page: Page): Promise<void>
 /**
  * Open the Plays room's last at-bat, which the ratified frames draw open (game-rooms DESIGN)
  * but which no longer opens by itself (owner, 2026-11-12: "the plays view shouldn't expand any
- * plays by default"). Waits for its catcher's view, then scrolls back to the top, since opening
- * an at-bat scrolls it into view. It doesn't wait out the opening replay of its pitches: a spec
- * that photographs the zone waits for the at-bat's `data-replayed` itself (S204), since the
- * replay ends with no pitch chosen (game-rooms A9) and so no longer leaves a chosen pitch's ring.
+ * plays by default"). Waits for its catcher's view and then for its opening replay to end (the
+ * at-bat's `data-replayed`, S204): until then the pitches not yet thrown are hidden, so a
+ * photograph or a measurement taken earlier would catch the zone half drawn. Then scrolls back to
+ * the top, since opening an at-bat scrolls it into view. Plays mounts only the open at-bat.
+ * `waitForReplay: false` skips that wait, for a spec that only measures what the replay never moves (the cards'
+ * heights, `e2e/flows/matchup-cards.spec.ts`), which would otherwise wait out a replay per opening and run near its
+ * timeout. Every capture keeps the default.
  */
-export async function openLastAtBat(page: Page): Promise<void>
+export async function openLastAtBat(page: Page, { waitForReplay = true }: { waitForReplay?: boolean } = {}): Promise<void>
 {
 	await page.locator("[id^=\"at-bat-\"]").last().locator("button[aria-expanded]").first().click();
 	await page.getByTestId("catcher-view").waitFor();
+	if (waitForReplay) await page.locator("[data-testid=at-bat-viewer][data-replayed=true]").waitFor();
 	await page.evaluate(() => window.scrollTo(0, 0));
 }
 

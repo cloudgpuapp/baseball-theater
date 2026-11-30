@@ -613,11 +613,10 @@ describe("S204: Live keeps its newest pitch open (game-rooms A9)", () =>
 	{
 		const live = await room();
 		await expectOpen(live.panel(), 5);
-		const replays = vi.spyOn(window, "requestAnimationFrame");
 		await live.serve(1);
+		// It replays in the zone: its ball is in the air.
+		await waitFor(() => expect(within(live.panel()).getByTestId("zone-ball")).toBeInTheDocument());
 		await expectOpen(live.panel(), 6);
-		// It replayed in the zone: the replay's clock ran.
-		expect(replays).toHaveBeenCalled();
 	});
 
 	it("S204 AC 7 Older, then an arrival: it joins dimmed, and the zone and the reader's choice stay on theirs", async () =>

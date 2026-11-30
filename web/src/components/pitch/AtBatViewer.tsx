@@ -23,8 +23,9 @@ type Props = {
  * none expanded, every pitch at full strength, Animate pitch off. Choosing one dims the rest; choosing it again
  * closes it. At medium and desktop the pitch view splits, the list on the right of a 326px column, and the at-bat
  * takes the room's width (A9 supersedes game-rooms DESIGN's "the at-bat contents keep their mobile width").
- * `data-replayed` turns true once the opening replay has ended (or a pitch was chosen first), for the browser
- * specs, which wait for it before measuring or photographing (`openLastAtBat` in `e2e/design/`).
+ * `data-replayed` turns true once the opening replay has ended (or a pitch was chosen first, or the at-bat has no
+ * tracked pitch to replay), for the browser specs, which wait for it before measuring or photographing
+ * (`openLastAtBat` in `e2e/design/`).
  */
 export function AtBatViewer({
 	plays, atBat, variant, autoplay = 0, scoresHidden = false,
@@ -47,6 +48,11 @@ export function AtBatViewer({
 		if (atBat.pitches.some((p) => p.pitchData))
 		{
 			setReplaying(true);
+		}
+		else
+		{
+			// No tracked pitch, so nothing to replay: the at-bat is settled as it opens.
+			setReplayed(true);
 		}
 	}
 	const endReplay = () =>

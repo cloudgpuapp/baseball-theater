@@ -3,7 +3,8 @@
  * links, the side-and-top view, then the pitch list, with no label. `Layout=Split` at medium and desktop: the
  * cards, zone, links and side-and-top view in a left column 326px wide, and the list on the right under
  * `PITCHES · newest first`. jsdom does no layout, so the widths and heights the browser lays out are measured by
- * `e2e/flows/pitch-view.spec.ts`; this reads the order and the columns.
+ * `e2e/flows/pitch-view.spec.ts`; this reads the order and the columns. Then Plays' host of it, `AtBatViewer`, on an
+ * at-bat with nothing to replay.
  */
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -16,6 +17,7 @@ import {
 import {
 	afterEach, describe, expect, it, vi,
 } from "vitest";
+import { AtBatViewer } from "./AtBatViewer.js";
 import { PitchView } from "./PitchView.js";
 
 const PLAYS: AtBat[] = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../../../../fixtures/plays-823823.json"), "utf8"));
@@ -97,5 +99,25 @@ describe("the pitch view's zone dots (S204)", () =>
 			name: `Pitch ${second!.pitchNumber}`,
 		}));
 		expect(onChoose).toHaveBeenLastCalledWith(second!.pitchNumber);
+	});
+});
+
+describe("AtBatViewer (S204)", () =>
+{
+	it("an at-bat with no tracked pitch is settled as soon as it opens: with nothing to replay, data-replayed turns true", () =>
+	{
+		const untracked: AtBat = {
+			...AT_BAT,
+			pitches: AT_BAT.pitches.map((pitch) => ({
+				...pitch,
+				pitchData: null,
+				hitData: null,
+			})),
+		};
+		const viewer = (autoplay: number) => <MantineProvider><AtBatViewer plays={PLAYS} atBat={untracked} variant="mobile" autoplay={autoplay} /></MantineProvider>;
+		const { rerender } = render(viewer(0));
+		expect(screen.getByTestId("at-bat-viewer")).toHaveAttribute("data-replayed", "false");
+		rerender(viewer(1));
+		expect(screen.getByTestId("at-bat-viewer")).toHaveAttribute("data-replayed", "true");
 	});
 });

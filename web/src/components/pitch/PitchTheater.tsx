@@ -31,15 +31,24 @@ export function PitchTheater({
 	scoresHidden?: boolean; })
 {
 	const [views, setViews] = useState(false);
-	// Replays the selected pitch in the zone, at the speed it looks from behind the plate.
+	// Replays the selected pitch in the zone, at the speed it looks from behind the plate. Closing the chosen pitch
+	// stops it: with no pitch the replay has nothing to run out on, so it would otherwise stay on and replay the
+	// next pitch chosen unasked (S204's review). An arrival, which chooses its pitch in the same render, still
+	// replays it: that check runs second.
 	const [playing, setPlaying] = useState(false);
+	const [seenSelected, setSeenSelected] = useState(selected);
+	if (selected !== seenSelected)
+	{
+		setSeenSelected(selected);
+		if (selected === null) setPlaying(false);
+	}
 	const [seenArrivals, setSeenArrivals] = useState(arrivals);
 	if (arrivals !== seenArrivals)
 	{
 		setSeenArrivals(arrivals);
 		setPlaying(true);
 	}
-	const chosen = atBat.pitches.filter((pitch) => pitch.pitchNumber === selected);
+	const chosen = atBat.pitches.find((pitch) => pitch.pitchNumber === selected) ?? null;
 	return (
 		<Stack gap={8} data-testid="live-zone">
 			<StrikeZoneChart
@@ -82,7 +91,8 @@ export function PitchTheater({
 			</Group>
 			{views ? (
 				<PitchTrajectoryView
-					pitches={chosen.length > 0 ? chosen : atBat.pitches}
+					pitches={atBat.pitches}
+					chosen={chosen}
 					batSide={atBat.matchup.batSide}
 					pitchHand={atBat.matchup.pitchHand}
 				/>

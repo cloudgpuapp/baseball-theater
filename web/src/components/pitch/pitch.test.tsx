@@ -70,7 +70,7 @@ describe("PitchTrajectoryView", () =>
 {
 	it("asks for a pitch when none is selected", () =>
 	{
-		wrap(<PitchTrajectoryView pitches={[]} />);
+		wrap(<PitchTrajectoryView pitches={[]} chosen={null} />);
 		expect(screen.getByText("Select a pitch to see trajectory.")).toBeInTheDocument();
 	});
 
@@ -85,7 +85,9 @@ describe("PitchTrajectoryView", () =>
 		}, 0));
 		vi.stubGlobal("cancelAnimationFrame", (id: number) => clearTimeout(id));
 		vi.spyOn(performance, "now").mockReturnValue(0);
-		wrap(<PitchTrajectoryView pitches={[IN_PLAY]} />);
+		wrap(<PitchTrajectoryView pitches={[IN_PLAY]} chosen={IN_PLAY} />);
+		// Units read as the pitch row's do: RPM, MPH.
+		expect(screen.getByText(/ · \d+ RPM$/)).toBeInTheDocument();
 		fireEvent.click(screen.getByRole("button", {
 			name: "Animate",
 		}));
@@ -100,7 +102,7 @@ describe("PitchTrajectoryView", () =>
 		{
 			vi.runAllTimers();
 		});
-		expect(screen.getByText(/Batted ball/)).toBeInTheDocument();
+		expect(screen.getByText(/^Batted ball · \d+ MPH/)).toBeInTheDocument();
 		// Done: back at rest, the ball where the pitch crossed the plate in both charts.
 		expect(screen.getAllByTestId("ball")).toHaveLength(2);
 	});
@@ -127,11 +129,11 @@ describe("a located pitch MLB described only in codes", () =>
 		wrap(
 			<>
 				<StrikeZoneChart pitches={[coded, BARE]} selectedPitchNumber={null} onSelectPitch={() => undefined} />
-				<PitchTrajectoryView pitches={[coded]} />
+				<PitchTrajectoryView pitches={[coded]} chosen={coded} />
 			</>,
 		);
 		expect(screen.getByText(`#${coded.pitchNumber} ${coded.details.type}`)).toBeInTheDocument();
-		expect(screen.queryByText(/rpm/)).toBeNull();
+		expect(screen.queryByText(/RPM/)).toBeNull();
 		expect(screen.getByRole("button", {
 			name: `Pitch ${coded.pitchNumber}`,
 		})).toBeInTheDocument();
@@ -165,6 +167,7 @@ describe("PitchSequence", () =>
 			key,
 		});
 		expect(onSelect).not.toHaveBeenCalled();
+		expect(screen.getByTestId("pitch-detail")).toBeInTheDocument();
 	});
 
 	it("each row ends in a chevron: up on the open pitch, down on the rest (owner, 2026-11-04)", () =>
@@ -423,9 +426,9 @@ describe("S204: one chosen pitch, the rest dimmed (game-rooms A9)", () =>
 		const flights = () => screen.getAllByRole("img", {
 			name: /view \(pitcher → catcher/,
 		}).map((chart) => chart.querySelectorAll("[data-testid=flight]").length);
-		const { rerender } = wrap(<PitchTrajectoryView pitches={[LOCATED[1]!]} />);
+		const { rerender } = wrap(<PitchTrajectoryView pitches={AT_BAT.pitches} chosen={LOCATED[1]!} />);
 		expect(flights()).toEqual([1, 1]);
-		rerender(<MantineProvider><PitchTrajectoryView pitches={AT_BAT.pitches} /></MantineProvider>);
+		rerender(<MantineProvider><PitchTrajectoryView pitches={AT_BAT.pitches} chosen={null} /></MantineProvider>);
 		expect(flights()).toEqual([LOCATED.length, LOCATED.length]);
 		// Several flights: no single pitch to animate.
 		expect(screen.getByRole("button", {
@@ -460,6 +463,82 @@ describe("S204: one side-and-top view (game-rooms A9)", () =>
 		expect(screen.getByRole("button", {
 			name: "Show side and top views",
 		})).toBeInTheDocument();
+	});
+
+	/** Opens the theater's side-and-top view. */
+	const openViews = () => fireEvent.click(screen.getByRole("button", {
+		name: "Show side and top views",
+	}));
+	/** Each chart's count of drawn flights, side then top. */
+	const flights = () => screen.getAllByRole("img", {
+		name: /view \(pitcher → catcher/,
+	}).map((chart) => chart.querySelectorAll("[data-testid=flight]").length);
+	const animate = () => screen.getByRole("button", {
+		name: "Animate",
+	});
+
+	it("an at-bat of one tracked pitch with none chosen: the views count every pitch, Animate off, no batted ball (none is chosen)", () =>
+	{
+		const one = PLAYS.find((play) => play.pitches.length === 1 && play.pitches[0]!.pitchData && play.pitches[0]!.details.isInPlay)!;
+		wrap(<PitchTheater atBat={one} selected={null} onSelectPitch={() => undefined} />);
+		openViews();
+		expect(screen.getByText("Every pitch · 1")).toBeInTheDocument();
+		expect(animate()).toBeDisabled();
+		expect(screen.queryByText(/Batted ball/)).toBeNull();
+	});
+
+	it("a chosen pitch with no tracking: its header, no flight in either chart, Animate off", () =>
+	{
+		const untracked: PitchEvent = {
+			...LOCATED[0]!,
+			pitchNumber: 99,
+			playId: "p99",
+			pitchData: null,
+			hitData: null,
+		};
+		wrap(<PitchTheater atBat={{
+			...AT_BAT,
+			pitches: [...AT_BAT.pitches, untracked],
+		}} selected={99} onSelectPitch={() => undefined} />);
+		openViews();
+		expect(screen.getByText(`#99 ${untracked.details.typeDescription ?? untracked.details.type}`)).toBeInTheDocument();
+		expect(flights()).toEqual([0, 0]);
+		expect(animate()).toBeDisabled();
+		expect(screen.queryByText("Select a pitch to see trajectory.")).toBeNull();
+	});
+
+	it("a chosen pitch in an at-bat with no tracking at all says so", () =>
+	{
+		const bare: AtBat = {
+			...AT_BAT,
+			pitches: AT_BAT.pitches.map((pitch) => ({
+				...pitch,
+				pitchData: null,
+				hitData: null,
+			})),
+		};
+		wrap(<PitchTheater atBat={bare} selected={bare.pitches[0]!.pitchNumber} onSelectPitch={() => undefined} />);
+		openViews();
+		expect(screen.getByText("No tracking data for this pitch.")).toBeInTheDocument();
+	});
+
+	it("closing the chosen pitch mid-replay stops the replay: the next pitch chosen doesn't replay unasked", () =>
+	{
+		// No frame is ever drawn, so the replay never ends by itself.
+		vi.stubGlobal("requestAnimationFrame", () => 0);
+		vi.stubGlobal("cancelAnimationFrame", () => undefined);
+		const [first, second] = LOCATED;
+		const theater = (selected: number | null) => <MantineProvider><PitchTheater atBat={AT_BAT} selected={selected} onSelectPitch={() => undefined} /></MantineProvider>;
+		// Counted, not matched: the test runner can't print a stray SVG ball in a failure.
+		const balls = () => screen.queryAllByTestId("zone-ball").length;
+		const { rerender } = render(theater(first!.pitchNumber));
+		fireEvent.click(screen.getByRole("button", {
+			name: "Animate pitch",
+		}));
+		expect(balls()).toBe(1);
+		rerender(theater(null));
+		rerender(theater(second!.pitchNumber));
+		expect(balls()).toBe(0);
 	});
 });
 

@@ -27,7 +27,8 @@ function matchupTitle(atBat: AtBat): string
  * - `older`: the reader opened an older pitch of at-bat `atBat`; arrivals join closed and dimmed. A new batter
  *   (another at-bat) reads as `newest` again.
  * - `closed`: the reader closed the open pitch; none is open, and arrivals open nothing, across new batters too.
- * Leaving the room unmounts it, so coming back starts at `newest`. UI state (ADR-024): it stays here.
+ * Leaving the room unmounts it, so coming back starts at `newest`, and `GamePage` keys the room on its game, so a
+ * move to another game starts there too. UI state (ADR-024): it stays here.
  */
 type LiveChoice = { kind: "newest" } | { kind: "closed" } | { kind: "older";
 	atBat: number;
