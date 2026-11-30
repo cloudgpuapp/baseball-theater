@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 import {
 	describe, expect, it,
 } from "vitest";
-import { graphTasks } from "./verify-chain.ts";
+import { graphTasks } from "../backlog-vault/verify-chain.ts";
 
 const ROOT = fileURLToPath(new URL("../..", import.meta.url));
 

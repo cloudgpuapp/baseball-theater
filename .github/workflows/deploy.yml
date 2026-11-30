@@ -734,7 +734,7 @@ jobs:
     # skips never touches GitHub's staging environment (owner, 2026-11-26: "Only real deploys
     # (Recommended)"): no environment, no secrets, nothing installed. It holds the same deploy-staging
     # group as staging, so a decision never falls inside another run's deploy. It sits after staging in
-    # this file because the docs-only law's test (scripts/backlog-vault/ci-law.test.ts) reads the text
+    # this file because the docs-only law's test (scripts/laws/ci-law.test.ts) reads the text
     # from `staging:` to `production:` as the staging jobs; job order in the file changes nothing at run time.
     # When the inputs are unchanged it stores staging's record again with `covers` set to this commit
     # (build-inputs.ts cover), the one record store not after a deploy: the record still names the

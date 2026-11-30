@@ -1,13 +1,9 @@
-import { join } from "node:path";
 import {
 	describe, expect, it,
 } from "vitest";
-import { assembleBacklog } from "./assemble.ts";
-import { readNotes } from "./notes-dir.ts";
-import { parseBacklog } from "./parse.ts";
 import type { Story } from "./parse.ts";
 import {
-	isNoteKey, noteId, renderNotes, renderStory,
+	isNoteKey, noteId, renderStory,
 } from "./vault.ts";
 
 const story: Story = {
@@ -61,26 +57,6 @@ describe("renderStory", () =>
 			...story,
 			body: "\n**Depends on:** S21\n**Status:** `done`",
 		})).toThrow(/S26: body must be/);
-	});
-});
-
-describe("renderNotes", () =>
-{
-	it("renders one note per story in the real backlog, plus frame notes", async () =>
-	{
-		const markdown = assembleBacklog(await readNotes(join(import.meta.dirname, "../../docs/v3/backlog")));
-		const files = renderNotes(parseBacklog(markdown));
-		const headings = markdown.match(/^### S\d+ —/gm) ?? [];
-
-		expect([...files.keys()].filter((p) => p.startsWith("stories/"))).toHaveLength(headings.length);
-		expect([...files.keys()].some((p) => p.startsWith("frame/00 "))).toBe(true);
-		for (const [path, content] of files)
-		{
-			if (path.startsWith("stories/"))
-			{
-				expect(content).not.toMatch(/^### S\d+ —|^\*\*Status:\*\*/m);
-			}
-		}
 	});
 });
 

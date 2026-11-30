@@ -16,7 +16,7 @@ import { fileURLToPath } from "node:url";
 import {
 	afterAll, beforeAll, describe, expect, it,
 } from "vitest";
-import { renderFields, renderRecord } from "./text-records.ts";
+import { renderFields, renderRecord } from "../backlog-vault/text-records.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, "../..");
@@ -49,7 +49,7 @@ function git(args: string[], cwd = repo): string
 function check(wt: string, extra: Record<string, string>): { status: number | null;
 	out: string }
 {
-	const r = spawnSync(process.execPath, [join(HERE, "cli.ts"), "check", "--dir", join(wt, "docs/v3/backlog"), "--audit", join(wt, "docs/v3/AUDIT.md"),
+	const r = spawnSync(process.execPath, [join(HERE, "../backlog-vault/cli.ts"), "check", "--dir", join(wt, "docs/v3/backlog"), "--audit", join(wt, "docs/v3/AUDIT.md"),
 		"--index", join(dir, "audit.jsonl"), "--quiet"], {
 		encoding: "utf8",
 		env: {

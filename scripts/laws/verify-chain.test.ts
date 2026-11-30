@@ -10,7 +10,7 @@ import {
 } from "vitest";
 import {
 	browserSteps, browserTasks, graphTasks, verifyChain,
-} from "./verify-chain.ts";
+} from "../backlog-vault/verify-chain.ts";
 
 const scripts = (JSON.parse(readFileSync(fileURLToPath(new URL("../../package.json", import.meta.url)), "utf8")) as { scripts: Record<string, string> }).scripts;
 

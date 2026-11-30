@@ -38,8 +38,8 @@ import {
 	existsSync, lstatSync, readFileSync, readlinkSync, rmSync, writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { isOwnRecord } from "./backlog-vault/claims.ts";
-import { isRunDirectly } from "./backlog-vault/run-directly.ts";
+import { isOwnRecord } from "./claims.ts";
+import { isRunDirectly } from "./run-directly.ts";
 
 /** One file of the working tree: path from the root, git-style mode, SHA-256 of its content. */
 export interface ManifestEntry
@@ -279,7 +279,7 @@ export function stampSkip(root: string): { skip: true;
 	};
 }
 
-// `node scripts/verify-stamp.ts begin <start file>` / `end <start file> <all|full> <exit status>`, from the
+// `node scripts/backlog-vault/verify-stamp.ts begin <start file>` / `end <start file> <all|full> <exit status>`, from the
 // repository root (scripts/verify.sh).
 if (isRunDirectly(import.meta.url))
 {
@@ -295,7 +295,7 @@ if (isRunDirectly(import.meta.url))
 	}
 	else
 	{
-		console.error("usage: node scripts/verify-stamp.ts begin <start file> | end <start file> <all|full> <status>");
+		console.error("usage: node scripts/backlog-vault/verify-stamp.ts begin <start file> | end <start file> <all|full> <status>");
 		process.exit(2);
 	}
 }

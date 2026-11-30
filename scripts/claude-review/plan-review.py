@@ -15,7 +15,7 @@ since other code and rules still use them; the file keeps its name because they 
   (`scripts/backlog-vault/claims.ts` `isBarrierPath` calls this function; its SKILL, step 3.1), and a
   branch stacked on one waits for it to merge (docs/v3/LOOP.md §9). A story or bug grader
   (`scripts/verify-S<N>.sh`, `-B<N>`, `-V<N>`; `GRADER_RE`) is not on it (S156 AC 2): no workflow runs
-  one (law L12, `scripts/backlog-vault/grader-ci-law.test.ts`), so it changes nothing another item runs.
+  one (law L12, `scripts/laws/grader-ci-law.test.ts`), so it changes nothing another item runs.
 - `is_sensitive`: auth, sessions, migrations, deploys: docs/v3/LOOP.md §7 step 2 picks Opus for the
   local pre-PR reviewers of a diff that touches one, and Sonnet otherwise.
 

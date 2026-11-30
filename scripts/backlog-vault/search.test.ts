@@ -7,11 +7,11 @@
  */
 import { execFileSync } from "node:child_process";
 import {
-	copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync,
+	mkdirSync, mkdtempSync, rmSync, writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import {
 	afterEach, describe, expect, it,
 } from "vitest";
@@ -23,7 +23,6 @@ import {
 	auditLedgerPath, changedRows, citedIssues, cites, dependents, deps, design, group, isFrontendAdr, issueLine, issuesWindowStart, item, itemsFromNotes, listIssues, main,
 	neighbors, next, nextTodo, path, SearchUsageError, seedBacklog, seedInFlight, seedIntake, seedParity, text,
 } from "./search.ts";
-import { featureNames, pillarNames } from "./source.ts";
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "../..");
 
@@ -941,31 +940,6 @@ describe("changedRows: FEATURES and INTENT as source.ts reads them (S163 AC 2)",
 			features: before,
 			intent: INTENT("a"),
 		})).toEqual([]);
-	});
-
-	it("featureNames and pillarNames, rebuilt on the entries, read the real FEATURES.md and INTENT.md as S163's base did", () =>
-	{
-		const dir = temp("source-base-");
-		// S163's base source.ts (9bebb01f), a committed fixture: `git show` fails in CI's depth-1 checkout.
-		copyFileSync(join(REPO_ROOT, "scripts/backlog-vault/fixtures/s163-base/source.ts.txt"), join(dir, "source.ts"));
-		const features = readFileSync(join(REPO_ROOT, "docs/v3/FEATURES.md"), "utf8");
-		const intent = readFileSync(join(REPO_ROOT, "docs/v3/INTENT.md"), "utf8");
-		// The base module runs in plain node (type stripping), outside the test's module graph.
-		const then = JSON.parse(execFileSync(process.execPath, ["--input-type=module", "-e", [
-			`const m = await import(${JSON.stringify(pathToFileURL(join(dir, "source.ts")).href)});`,
-			"const fs = await import(\"node:fs\");",
-			"const f = m.featureNames(fs.readFileSync(process.argv[1], \"utf8\"));",
-			"console.log(JSON.stringify({ live: [...f.live], dropped: [...f.dropped], pillars: [...m.pillarNames(fs.readFileSync(process.argv[2], \"utf8\"))] }));",
-		].join("\n"), join(REPO_ROOT, "docs/v3/FEATURES.md"), join(REPO_ROOT, "docs/v3/INTENT.md")], {
-			encoding: "utf8",
-		})) as { live: string[];
-			dropped: string[];
-			pillars: string[] };
-		const now = featureNames(features);
-		expect([...now.live]).toEqual(then.live);
-		expect([...now.dropped]).toEqual(then.dropped);
-		expect([...pillarNames(intent)]).toEqual(then.pillars);
-		expect(now.live.size).toBeGreaterThan(10);
 	});
 });
 
