@@ -287,7 +287,7 @@ function InningPicker({
  * at. By default, it should show the most recent inning that has any actual information
  * to show"). Every at-bat starts closed (owner, 2026-11-12: "the plays view shouldn't expand
  * any plays by default"), except the one a video's play link arrives on (S97). An open
- * at-bat is Live's cards, zone and pitch sequence (`AtBatViewer`). An at-bat with a clip has a
+ * at-bat is the pitch view Live places too (`AtBatViewer`, `PitchView`; S204, game-rooms A9). An at-bat with a clip has a
  * play button on its row that plays the clip in `PlayerHost` without opening the at-bat (#422); the
  * button is a link to this room with the clip open (`useOpenClip`), so a middle-click opens it in a
  * new tab (#424).
@@ -389,6 +389,7 @@ export function PlaysPanel({ game, variant }: { game: GamePayload;
 					// link opens one: the reader asked for that play (S97).
 					key={String(shown)}
 					plays={plays}
+					variant={variant}
 					sections={sections}
 					runsOf={(row) => runsOnRow(timeline, row)}
 					away={away}
@@ -535,8 +536,10 @@ function afterScroll(item: Element, then: () => void): () => void
  * succession, starting after the top of screen animation is completed").
  */
 function PlaysAccordion({
-	plays, sections, runsOf, away, home, defaultOpen, scoresHidden, marked = null, clips = new Map<number, Video>(), clipHref, onPlay,
+	plays, variant, sections, runsOf, away, home, defaultOpen, scoresHidden, marked = null, clips = new Map<number, Video>(), clipHref, onPlay,
 }: { plays: readonly AtBat[];
+	/** The layout host's pairing, for an open at-bat's pitch view (stacked at mobile, split above; S204). */
+	variant: LayoutVariant;
 	sections: Section[];
 	/** A row's runs (`runsOnRow` in the game's timeline). */
 	runsOf: (row: TimelineRow) => number | null;
@@ -734,7 +737,13 @@ function PlaysAccordion({
 										    `autoplay` is keyed on this row, not on the open one, so its token holds while the row
 										    collapses and closing doesn't start the replay again (#420). */}
 										{shown ? (
-											<AtBatViewer plays={plays} atBat={atBat} autoplay={autoplay?.value === value ? autoplay.token : 0} scoresHidden={scoresHidden} />
+											<AtBatViewer
+												plays={plays}
+												atBat={atBat}
+												variant={variant}
+												autoplay={autoplay?.value === value ? autoplay.token : 0}
+												scoresHidden={scoresHidden}
+											/>
 										) : null}
 									</Accordion.Panel>
 								</Accordion.Item>

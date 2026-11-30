@@ -39,10 +39,13 @@
  *       else write the claim (unless --dry-run) and exit 0. Re-claiming an in-flight ID replaces it.
  *   node scripts/backlog-vault/claims.ts list                 in-flight IDs, barrier flag and merge order
  *   node scripts/backlog-vault/claims.ts release <ID>         drop the claim (merged or parked)
- *   node scripts/backlog-vault/claims.ts touched <ID> [--file <p>…]
+ *   node scripts/backlog-vault/claims.ts touched <ID> [--file <p>…] [--base <ref>]
  *       at commit time: files touched (stdin, one a line, when no --file) that the claim doesn't cover, and, for
  *       a claim that isn't a barrier, any touched barrier path (one made after the claim, or covered only by a
- *       directory entry); exit 1 if any
+ *       directory entry), the root package.json among them unless its change since the branch left --base
+ *       (origin/stage when omitted; the branch below for a stacked item; their merge base with HEAD) is one added
+ *       script (S224, {@link rootScriptChange}), read in the worktree the command runs in; exit 1 if any, 2 for an
+ *       empty --base
  *   node scripts/backlog-vault/claims.ts review-edits [--file <p>…]
  *       a review's changed files (stdin when no --file): exit 1 if any is an in-flight item's note
  *   node scripts/backlog-vault/claims.ts findings [--findings <file>]   merge findings by class and file
@@ -55,6 +58,8 @@
  *   node scripts/backlog-vault/claims.ts run event plan --items <ID>,<ID>…
  *   node scripts/backlog-vault/claims.ts run event review-score [<ID>] --review backlog|parity --score <0-10> --threshold <0-10> --reason "<text>"
  *   node scripts/backlog-vault/claims.ts run event review-start --review backlog|parity [--reason "<focus>"] [--base <sha>]
+ *   node scripts/backlog-vault/claims.ts run event tripwire --kind red-stage|revert|escape --ref <run, pull request or issue> [--run <earlier run id>]
+ *   node scripts/backlog-vault/claims.ts run event clean-verdict --verdict clean|not-clean --reason "<text>"
  *   node scripts/backlog-vault/claims.ts run end <run id> [--abandoned]
  *       the run journal, `.run/run.json` (S158 AC 1; see {@link RunJournal}): `start` opens one (exit 1 naming
  *       the run when one is open), `--resume` keeps it and logs `run-resume`; `event` appends one event
@@ -70,6 +75,10 @@
  *       (`git fetch origin stage` first, unless `--base` names it), from which the ceiling counts again; runs.ts reads them back.
  *       `plan` (S221) names items the run plans to finish, each checked by `ITEM_ID`: logged at `run start` and again whenever the
  *       plan grows (a bug accepted mid-run), so runs.ts `runProgress` can tell what is still to come from what is finished.
+ *       `tripwire` and `clean-verdict` (S224) decide whether the run is clean (runs.ts summarizeRun): a tripwire (stage
+ *       went red, a merged pull request was reverted, an escape) makes it not clean whatever the run judge says, `--run`
+ *       naming an earlier run when it was found after that run's entry was written; `clean-verdict` is the run judge's
+ *       answer (`.claude/agents/run-judge.md`), logged before `audit.sh run`.
  *
  * `claim`, `release` and every journal write run under a lock, the directory `.run/claims.lock` holding the holder's pid, so two
  * claims made at once can't both be admitted against an empty in-flight set. A command that can't take it
@@ -133,25 +142,45 @@ export interface ClaimReport
 /**
  * The files almost every feature edits (S156 AC 12): sharing one fixes the merge order instead of blocking.
  * `pnpm-lock.yaml`: two items that each edit their package's package.json (no longer barriers) both rewrite it.
+ * `vitest.config.ts` is keyed by the entry's own path, and so are a product package's build configs and the root
+ * `package.json` (S224; {@link hotKeys}).
  */
 export const HOT_FILES = ["packages/domain/src/index.ts", "functions/src/handlers/api.ts", "web/src/routes.tsx", "openapi/", "web/src/api/generated/", "vitest.config.ts", "pnpm-lock.yaml"];
 
-
-/** The rule and agent files that, besides the reviewer paths, make an item run alone (S156 AC 12). */
-const BARRIER_FILES = ["CLAUDE.md", "docs/v3/LOOP.md"];
-const BARRIER_DIRS = [".claude/"];
+/** The root package.json: a hot file, not a barrier, while its change is one added script (S224 AC 3; {@link rootScriptChange}). */
+export const ROOT_PACKAGE_JSON = "package.json";
 
 /**
- * A workspace package's own coverage-floor config, package.json or tsconfig.json, at the package's root
- * (`pnpm-workspace.yaml`'s `packages/<name>/`, `functions/`, `web/`): a reviewer path that doesn't make an item a barrier.
- * Rule 21 has nearly every code story raise its package's floors, so counting them made most stories run
- * alone (owner, 2026-11-22, asked whether such a story should still run alone as a barrier: "Don't count
- * them (Recommended)"). `is_reviewer_path` itself is unchanged. The
- * root configs, `scripts/` (review tooling, `scripts/backlog-vault/` among it), `tools/`, `e2e/` (not a
- * workspace package: its vitest.config.ts runs the selector tests inside `pnpm verify`) and every other
- * `*.config.*` stay barriers.
+ * The rule and agent files that, besides the reviewer paths, make an item run alone (S156 AC 12). `turbo.json`
+ * (S224): the task graph every unit's `pnpm verify` runs, which `is_reviewer_path` doesn't list; S224's AC 1 names
+ * it among the root configs that stay barriers ("Everything else stays as it is: the root configs (`eslint.config.js`,
+ * `tsconfig.base.json`, `turbo.json` and the like)"). A workspace's own `turbo.json`, at any depth, extends that same
+ * graph, so {@link isBarrierPath} counts one anywhere ({@link TURBO_JSON}).
  */
-const PACKAGE_OWN_CONFIG = /^(packages\/[^/]+|functions|web)\/(vitest\.config\.ts|package\.json|tsconfig\.json)$/;
+const BARRIER_FILES = ["CLAUDE.md", "docs/v3/LOOP.md", "turbo.json"];
+const BARRIER_DIRS = [".claude/"];
+/** A `turbo.json` at any depth: the root one or a workspace's, which extends the task graph (S224). */
+const TURBO_JSON = /(^|\/)turbo\.json$/;
+
+/**
+ * A workspace package's own build configs at the package's root (`pnpm-workspace.yaml`'s `packages/<name>/`,
+ * `functions/`, `web/`): its `package.json` and every `*.config.*` and `tsconfig*.json` there (vitest.config.ts,
+ * vite.config.ts, vitest.workers.config.ts, tsconfig.json, tsconfig.sw.json, tsconfig.build.json …). Reviewer paths
+ * that don't make an item a barrier. Rule 21 has nearly every code story raise its package's floors, so counting them
+ * made most stories run alone (owner, 2026-11-22, asked whether such a story should still run alone as a barrier:
+ * "Don't count them (Recommended)"); S224 widened the exception from vitest.config.ts, package.json and tsconfig.json
+ * to every such config, after S151 ran alone for `web/vite.config.ts` and `web/tsconfig.sw.json`, files only `web`
+ * builds with (S224 is one of the speed review's tooling stories the owner approved, 2026-11-28, asked "Should I create the
+ * speed review's tooling stories T1–T7 in the backlog?": "Yes, all seven"). Running them beside other
+ * items is safe because each item's worktree isolates the edit, the claims fix the merge order of a config two items
+ * share (a hot file, {@link hotKeys}), and CI checks each pull request's merge result. `is_reviewer_path` itself
+ * is unchanged, so the pre-PR review still re-reads them. The root configs (`turbo.json` among them, {@link BARRIER_FILES}),
+ * `scripts/` (review tooling, `scripts/backlog-vault/` among it), `tools/`, `e2e/` (not a workspace package: its
+ * vitest.config.ts runs the selector tests inside `pnpm verify`) and any config nested below a package's root stay barriers.
+ */
+const PACKAGE_OWN_CONFIG = /^(packages\/[^/]+|functions|web)\/(package\.json|tsconfig[a-z.]*\.json|[a-z.-]+\.config\.[a-z]+)$/;
+/** The {@link PACKAGE_OWN_CONFIG} files that are hot, each keyed by its own path: all but package.json (pnpm-lock.yaml orders those). */
+const PACKAGE_BUILD_CONFIG = /^(packages\/[^/]+|functions|web)\/(tsconfig[a-z.]*\.json|[a-z.-]+\.config\.[a-z]+)$/;
 
 const PLAN_REVIEW = join(dirname(fileURLToPath(import.meta.url)), "../claude-review/plan-review.py");
 
@@ -201,6 +230,14 @@ export interface RunEvent
 	reason?: string;
 	/** A `review-start`'s `origin/stage` commit: the ceiling's rule changes count from it (runs.ts reviewBase). */
 	base?: string;
+	/** A `tripwire`'s kind (S224, {@link TRIPWIRE_KINDS}). */
+	tripwire?: Tripwire;
+	/** A `tripwire`'s reference: the CI run, pull request or issue that shows it. */
+	ref?: string;
+	/** A `tripwire`'s earlier run, when it was found after that run's entry was written (runs.ts runRecordOf reads it back). */
+	run?: string;
+	/** A `clean-verdict`'s answer, the run judge's (`reason` holds its reason). */
+	verdict?: "clean" | "not-clean";
 	at: string;
 }
 
@@ -210,7 +247,14 @@ export const RUN_ITEM_KINDS = ["item-start", "needs-lead", "park", "resume", "he
  * The run events `run event` takes, which name no item. `run-resume`, `claim` and `claim-refused` are written only by `run start --resume` and `claim`.
  * `plan` (S221) carries `items` instead of an ID: it names several, and naming one is no item event, so it never sets an item's state.
  */
-export const RUN_KINDS = ["gate-open", "gate-close", "interrupted", "plan"];
+export const RUN_KINDS = ["gate-open", "gate-close", "interrupted", "plan", "tripwire", "clean-verdict"];
+/**
+ * What makes a run not clean whatever the run judge says (S224 AC 10): `stage` went red during the run (a CI run on
+ * `stage` failed), a pull request the run merged was reverted, or a defect in something it merged was found on staging
+ * or in production (an escape).
+ */
+export const TRIPWIRE_KINDS = ["red-stage", "revert", "escape"] as const;
+export type Tripwire = typeof TRIPWIRE_KINDS[number];
 /**
  * The review tracker's events (run-backlog step 2, "Reviews inside a run"; owner, 2026-11-24: "a super light agent
  * simply tracks how important each review type is over the lifetime of the run"). The ID is optional: a score
@@ -250,7 +294,11 @@ export function makeRunEvent(kind: string, input: { id?: string;
 	score?: string;
 	threshold?: string;
 	reason?: string;
-	base?: string; }, at: string): RunEvent
+	base?: string;
+	tripwire?: string;
+	ref?: string;
+	run?: string;
+	verdict?: string; }, at: string): RunEvent
 {
 	const item = RUN_ITEM_KINDS.includes(kind);
 	const tracker = RUN_REVIEW_KINDS.includes(kind);
@@ -270,6 +318,19 @@ export function makeRunEvent(kind: string, input: { id?: string;
 	if (kind !== "plan" && input.items !== undefined)
 	{
 		throw new RunError(`${kind} takes no --items (only plan does)`);
+	}
+	// A tripwire's and a verdict's flags belong to them alone (S224).
+	if (kind !== "tripwire" && [input.tripwire, input.ref, input.run].some((v) => v !== undefined))
+	{
+		throw new RunError(`${kind} takes no --kind, --ref or --run (only tripwire does)`);
+	}
+	if (kind !== "clean-verdict" && input.verdict !== undefined)
+	{
+		throw new RunError(`${kind} takes no --verdict (only clean-verdict does)`);
+	}
+	if (kind === "tripwire" || kind === "clean-verdict")
+	{
+		return judgedEvent(kind, input, at);
 	}
 	// The tracker's flags belong to its events alone, and are checked before the others so the message names them.
 	if (!tracker && [input.review, input.score, input.threshold, input.reason, input.base].some((v) => v !== undefined))
@@ -359,6 +420,67 @@ function planEvent(input: Parameters<typeof makeRunEvent>[1], at: string): RunEv
 	return {
 		kind: "plan",
 		items,
+		at,
+	};
+}
+
+/**
+ * A `tripwire` or `clean-verdict` event (S224 ACs 10–11), or a {@link RunError}: a tripwire needs `--kind` (one of
+ * {@link TRIPWIRE_KINDS}) and `--ref` (one line, no `|`, `(` or `)`), and `--run` only as an earlier run's ID; a verdict needs `--verdict clean|not-clean`
+ * and `--reason`. Neither takes any other flag.
+ */
+function judgedEvent(kind: string, input: Parameters<typeof makeRunEvent>[1], at: string): RunEvent
+{
+	if ([input.pr, input.path, input.count, input.review, input.score, input.threshold, input.base].some((v) => v !== undefined) || input.barrier)
+	{
+		throw new RunError(`${kind} takes no --pr, --path, --barrier, --count, --review, --score, --threshold or --base`);
+	}
+	if (kind === "tripwire")
+	{
+		if (!(TRIPWIRE_KINDS as readonly string[]).includes(input.tripwire ?? ""))
+		{
+			throw new RunError(`tripwire needs --kind ${TRIPWIRE_KINDS.join("|")}`);
+		}
+		if (!input.ref?.trim())
+		{
+			throw new RunError("tripwire needs --ref <run, pull request or issue>, what shows it");
+		}
+		// The ref lands in a table row of the run entry, and ledger.ts reads "(for R<stamp>)" there as an earlier run's
+		// tripwire: a line break or `|` would break the row, a parenthesis could name a run the event doesn't.
+		if (/[\r\n|()]/.test(input.ref))
+		{
+			throw new RunError("tripwire --ref is one line with no |, ( or ): a run ID, #<pull request>, or a URL");
+		}
+		if (input.run !== undefined && !/^R\d{8}T\d{6}Z$/.test(input.run))
+		{
+			throw new RunError(`tripwire --run takes a run ID (R<stamp>), not '${input.run}'`);
+		}
+		if (input.reason !== undefined)
+		{
+			throw new RunError("tripwire takes no --reason");
+		}
+		return {
+			kind,
+			tripwire: input.tripwire as Tripwire,
+			ref: input.ref.trim(),
+			...(input.run ? {
+				run: input.run,
+			} : {}),
+			at,
+		};
+	}
+	if (input.verdict !== "clean" && input.verdict !== "not-clean")
+	{
+		throw new RunError("clean-verdict needs --verdict clean|not-clean, the run judge's answer");
+	}
+	if (!input.reason?.trim())
+	{
+		throw new RunError("clean-verdict needs --reason, the run judge's reason");
+	}
+	return {
+		kind,
+		verdict: input.verdict,
+		reason: input.reason.trim(),
 		at,
 	};
 }
@@ -503,10 +625,13 @@ export function pathsOverlap(a: string, b: string): boolean
 }
 
 /**
- * The hot files a claim entry reaches, by their {@link HOT_FILES} name, except `vitest.config.ts`, which
- * is hot at any depth and is keyed by the entry's own path (two items' different packages don't collide).
- * A directory entry that merely contains some `vitest.config.ts` isn't counted: a worker names the config
- * it changes.
+ * The hot files a claim entry reaches, by their {@link HOT_FILES} name, except those keyed by the entry's
+ * own path, so two items' different packages don't collide while two that change one file merge in claim order (the
+ * earlier claim merges first): `vitest.config.ts` at any depth, a product package's root build configs
+ * (`*.config.*` and `tsconfig*.json` at `packages/<name>/`, `functions/` or `web/`, S224 AC 2), and the root
+ * `package.json`, which is no barrier while its change is one added script (S224 AC 3). Each item's worktree isolates
+ * the edit and CI checks each pull request's merge result, so sharing one orders the merge instead of holding the item.
+ * A directory entry that merely contains such a file isn't counted: a worker names the config it changes.
  */
 export function hotKeys(entry: string): string[]
 {
@@ -525,19 +650,100 @@ export function hotKeys(entry: string): string[]
 			keys.push(hot);
 		}
 	}
+	if ((PACKAGE_BUILD_CONFIG.test(entry) || entry === ROOT_PACKAGE_JSON) && !keys.includes(entry))
+	{
+		keys.push(entry);
+	}
 	return keys;
 }
 
 /**
- * Whether a claimed or touched path makes its item a barrier (runs alone): `CLAUDE.md`, `docs/v3/LOOP.md`,
- * anything under `.claude/`, or a reviewer path other than a workspace package's own vitest.config.ts,
- * package.json or tsconfig.json ({@link PACKAGE_OWN_CONFIG}). `isReviewer` is plan-review.py's
- * `is_reviewer_path` for that path (graders are excepted there, not here: one implementation, ADR-025).
- * A directory entry is a barrier when it reaches a barrier file, e.g. `docs/v3/` contains LOOP.md.
+ * Whether a claimed or touched path makes its item a barrier (runs alone): `CLAUDE.md`, `docs/v3/LOOP.md`, a `turbo.json` at any depth,
+ * anything under `.claude/`, or a reviewer path other than a workspace package's own package.json or build config
+ * (`*.config.*`, `tsconfig*.json` at its root; {@link PACKAGE_OWN_CONFIG}) and the root `package.json`. The root
+ * package.json is a hot file at claim time; at commit time `claims.ts touched` reports it as a barrier path unless its
+ * change is one added script ({@link rootScriptChange}). `isReviewer` is plan-review.py's `is_reviewer_path` for that
+ * path (graders are excepted there, not here: one implementation, ADR-025), so the pre-PR review still re-reads every
+ * one of them. A directory entry is a barrier when it reaches a barrier file, e.g. `docs/v3/` contains LOOP.md.
  */
 export function isBarrierPath(path: string, isReviewer: boolean): boolean
 {
-	return (isReviewer && !PACKAGE_OWN_CONFIG.test(path)) || BARRIER_FILES.some((f) => pathsOverlap(path, f)) || BARRIER_DIRS.some((d) => pathsOverlap(path, d));
+	const excepted = PACKAGE_OWN_CONFIG.test(path) || path === ROOT_PACKAGE_JSON;
+	return (isReviewer && !excepted) || TURBO_JSON.test(path) || BARRIER_FILES.some((f) => pathsOverlap(path, f)) || BARRIER_DIRS.some((d) => pathsOverlap(path, d));
+}
+
+/**
+ * Commit time (S224 AC 3): why a change to the root `package.json` makes its item a barrier, or undefined when it
+ * doesn't. `before` is the file where the branch left `--base` (its merge base with `origin/stage`, or with the branch
+ * below for a stacked item, so a script that branch added isn't counted as this item's, nor one another item merged
+ * since), `after` the file in the worktree `touched` runs in, committed and uncommitted changes alike; undefined for
+ * either means the file is missing there. It passes only when the change is exactly one new entry under `"scripts"` and
+ * nothing else: the parsed objects differ only by that key, and the text only by its line (and a comma added to the line
+ * above it), so an existing script changed or removed, a second script, a dependency, `engines`,
+ * `packageManager`, `pnpm` settings, any other key, or a reformat is reported. No change at all passes. One added script is
+ * safe beside other items: the worktree isolates the edit, two items' scripts merge in claim order (the root package.json is
+ * a hot file), and CI checks each pull request's merge result; anything else changes what every item installs or runs.
+ */
+export function rootScriptChange(before: string | undefined, after: string | undefined): string | undefined
+{
+	if (before === after)
+	{
+		return undefined;
+	}
+	if (before === undefined || after === undefined)
+	{
+		return before === undefined ? "the root package.json is new or unreadable at the base" : "the root package.json was removed";
+	}
+	let b: Record<string, unknown>;
+	let a: Record<string, unknown>;
+	try
+	{
+		b = JSON.parse(before) as Record<string, unknown>;
+		a = JSON.parse(after) as Record<string, unknown>;
+	}
+	catch
+	{
+		return "the root package.json does not parse";
+	}
+	const scripts = (o: Record<string, unknown>) => (o["scripts"] && typeof o["scripts"] === "object" ? o["scripts"] as Record<string, unknown> : {});
+	const added = Object.keys(scripts(a)).filter((k) => !(k in scripts(b)));
+	const changed = Object.keys(scripts(b)).filter((k) => JSON.stringify(scripts(a)[k]) !== JSON.stringify(scripts(b)[k]));
+	if (changed.length > 0)
+	{
+		return `an existing script changed or was removed (${changed.join(", ")})`;
+	}
+	if (added.length !== 1)
+	{
+		return added.length === 0 ? "a change other than one added script" : `${added.length} scripts added (${added.join(", ")}), not one`;
+	}
+	const rest = (o: Record<string, unknown>) => JSON.stringify({
+		...o,
+		scripts: undefined,
+	});
+	if (rest(a) !== rest(b))
+	{
+		return "a key besides \"scripts\" changed";
+	}
+	// The text: the same lines but the added one, and at most the line above it gaining a comma (a reformat fails here).
+	const bl = before.split("\n");
+	const al = after.split("\n");
+	let p = 0;
+	while (p < bl.length && p < al.length && bl[p] === al[p])
+	{
+		p++;
+	}
+	let s = 0;
+	while (s < bl.length - p && s < al.length - p && bl[bl.length - 1 - s] === al[al.length - 1 - s])
+	{
+		s++;
+	}
+	const midB = bl.slice(p, bl.length - s);
+	const midA = al.slice(p, al.length - s);
+	const key = JSON.stringify(added[0]);
+	const entry = (line: string | undefined) => line !== undefined && line.trimStart().startsWith(key) && line.trimStart().slice(key.length).trimStart().startsWith(":");
+	const oneLine = midB.length === 0 && midA.length === 1 && entry(midA[0]);
+	const withComma = midB.length === 1 && midA.length === 2 && midA[0] === `${midB[0]},` && entry(midA[1]);
+	return oneLine || withComma ? undefined : "the root package.json was reformatted beyond the one added script's line";
 }
 
 /**
@@ -601,9 +807,9 @@ function trackedUnder(root: string, dir: string): string[]
 /**
  * Barrier flags for claim entries (already {@link normalizeEntries normalized}), from one {@link reviewerFlags}
  * call for every path: a file entry is flagged when it is a barrier path ({@link isBarrierPath}), and a
- * directory entry when it is one itself or any file git tracks under it is. `web/` holds
- * `web/vite.config.ts` and is flagged; `packages/domain/`, whose only reviewer paths are its own
- * vitest.config.ts, package.json and tsconfig.json, is not.
+ * directory entry when it is one itself or any file git tracks under it is. `functions/` holds
+ * `functions/src/scripts/` and is flagged; `packages/domain/` and `web/`, whose only reviewer paths are their own
+ * package.json and root build configs, are not (S224).
  */
 export function claimBarrierFlags(root: string, files: string[]): boolean[]
 {
@@ -1131,6 +1337,40 @@ function formatReport(claim: Claim, report: ClaimReport): string
 }
 
 /**
+ * `touched`'s root package.json check (S224 AC 3): {@link rootScriptChange} of the file where this branch left `base`
+ * (`git merge-base <base> HEAD`, as `story_own_diff` reads its base as `base..HEAD`) and the file in the worktree the
+ * command runs in (its working directory's top level), or why neither could be read. Never `base`'s tip: once another
+ * item that added a script merges to `origin/stage`, its script would read as this item's removal. Never the `--root`
+ * checkout, whose package.json is the main checkout's. `base` is never empty (`touched` refuses one, so
+ * `git show :package.json`, the index, can't stand in for it).
+ */
+function rootPackageProblem(base: string): string | undefined
+{
+	const git = (...args: string[]) => spawnSync("git", args, {
+		encoding: "utf8",
+	});
+	const top = git("rev-parse", "--show-toplevel");
+	if (top.status !== 0)
+	{
+		return "touched runs outside a git worktree, so the root package.json can't be compared";
+	}
+	const dir = top.stdout.trim();
+	const sha = git("-C", dir, "rev-parse", "--verify", "--quiet", `${base}^{commit}`);
+	if (sha.status !== 0)
+	{
+		return `--base ${base} is not a commit here`;
+	}
+	const fork = git("-C", dir, "merge-base", sha.stdout.trim(), "HEAD");
+	if (fork.status !== 0)
+	{
+		return `--base ${base} shares no history with HEAD`;
+	}
+	const shown = git("-C", dir, "show", `${fork.stdout.trim()}:${ROOT_PACKAGE_JSON}`);
+	const path = join(dir, ROOT_PACKAGE_JSON);
+	return rootScriptChange(shown.status === 0 ? shown.stdout : undefined, existsSync(path) ? readFileSync(path, "utf8") : undefined);
+}
+
+/**
  * `origin/stage` after a fetch, the commit a review starting now reviews (run-backlog step 2): the main checkout's
  * HEAD may lag behind what has merged. A failed fetch or read is a {@link RunError} naming `--base`.
  */
@@ -1161,7 +1401,11 @@ function runCommand(root: string, sub: string, rest: string[], values: { n?: str
 	score?: string;
 	threshold?: string;
 	reason?: string;
-	base?: string; }): number
+	base?: string;
+	kind?: string;
+	ref?: string;
+	run?: string;
+	verdict?: string; }): number
 {
 	const at = new Date().toISOString();
 	const open = readRunJournal(root);
@@ -1221,10 +1465,17 @@ function runCommand(root: string, sub: string, rest: string[], values: { n?: str
 			threshold: values.threshold,
 			reason: values.reason,
 			base: kind === "review-start" ? values.base ?? fetchedStage(root) : values.base,
+			tripwire: values.kind,
+			ref: values.ref,
+			run: values.run,
+			verdict: values.verdict,
 		}, at);
 		if (!open)
 		{
-			throw new RunError("no run is open (.run/run.json is missing): run start first");
+			// A revert or escape is often found after its run ended (S224 AC 10): it waits for the next run's journal.
+			throw new RunError(kind === "tripwire"
+				? "no run is open (.run/run.json is missing): a tripwire found between runs is logged in the next run's journal with --run <that run's ID>"
+				: "no run is open (.run/run.json is missing): run start first");
 		}
 		// An interrupted run's time is stopped until `run start --resume` (AC 2's active time), so nothing is
 		// logged inside that span. Only `run event` refuses: `run start --resume` and `claim` still append.
@@ -1265,7 +1516,7 @@ function runCommand(root: string, sub: string, rest: string[], values: { n?: str
 		return 0;
 	}
 	throw new RunError("usage: claims.ts run start --n <N> --c <C> | run start --resume | run event <kind> [<ID>] [--pr <n>] [--path <p>] [--barrier] [--count <n>] "
-		+ "| run event plan --items <ID>,<ID>… | run event review-score [<ID>] --review backlog|parity --score <0-10> --threshold <0-10> --reason <text> | run event review-start --review backlog|parity [--reason <focus>] [--base <sha>] | run end <run id>");
+		+ "| run event plan --items <ID>,<ID>… | run event tripwire --kind red-stage|revert|escape --ref <ref> [--run <run id>] | run event clean-verdict --verdict clean|not-clean --reason <text> | run event review-score [<ID>] --review backlog|parity --score <0-10> --threshold <0-10> --reason <text> | run event review-start --review backlog|parity [--reason <focus>] [--base <sha>] | run end <run id>");
 }
 
 function main(argv: string[]): number
@@ -1338,6 +1589,18 @@ function main(argv: string[]): number
 				type: "string",
 			},
 			"base": {
+				type: "string",
+			},
+			"kind": {
+				type: "string",
+			},
+			"ref": {
+				type: "string",
+			},
+			"run": {
+				type: "string",
+			},
+			"verdict": {
 				type: "string",
 			},
 		},
@@ -1443,12 +1706,29 @@ function main(argv: string[]): number
 				console.error(`no claim for ${id} in ${claimsDir(root)}`);
 				return 2;
 			}
+			// An empty --base would make `git show :package.json` read the index, comparing the change with itself.
+			if (values.base !== undefined && values.base.trim() === "")
+			{
+				console.error("touched --base needs a ref (omit it for origin/stage)");
+				return 2;
+			}
 			const touched = listInput();
 			const outside = outsideClaim(claim, touched);
 			outside.forEach((f) => console.log(`outside the claim: ${f}`));
 			const barrier = barrierTouches(claim, touched, claim.barrier ? [] : reviewerFlags(touched));
 			barrier.forEach((f) => console.log(`reviewer path under a non-barrier claim: ${f}`));
-			return outside.length + barrier.length > 0 ? 1 : 0;
+			// S224 AC 3: the root package.json passes only as one added script, read in this worktree (cwd, never --root,
+			// which holds only .run/) against where the branch left --base: origin/stage, or the branch below for a stacked item.
+			let rootPackage: string | undefined;
+			if (!claim.barrier && touched.includes(ROOT_PACKAGE_JSON))
+			{
+				rootPackage = rootPackageProblem(values.base ?? "origin/stage");
+				if (rootPackage)
+				{
+					console.log(`reviewer path under a non-barrier claim: ${ROOT_PACKAGE_JSON} (${rootPackage})`);
+				}
+			}
+			return outside.length + barrier.length + (rootPackage ? 1 : 0) > 0 ? 1 : 0;
 		}
 		case "review-edits":
 		{

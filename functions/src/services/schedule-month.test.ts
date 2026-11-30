@@ -24,7 +24,6 @@ import { HttpMlbStatsClient } from "../adapters/http/mlb.js";
 import {
 	InMemoryGameProjectionRepository, InMemoryGameRepository, InMemorySettingsRepository, memoryScheduleStores,
 } from "../adapters/memory/repos.js";
-import { migratedPglite } from "../adapters/postgres/migrate.js";
 import {
 	PostgresGameProjectionRepository, PostgresGameStateRepository, PostgresGameRepository, PostgresScheduleRepository,
 } from "../adapters/postgres/repos.js";
@@ -32,6 +31,7 @@ import { STALE_WHILE_REVALIDATE_S } from "../handlers/cache-control.js";
 import { handleApiRequest } from "../handlers/api.js";
 import { readScheduleDay, scheduleDayWindowMode } from "./game-state.js";
 import { recordedClient } from "../test/recorded-mlb.js";
+import { reusedPglites } from "../test/reused-pglite.js";
 import type { IngestDeps } from "./ingest.js";
 import { storeSchedule } from "./ingest.js";
 import { fillScheduleMonth, getScheduleMonth } from "./schedule-month.js";
@@ -108,9 +108,16 @@ function memoryRepos(): Repos
 	};
 }
 
+/**
+ * The migrated database the PGlite cases share (S223; `reusedPglites`): each such case used to open one of its own
+ * (~0.6 s), much of the file's time. A case takes it reset to a newly migrated database with no rows, so nothing one
+ * case stored is there for the next and no state passes between tests.
+ */
+const databases = reusedPglites(1);
+
 async function pgliteRepos(): Promise<Repos>
 {
-	const { db } = await migratedPglite();
+	const { db } = await databases.migrated();
 	return {
 		schedules: new PostgresScheduleRepository(db),
 		games: new PostgresGameRepository(db),

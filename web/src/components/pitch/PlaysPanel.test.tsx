@@ -371,7 +371,7 @@ describe("opening an at-bat (S64 choreography, kept in S41)", () =>
 		// No pitch wears the "current pitch" ring while the at-bat replays.
 		expect(tapped.querySelector('circle[r="10"]')).toBeNull();
 		const located = second.pitches.filter((p) => p.pitchData);
-		// The replay opens no pitch in the sequence (#522); the zone keeps the last pitch selected.
+		// The replay opens no pitch in the sequence (#522) and chooses none in the zone (game-rooms A9, S204).
 		const lastPitch = located.at(-1)!;
 		expect(within(tapped).getAllByTestId("pitch-row").map((row) => row.dataset.expanded)).toEqual(second.pitches.map(() => "false"));
 		// ...and the rest follow, overlapping in the air, until the last has landed
@@ -389,9 +389,9 @@ describe("opening an at-bat (S64 choreography, kept in S41)", () =>
 		const last = within(tapped).getByRole("button", {
 			name: `Pitch ${lastPitch.pitchNumber}`,
 		});
-		expect(last).toHaveAttribute("aria-pressed", "true");
-		// The last one gets the ring once it's over.
-		expect(last.querySelector("circle")).toHaveAttribute("r", "10");
+		// Once it's over no pitch is chosen, so none wears the ring (owner, 2026-11-29: "Keep it, end unchosen").
+		expect(last).toHaveAttribute("aria-pressed", "false");
+		expect(tapped.querySelector('circle[r="10"]')).toBeNull();
 
 		// Closing it scrolls nothing.
 		fireEvent.click(button);
@@ -527,12 +527,14 @@ describe("opening an at-bat (S64 choreography, kept in S41)", () =>
 		vi.stubGlobal("scrollBy", vi.fn());
 		const { container } = wrap(<PlaysPanel game={game(PLAYS.slice(0, 3))} variant="mobile" />);
 		const atBat = PLAYS[0]!;
-		const lastPitch = atBat.pitches.filter((p) => p.pitchData).at(-1)!;
-		// `hidden`: a collapsing panel is aria-hidden, but its contents are still there.
-		const ringed = () => within(item(atBat)).getByRole("button", {
-			name: `Pitch ${lastPitch.pitchNumber}`,
-			hidden: true,
-		}).querySelector('circle[r="10"]') !== null;
+		const located = atBat.pitches.filter((p) => p.pitchData).length;
+		// Every pitch's dot back in the zone, the replay over: a replay that started again would hide the
+		// pitches not yet thrown. (`hidden`: a collapsing panel is aria-hidden, but its contents are still there.)
+		const settled = () => item(atBat).querySelector("[data-testid=at-bat-viewer]")?.getAttribute("data-replayed") === "true" &&
+			within(item(atBat)).getAllByRole("button", {
+				name: /^Pitch \d+$/,
+				hidden: true,
+			}).length === located;
 		// Counted, not matched: the test runner can't print a stray SVG ball in a failure.
 		const balls = () => within(item(atBat)).queryAllByTestId("zone-ball").length;
 		// Already at the top, it opens at once; its replay starts and plays out in full.
@@ -549,18 +551,18 @@ describe("opening an at-bat (S64 choreography, kept in S41)", () =>
 				vi.advanceTimersByTime(16);
 			});
 		}
-		expect(ringed()).toBe(true);
+		expect(settled()).toBe(true);
 		// Closing keeps the finished at-bat as it was through the collapse: no replay.
 		fireEvent.click(control(container, atBat));
 		expect(within(item(atBat)).getByTestId("catcher-view")).toBeInTheDocument();
 		expect(balls()).toBe(0);
-		expect(ringed()).toBe(true);
+		expect(settled()).toBe(true);
 		act(() =>
 		{
 			vi.advanceTimersByTime(100);
 		});
 		expect(balls()).toBe(0);
-		expect(ringed()).toBe(true);
+		expect(settled()).toBe(true);
 	});
 
 	it("closing an at-bat keeps its contents in the panel until the collapse ends, so the page doesn't jump (#420)", () =>
@@ -668,7 +670,12 @@ describe("AtBatViewer", () =>
 	{
 		vi.useFakeTimers();
 		const atBat = PLAYS.find((play) => play.pitches.filter((p) => p.pitchData).length >= 3)!;
-		const { rerender } = wrap(<AtBatViewer plays={PLAYS} atBat={atBat} />);
+		const { rerender } = wrap(<AtBatViewer plays={PLAYS} atBat={atBat} variant="mobile" />);
+		// Off until a pitch is chosen (game-rooms A9, S204): choose the newest, then animate it.
+		expect(screen.getByRole("button", {
+			name: "Animate pitch",
+		})).toBeDisabled();
+		fireEvent.click(screen.getAllByTestId("pitch-row")[0]!.querySelector("button")!);
 		fireEvent.click(screen.getByRole("button", {
 			name: "Animate pitch",
 		}));
@@ -682,7 +689,7 @@ describe("AtBatViewer", () =>
 			vi.runAllTimers();
 		});
 		// Replay the at-bat, then stop it by choosing the first pitch in the sequence.
-		rerender(<MantineProvider><AtBatViewer plays={PLAYS} atBat={atBat} autoplay={1} /></MantineProvider>);
+		rerender(<MantineProvider><AtBatViewer plays={PLAYS} atBat={atBat} variant="mobile" autoplay={1} /></MantineProvider>);
 		const firstPitch = atBat.pitches[0]!;
 		fireEvent.click(screen.getAllByTestId("pitch-row").at(-1)!.querySelector("button")!);
 		act(() =>
@@ -698,7 +705,7 @@ describe("AtBatViewer", () =>
 	it("an open pitch closes when its header is tapped, leaving none open (#522)", () =>
 	{
 		const atBat = PLAYS.find((play) => play.pitches.length >= 2)!;
-		wrap(<AtBatViewer plays={PLAYS} atBat={atBat} />);
+		wrap(<AtBatViewer plays={PLAYS} atBat={atBat} variant="mobile" />);
 		const open = screen.getAllByTestId("pitch-row")[0]!;
 		fireEvent.click(within(open).getByRole("button"));
 		expect(open).toHaveAttribute("data-expanded", "true");
@@ -711,11 +718,11 @@ describe("AtBatViewer", () =>
 	it("a pitch opened before the opening replay starts stays open when it starts (#522)", () =>
 	{
 		const atBat = PLAYS.find((play) => play.pitches.length >= 2 && play.pitches.some((p) => p.pitchData))!;
-		const { rerender } = wrap(<AtBatViewer plays={PLAYS} atBat={atBat} />);
+		const { rerender } = wrap(<AtBatViewer plays={PLAYS} atBat={atBat} variant="mobile" />);
 		const second = screen.getAllByTestId("pitch-row").at(-2)!;
 		fireEvent.click(within(second).getByRole("button"));
 		// The same tree as `wrap`, so the viewer updates rather than remounting.
-		rerender(<MantineProvider><MemoryRouter><PlayerProvider><AtBatViewer plays={PLAYS} atBat={atBat} autoplay={1} /></PlayerProvider></MemoryRouter></MantineProvider>);
+		rerender(<MantineProvider><MemoryRouter><PlayerProvider><AtBatViewer plays={PLAYS} atBat={atBat} variant="mobile" autoplay={1} /></PlayerProvider></MemoryRouter></MantineProvider>);
 		expect(screen.getAllByTestId("pitch-row").at(-2)).toHaveAttribute("data-expanded", "true");
 	});
 
@@ -724,7 +731,7 @@ describe("AtBatViewer", () =>
 		wrap(<AtBatViewer plays={PLAYS} atBat={{
 			...PLAYS[0]!,
 			pitches: [],
-		}} autoplay={1} />);
+		}} variant="mobile" autoplay={1} />);
 		expect(screen.getByRole("button", {
 			name: "Animate pitch",
 		})).toBeDisabled();
@@ -1353,5 +1360,101 @@ describe("an at-bat still in progress (S203)", () =>
 			name: `Bot 9 · ${live.matchup.batter.fullName}`,
 		});
 		expect(row.textContent).toMatch(new RegExp(`^${live.matchup.batter.fullName}\\d`));
+	});
+});
+
+describe("S204: an opened at-bat's pitch view (game-rooms A9)", () =>
+{
+	it("S204 AC 1 opening an at-bat replays its pitches and ends with none chosen: no row expanded, no dot chosen, Animate pitch off, the side-and-top view drawing every pitch's flight", () =>
+	{
+		vi.useFakeTimers();
+		let now = 0;
+		// One frame every 16 ms of timer time, each a tenth of a second of the replay.
+		vi.stubGlobal("requestAnimationFrame", (tick: FrameRequestCallback) => setTimeout(() =>
+		{
+			now += 100;
+			tick(now);
+		}, 16));
+		vi.stubGlobal("cancelAnimationFrame", (id: number) => clearTimeout(id));
+		vi.spyOn(performance, "now").mockImplementation(() => now);
+		vi.stubGlobal("scrollBy", vi.fn());
+		const plays = PLAYS.slice(0, 3);
+		const atBat = plays.find((play) => play.pitches.filter((p) => p.pitchData).length >= 2)!;
+		const located = atBat.pitches.filter((p) => p.pitchData);
+		const { container } = wrap(<PlaysPanel game={game(plays)} variant="mobile" />);
+		// The reader taps the row; already at the top, it opens; its panel's open transition ends, which sets the
+		// at-bat's autoplay token, and the replay runs to its end.
+		fireEvent.click(control(container, atBat));
+		const opened = item(atBat);
+		act(() =>
+		{
+			for (const panel of opened.querySelectorAll(".mantine-Accordion-panel"))
+			{
+				const event = new Event("transitionend", {
+					bubbles: true,
+				});
+				Object.defineProperty(event, "propertyName", {
+					value: "height",
+				});
+				panel.dispatchEvent(event);
+			}
+		});
+		act(() =>
+		{
+			vi.advanceTimersByTime(16);
+		});
+		expect(within(opened).getByTestId("zone-ball")).toBeInTheDocument();
+		for (let step = 0; step < 60; step++)
+		{
+			act(() =>
+			{
+				vi.advanceTimersByTime(16);
+			});
+		}
+		expect(within(opened).queryAllByTestId("zone-ball")).toHaveLength(0);
+		expect(within(opened).getByTestId("at-bat-viewer")).toHaveAttribute("data-replayed", "true");
+		const rows = within(opened).getAllByTestId("pitch-row");
+		expect(rows.map((row) => row.querySelector("button")!.getAttribute("aria-expanded"))).toEqual(atBat.pitches.map(() => "false"));
+		expect(rows.map((row) => row.dataset.dimmed)).toEqual(atBat.pitches.map(() => "false"));
+		const dots = within(opened).getAllByRole("button", {
+			name: /^Pitch \d+$/,
+		});
+		expect(dots).toHaveLength(located.length);
+		expect(dots.map((dot) => dot.getAttribute("aria-pressed"))).toEqual(located.map(() => "false"));
+		expect(dots.map((dot) => dot.style.opacity)).toEqual(located.map(() => "1"));
+		expect(within(opened).getByRole("button", {
+			name: "Animate pitch",
+		})).toBeDisabled();
+		fireEvent.click(within(opened).getByRole("button", {
+			name: "Show side and top views",
+		}));
+		const charts = within(opened).getAllByRole("img", {
+			name: /view \(pitcher → catcher/,
+		});
+		expect(charts.map((chart) => chart.querySelectorAll("[data-testid=flight]").length)).toEqual([located.length, located.length]);
+	});
+
+	it("S204 AC 2 list: choosing a pitch expands its row and dims every other row; choosing it again clears it; choosing another moves it", () =>
+	{
+		const atBat = PLAYS.find((play) => play.pitches.filter((p) => p.pitchData).length >= 3)!;
+		wrap(<AtBatViewer plays={PLAYS} atBat={atBat} variant="mobile" />);
+		const rows = () => screen.getAllByTestId("pitch-row");
+		const state = () => rows().map((row) => `${row.dataset.expanded}/${row.dataset.dimmed}`);
+		const animate = () => screen.getByRole("button", {
+			name: "Animate pitch",
+		});
+		const tap = (index: number) => fireEvent.click(within(rows()[index]!).getByRole("button"));
+		const others = (index: number) => rows().map((_, i) => (i === index ? "true/false" : "false/true"));
+		tap(1);
+		expect(state()).toEqual(others(1));
+		expect(rows()[1]!.querySelector("button")).toHaveAttribute("aria-expanded", "true");
+		expect(animate()).toBeEnabled();
+		tap(1);
+		expect(state()).toEqual(rows().map(() => "false/false"));
+		expect(animate()).toBeDisabled();
+		tap(1);
+		tap(2);
+		expect(state()).toEqual(others(2));
+		expect(animate()).toBeEnabled();
 	});
 });

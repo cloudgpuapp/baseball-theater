@@ -115,7 +115,10 @@ function openPlays(name?: string): (page: Page) => Promise<void>
 			});
 		}
 		await page.goto("/game/823823/plays");
-		await openLastAtBat(page);
+		// The cards' heights don't depend on the opening replay, so this doesn't wait it out (eight openings per test).
+		await openLastAtBat(page, {
+			waitForReplay: false,
+		});
 		if (name !== undefined) await expect(page.getByTestId("card-pitcher").first()).toContainText(name);
 	};
 }
