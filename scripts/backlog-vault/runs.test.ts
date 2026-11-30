@@ -15,10 +15,11 @@ import {
 } from "vitest";
 import type { RunEvent, RunJournal } from "./claims.ts";
 import type { LedgerEntry } from "./ledger.ts";
+import { parseFragment } from "./ledger.ts";
 import type { RunRecord } from "./runs.ts";
 import {
 	concurrencyFromRuns, endReviewProblems, formatReviewState, prePrFindingsByPr, renderProgress, renderRunEntry, REVIEW_CEILING_ITEMS, reviewBase, reviewState,
-	runProgress, summarizeRun, unlistedTurnCaps,
+	runEvidence, runProgress, runRecordOf, summarizeRun, unlistedTurnCaps,
 } from "./runs.ts";
 
 const T0 = Date.parse("2026-11-21T00:00:00.000Z");
@@ -46,12 +47,16 @@ const journal = (events: RunEvent[], c = 2): RunJournal => ({
  */
 const sum = (events: RunEvent[], opts: { c?: number;
 	findings?: Record<number, number | null>;
-	earlier?: RunRecord[];
 	abandoned?: boolean } = {}) => summarizeRun(journal(events, opts.c ?? 2), {
 	...Object.fromEntries(events.filter((e) => e.kind === "pr-open" && e.pr !== undefined).map((e) => [e.pr!, 0])),
 	...opts.findings,
-}, opts.earlier ?? [], {
+}, {
 	abandoned: opts.abandoned ?? false,
+});
+/** The run judge's verdict (S224 AC 11), logged `m` minutes in. */
+const verdict = (v: "clean" | "not-clean", m = 59, reason = "two at a time caused nothing: 0 conflicts, 0 duplicates") => ev("clean-verdict", m, {
+	verdict: v,
+	reason,
 });
 /** One item's whole life: start, its pull request, ready, merged. */
 const life = (id: string, pr: number, start: number, ready: number, merged: number) => [
@@ -126,7 +131,7 @@ describe("prePrFindingsByPr (owner, 2026-11-26: \"Count pre-PR findings (Recomme
 		}));
 		const events = [...countedRun(), ...counts, item("pr-open", "S90", 56, {
 			pr: 90,
-		})];
+		}), verdict("clean")];
 		expect(prePrFindingsByPr(journal(events))[90]).toBeNull();
 		expect(sum(events, {
 			findings: prePrFindingsByPr(journal(events)),
@@ -152,6 +157,7 @@ describe("prePrFindingsByPr (owner, 2026-11-26: \"Count pre-PR findings (Recomme
 			...[91, 92, 93, 94].map((pr, i) => item("pr-open", `S${pr}`, 60 + i, {
 				pr,
 			})),
+			verdict("clean", 70),
 		].sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
 		const s = sum(events, {
 			findings: prePrFindingsByPr(journal(events)),
@@ -172,7 +178,7 @@ describe("prePrFindingsByPr (owner, 2026-11-26: \"Count pre-PR findings (Recomme
 		})).toContain("| Carried-over pull requests (not measured) | 4 |");
 	});
 
-	it("one pull request known at 0 and twelve unknown: unmeasured, so it reads unknown, sets no bar and is not clean", () =>
+	it("one pull request known at 0 and twelve unknown: unmeasured, so it reads unknown (and with no verdict is not clean)", () =>
 	{
 		// Thirteen items this run started, so none is carried over.
 		const thirteen = [...countedRun(), ...Array.from({
@@ -191,21 +197,9 @@ describe("prePrFindingsByPr (owner, 2026-11-26: \"Count pre-PR findings (Recomme
 			unknownFindingsPrs: 12,
 			clean: false,
 		});
-		// Recorded with a null figure, it can never become the bar for a later run that found something.
-		expect(sum(countedRun(), {
-			findings: {
-				1: 1,
-			},
-			earlier: [{
-				c: 2,
-				counted: true,
-				clean: false,
-				findingsPerPr: s.findingsPerPr,
-			}],
-		}).clean).toBe(true);
 	});
 
-	it("a run whose findings are all unknown has no findings figure, sets no bar and is not clean, even with no bar yet; its entry says unknown", () =>
+	it("a run whose findings are all unknown has no findings figure; its entry says unknown", () =>
 	{
 		const s = sum(countedRun(), {
 			findings: prePrFindingsByPr(journal(countedRun())),
@@ -230,7 +224,7 @@ describe("summarizeRun", () =>
 {
 	it("summary: a counted run's figures", () =>
 	{
-		const s = sum(countedRun(), {
+		const s = sum(countedRun([verdict("clean")]), {
 			findings: {
 				1: 1,
 				3: 1,
@@ -370,40 +364,6 @@ describe("what counts, and what is clean", () =>
 		expect(s.counted).toBe(false);
 	});
 
-	it("clean: 1 finding over 3 pull requests against a stored 1/3 bar", () =>
-	{
-		// The bar as a run entry stores it, rounded to 3 places (runs.ts roundFindings).
-		const threePrs = countedRun().filter((e) => !(e.kind === "pr-open" && e.id === "S4"));
-		const s = sum(threePrs, {
-			findings: {
-				1: 1,
-			},
-			earlier: [{
-				c: 2,
-				counted: true,
-				clean: true,
-				findingsPerPr: 0.333,
-			}],
-		});
-		expect(s.findingsPerPr).toBe(0.333);
-		expect(s.clean).toBe(true);
-	});
-
-	it("clean: an earlier counted run at 3 never sets the bar", () =>
-	{
-		expect(sum(countedRun(), {
-			findings: {
-				1: 1,
-			},
-			earlier: [{
-				c: 3,
-				counted: true,
-				clean: true,
-				findingsPerPr: 0,
-			}],
-		}).clean).toBe(true);
-	});
-
 	it("uncounted: 3 items started", () =>
 	{
 		const three = [...life("S1", 1, 0, 20, 30), ...life("S2", 2, 5, 25, 35), ...life("S3", 3, 31, 40, 50)].sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
@@ -431,99 +391,223 @@ describe("what counts, and what is clean", () =>
 		expect(s.clean).toBe(false);
 	});
 
-	it("clean: the first counted run at 2, with findings", () =>
+	it("S224 AC 11: a judged-clean counted run is clean", () =>
 	{
-		expect(sum(countedRun(), {
-			findings: {
-				1: 3,
-			},
-		}).clean).toBe(true);
-	});
-
-	it("not clean: more findings per pull request than the lowest earlier counted run at 2", () =>
-	{
-		const earlier: RunRecord[] = [{
-			c: 2,
-			counted: true,
-			clean: true,
-			findingsPerPr: 0.25,
-		}, {
-			c: 2,
-			counted: true,
-			clean: true,
-			findingsPerPr: 1,
-		}, {
-			c: 2,
-			counted: false,
-			clean: false,
-			findingsPerPr: 0,
-		}];
-		expect(sum(countedRun(), {
-			findings: {
-				1: 1,
-			},
-			earlier,
-		}).clean).toBe(true);
-		expect(sum(countedRun(), {
-			findings: {
-				1: 2,
-			},
-			earlier,
-		}).clean).toBe(false);
-		// The bar only falls: after a counted run with 0, a later run is clean on this point only with 0.
-		expect(sum(countedRun(), {
-			findings: {
-				1: 1,
-			},
-			earlier: [...earlier, {
-				c: 2,
-				counted: true,
-				clean: true,
-				findingsPerPr: 0,
-			}],
-		}).clean).toBe(false);
-	});
-
-	it("not clean: a record conflict", () =>
-	{
-		expect(sum(countedRun([item("conflict", "S2", 34, {
-			path: "docs/v3/backlog/frame/01 Current baseline.md",
-		})])).clean).toBe(false);
-	});
-
-	it("not clean: a duplicate implementation", () =>
-	{
-		expect(sum(countedRun([item("duplicate", "S3", 44)])).clean).toBe(false);
-	});
-
-	it("not clean: a 3-hour active drain", () =>
-	{
-		const slow = countedRun().map((e) => (e.kind === "merged" && e.id === "S4" ? item("merged", "S4", 20 + 180) : e));
-		const s = sum(slow);
-		expect(s.drain).toBe(180 * MIN);
+		const s = sum(countedRun([verdict("clean")]));
 		expect(s.counted).toBe(true);
+		expect(s.clean).toBe(true);
+	});
+
+	it("S224 AC 11: judged not-clean is not clean", () =>
+	{
+		expect(sum(countedRun([verdict("not-clean")])).clean).toBe(false);
+		// The newest verdict stands.
+		expect(sum(countedRun([verdict("clean", 57), verdict("not-clean", 58)])).clean).toBe(false);
+		expect(sum(countedRun([verdict("not-clean", 57), verdict("clean", 58)])).clean).toBe(true);
+	});
+
+	it("S224 AC 11: no verdict is not clean", () =>
+	{
+		const s = sum(countedRun());
+		expect(s.counted).toBe(true);
+		expect(s.verdict).toBeNull();
 		expect(s.clean).toBe(false);
 	});
 
-	it("clean: an interrupted gap over 3 hours, with an active drain under", () =>
+	it("S224 AC 11: an uncounted run is never clean whatever the verdict", () =>
 	{
-		const s = sum(countedRun([ev("interrupted", 26), ev("run-resume", 26 + 240)]).map((e) =>
-		{
-			const m = (Date.parse(e.at) - T0) / MIN;
-			return m > 26 && !["interrupted", "run-resume"].includes(e.kind) ? {
-				...e,
-				at: new Date(T0 + (m + 240) * MIN).toISOString(),
-			} : e;
-		}));
-		expect(s.drain).toBe(35 * MIN);
-		expect(s.clean).toBe(true);
+		const three = [...life("S1", 1, 0, 20, 30), ...life("S2", 2, 5, 25, 35), ...life("S3", 3, 31, 40, 50), verdict("clean")].sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+		expect(sum(three)).toMatchObject({
+			counted: false,
+			clean: false,
+		});
+		expect(sum(countedRun([verdict("clean")]), {
+			abandoned: true,
+		}).clean).toBe(false);
 	});
 
-	it("clean: a claim-refused event is the admission check working, never a duplicate", () =>
+	it("S224 AC 11: high pre-PR findings with a clean verdict and no tripwire is clean", () =>
 	{
-		const s = sum(countedRun([item("claim-refused", "S3", 6)]));
-		expect(s.duplicates).toBe(0);
-		expect(s.clean).toBe(true);
+		// Twelve findings on one pull request, a conflict, a duplicate and a 3-hour drain: evidence for the judge, no longer conditions.
+		const slow = countedRun([verdict("clean", 260), item("conflict", "S2", 34, {
+			path: "docs/v3/backlog/frame/01 Current baseline.md",
+		}), item("duplicate", "S3", 44)]).map((e) => (e.kind === "merged" && e.id === "S4" ? item("merged", "S4", 20 + 180) : e));
+		const s = sum(slow, {
+			findings: {
+				1: 12,
+			},
+		});
+		expect(s).toMatchObject({
+			findingsPerPr: 3,
+			conflicts: 1,
+			duplicates: 1,
+			drain: 180 * MIN,
+			clean: true,
+		});
+	});
+
+	it("S224 AC 10: a red stage, a revert or an escape turns a judged-clean run not clean", () =>
+	{
+		for (const kind of ["red-stage", "revert", "escape"])
+		{
+			const s = sum(countedRun([verdict("clean"), ev("tripwire", 58, {
+				tripwire: kind as "red-stage",
+				ref: "#812",
+			})]));
+			expect(s.tripwires, kind).toEqual([{
+				kind,
+				ref: "#812",
+			}]);
+			expect(s.clean, kind).toBe(false);
+		}
+		// One naming this run itself is this run's.
+		expect(sum(countedRun([verdict("clean"), ev("tripwire", 58, {
+			tripwire: "escape",
+			ref: "#9",
+			run: "R20261121T000000Z",
+		})])).clean).toBe(false);
+	});
+
+	it("S224 AC 10: an escape logged during a later run turns the earlier run's record not clean", () =>
+	{
+		// The later run logs it with --run; it doesn't touch the later run's own clean, and its entry records it.
+		const later = sum(countedRun([verdict("clean"), ev("tripwire", 58, {
+			tripwire: "escape",
+			ref: "#700",
+			run: "R20261120T000000Z",
+		})]));
+		expect(later.clean).toBe(true);
+		expect(later.lateTripwires).toEqual([{
+			kind: "escape",
+			ref: "#700",
+			run: "R20261120T000000Z",
+		}]);
+		const text = renderRunEntry(later, {
+			date: "2026-11-21",
+			stamp: "20261121T000000Z",
+			head: "x",
+		});
+		expect(text).toContain("| Tripwires for earlier runs | escape #700 (for R20261120T000000Z) |");
+		// Read back as ledger.ts does: the earlier run's entry said clean, its record now isn't.
+		const earlier: LedgerEntry = {
+			kind: "run",
+			run: "R20261120T000000Z",
+			runC: 2,
+			counted: true,
+			clean: true,
+			heading: "x",
+		} as LedgerEntry;
+		const laterEntry = {
+			kind: "run",
+			run: "R20261121T000000Z",
+			runC: 2,
+			counted: true,
+			clean: true,
+			lateTripwireRuns: ["R20261120T000000Z"],
+			heading: "y",
+		} as LedgerEntry;
+		expect(runRecordOf(earlier, [earlier, laterEntry]).clean).toBe(false);
+		expect(runRecordOf(earlier).clean).toBe(true);
+		expect(runRecordOf(laterEntry, [earlier, laterEntry]).clean).toBe(true);
+		// So two clean runs at 2 no longer raise C to 3.
+		expect(concurrencyFromRuns([laterEntry, earlier].map((e) => runRecordOf(e, [earlier, laterEntry])))).toBe(2);
+	});
+
+	it("S224 AC 10: rendered entries read back through ledger.ts mark the earlier run's record not clean", () =>
+	{
+		// renderRunEntry -> parseFragment -> runRecordOf, as `audit.sh run` writes and runs.ts concurrency reads them.
+		const entryOf = (events: RunEvent[], id: string, stamp: string) => parseFragment(renderRunEntry({
+			...sum(countedRun(events)),
+			id,
+		}, {
+			date: "2026-11-21",
+			stamp,
+			head: "x",
+		}), `2026-11-21/${stamp}-${id}-run.md`);
+		const earlier = entryOf([verdict("clean")], "R20261120T000000Z", "20261120T010000Z");
+		// A hand-written journal's ref with a pipe and a line break still renders one row the parse reads.
+		const later = entryOf([verdict("clean"), ev("tripwire", 58, {
+			tripwire: "escape",
+			ref: "#700 | see\nthe issue",
+			run: "R20261120T000000Z",
+		})], "R20261121T000000Z", "20261121T010000Z");
+		expect(earlier.clean).toBe(true);
+		expect(later.lateTripwireRuns).toEqual(["R20261120T000000Z"]);
+		expect(runRecordOf(earlier, [earlier, later]).clean).toBe(false);
+		expect(concurrencyFromRuns([later, earlier].map((e) => runRecordOf(e, [earlier, later])))).toBe(2);
+	});
+
+	it("S224 AC 11: the run entry records the verdict, its reason and the evidence", () =>
+	{
+		const s = sum(countedRun([verdict("not-clean", 59, "S2 and S3 | both waited\non one file"), item("claim-refused", "S3", 6), item("park", "S9", 52), item("held", "S9", 53),
+			ev("tripwire", 58, {
+				tripwire: "red-stage",
+				ref: "run 123",
+			})]));
+		const text = renderRunEntry(s, {
+			date: "2026-11-21",
+			stamp: "20261121T000000Z",
+			head: "x",
+		});
+		for (const row of ["| Judge's verdict | not-clean |", "| Judge's reason | S2 and S3 \\| both waited on one file |", "| Claims refused | 1 |", "| Parked | S9 |",
+			"| Set aside | S9 |", "| Tripwires | red-stage run 123 |", "| Tripwires for earlier runs | none |", "| Record conflicts | 0 |", "| Clean | no |"])
+		{
+			expect(text, row).toContain(row);
+		}
+		expect(renderRunEntry(sum(countedRun()), {
+			date: "d",
+			stamp: "s",
+			head: "h",
+		})).toContain("| Judge's verdict | none |");
+	});
+
+	it("S224 AC 9: runEvidence pins the judge's input for a fixed journal", () =>
+	{
+		const events = countedRun([item("findings", "S1", 15, {
+			count: 2,
+		}), item("findings", "S2", 22, {
+			count: 0,
+		}), item("findings", "S3", 41, {
+			count: 1,
+		}), item("claim-refused", "S3", 6), item("conflict", "S2", 34, {
+			path: "x.md",
+		}), item("turn-cap", "S4", 50), item("park", "S4", 51), item("resume", "S4", 52), item("held", "S9", 53), ev("tripwire", 58, {
+			tripwire: "revert",
+			ref: "#3",
+		}), item("pr-open", "S90", 56, {
+			pr: 90,
+		})]);
+		const j = journal(events);
+		expect(runEvidence(j, prePrFindingsByPr(j))).toEqual({
+			run: "R20261121T000000Z",
+			c: 2,
+			peak: 2,
+			itemsStarted: 4,
+			merged: 4,
+			conflicts: 1,
+			claimsRefused: 1,
+			duplicates: 0,
+			turnCaps: [{
+				id: "S4",
+				at: new Date(T0 + 50 * MIN).toISOString(),
+			}],
+			parks: ["S4"],
+			setAside: ["S9"],
+			drainMinutes: 35,
+			findingsByPr: {
+				1: 2,
+				2: 0,
+				3: 1,
+				4: "unknown",
+			},
+			findingsPerPr: null,
+			unknownFindingsPrs: 1,
+			carriedOverPrs: 1,
+			tripwires: [{
+				kind: "revert",
+				ref: "#3",
+			}],
+		});
 	});
 });
 
@@ -1028,8 +1112,11 @@ describe("unlistedTurnCaps", () =>
 describe("runs.ts concurrency (the CLI)", () =>
 {
 	const CLI = join(dirname(fileURLToPath(import.meta.url)), "runs.ts");
-	/** A ledger holding one run entry per `[run ID, stamp, C, clean]`, written as `audit.sh run` writes them. */
-	const concurrency = (runs: [string, string, number, boolean][], ended: string[] = []) =>
+	/**
+	 * A ledger holding one run entry per `[run ID, stamp, C, clean, earlier run]`, written as `audit.sh run` writes them;
+	 * an earlier run ID there is an escape the entry records for that run (S224 AC 10).
+	 */
+	const concurrency = (runs: [string, string, number, boolean, string?][], ended: string[] = []) =>
 	{
 		const dir = mkdtempSync(join(tmpdir(), "s158-runs-"));
 		try
@@ -1042,7 +1129,7 @@ describe("runs.ts concurrency (the CLI)", () =>
 				writeFileSync(join(dir, ".run", "ended", `${id}.json`), JSON.stringify(journal([])));
 			}
 			writeFileSync(join(dir, "AUDIT.md"), "# Ledger\n\n<!-- entries below; newest last; appended by scripts/audit.sh -->\n");
-			for (const [id, stamp, c, clean] of runs)
+			for (const [id, stamp, c, clean, lateFor] of runs)
 			{
 				const date = `${stamp.slice(0, 4)}-${stamp.slice(4, 6)}-${stamp.slice(6, 8)}`;
 				mkdirSync(join(dir, "audit", date), {
@@ -1055,6 +1142,11 @@ describe("runs.ts concurrency (the CLI)", () =>
 					id,
 					counted: true,
 					clean,
+					lateTripwires: lateFor ? [{
+						kind: "escape" as const,
+						ref: "#700",
+						run: lateFor,
+					}] : [],
 				};
 				writeFileSync(join(dir, "audit", date, `${stamp}-${id}-run.md`), renderRunEntry(s, {
 					date,
@@ -1083,6 +1175,12 @@ describe("runs.ts concurrency (the CLI)", () =>
 		expect(concurrency([["R20261101T000000Z", "20261101T010000Z", 3, false], ["R20261102T000000Z", "20261102T010000Z", 2, true], ["R20261103T000000Z", "20261103T010000Z", 2, true]])).toBe("3");
 	});
 
+	it("S224 AC 10: concurrency CLI stays at 2 when a later entry records a tripwire for an earlier clean run", () =>
+	{
+		expect(concurrency([["R20261101T000000Z", "20261101T010000Z", 2, true], ["R20261102T000000Z", "20261102T010000Z", 2, true]])).toBe("3");
+		expect(concurrency([["R20261101T000000Z", "20261101T010000Z", 2, true], ["R20261102T000000Z", "20261102T010000Z", 2, true, "R20261101T000000Z"]])).toBe("2");
+	});
+
 	it("concurrency CLI prints 2 while an ended run has no entry in the tree, naming it", () =>
 	{
 		const twoClean: [string, string, number, boolean][] = [["R20261101T000000Z", "20261101T010000Z", 2, true], ["R20261102T000000Z", "20261102T010000Z", 2, true]];
@@ -1101,5 +1199,65 @@ describe("runs.ts concurrency (the CLI)", () =>
 	it("concurrency CLI reads a run recorded twice once, its newest entry standing", () =>
 	{
 		expect(concurrency([["R20261101T000000Z", "20261101T010000Z", 2, true], ["R20261102T000000Z", "20261102T010000Z", 2, false], ["R20261102T000000Z", "20261102T020000Z", 2, true]])).toBe("3");
+	});
+});
+
+describe("runs.ts check-end and evidence (the CLI, S224 ACs 9 and 11)", () =>
+{
+	const CLI = join(dirname(fileURLToPath(import.meta.url)), "runs.ts");
+	/** Run `runs.ts <cmd>` on a journal of `events` beside an empty ledger and run dir. */
+	const runCli = (cmd: string, events: RunEvent[]) =>
+	{
+		const dir = mkdtempSync(join(tmpdir(), "s224-runs-"));
+		try
+		{
+			mkdirSync(join(dir, ".run", "ended"), {
+				recursive: true,
+			});
+			writeFileSync(join(dir, "AUDIT.md"), "# Ledger\n\n<!-- entries below; newest last; appended by scripts/audit.sh -->\n");
+			writeFileSync(join(dir, "run.json"), JSON.stringify(journal(events)));
+			return spawnSync(process.execPath, [CLI, cmd, "--journal", join(dir, "run.json"), "--audit", join(dir, "AUDIT.md"), "--run-dir", join(dir, ".run")], {
+				encoding: "utf8",
+			});
+		}
+		finally
+		{
+			rmSync(dir, {
+				recursive: true,
+				force: true,
+			});
+		}
+	};
+
+	it("S224 AC 11: check-end warns when no run judge's verdict is logged, and not once one is", () =>
+	{
+		expect(runCli("check-end", countedRun()).stderr).toContain("no run judge's verdict is logged, so the run is recorded not clean");
+		expect(runCli("check-end", countedRun([verdict("clean")])).stderr).not.toContain("no run judge's verdict is logged");
+	});
+
+	it("S224 AC 11: check-end says unknown findings are evidence for the judge, not a reason the run is unclean", () =>
+	{
+		// countedRun logs no findings events, so all four pull requests read unknown.
+		const err = runCli("check-end", countedRun([verdict("clean")])).stderr;
+		expect(err).toContain("4 of 4 pull requests for items this run started have no recorded pre-PR findings");
+		expect(err).toContain("unknown in the judge's evidence");
+		expect(err).not.toContain("not clean");
+	});
+
+	it("S224 AC 9: evidence prints runEvidence of the journal, unknown findings named", () =>
+	{
+		const events = countedRun([item("findings", "S1", 15, {
+			count: 2,
+		})]);
+		const r = runCli("evidence", events);
+		expect(r.status, r.stderr).toBe(0);
+		const printed = JSON.parse(r.stdout) as ReturnType<typeof runEvidence>;
+		expect(printed).toEqual(runEvidence(journal(events), prePrFindingsByPr(journal(events))));
+		expect(printed.findingsByPr).toEqual({
+			1: 2,
+			2: "unknown",
+			3: "unknown",
+			4: "unknown",
+		});
 	});
 });

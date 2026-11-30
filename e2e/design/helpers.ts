@@ -12,6 +12,7 @@ import {
 } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Page, TestInfo } from "@playwright/test";
+import { withWindowFitToPage } from "./__tests__/fit-window.js";
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), "../..");
 
@@ -54,15 +55,19 @@ export async function openSettings(page: Page): Promise<void>
 /**
  * Open the Plays room's last at-bat, which the ratified frames draw open (game-rooms DESIGN)
  * but which no longer opens by itself (owner, 2026-11-12: "the plays view shouldn't expand any
- * plays by default"). Waits for its catcher's view and for the pitch replay to end (the
- * selected pitch's ring, `r=10`, is drawn only once the replay is over), then scrolls back to
- * the top, since opening an at-bat scrolls it into view.
+ * plays by default"). Waits for its catcher's view and then for its opening replay to end (the
+ * at-bat's `data-replayed`, S204): until then the pitches not yet thrown are hidden, so a
+ * photograph or a measurement taken earlier would catch the zone half drawn. Then scrolls back to
+ * the top, since opening an at-bat scrolls it into view. Plays mounts only the open at-bat.
+ * `waitForReplay: false` skips that wait, for a spec that only measures what the replay never moves (the cards'
+ * heights, `e2e/flows/matchup-cards.spec.ts`), which would otherwise wait out a replay per opening and run near its
+ * timeout. Every capture keeps the default.
  */
-export async function openLastAtBat(page: Page): Promise<void>
+export async function openLastAtBat(page: Page, { waitForReplay = true }: { waitForReplay?: boolean } = {}): Promise<void>
 {
 	await page.locator("[id^=\"at-bat-\"]").last().locator("button[aria-expanded]").first().click();
 	await page.getByTestId("catcher-view").waitFor();
-	await page.locator("g[role=button][aria-pressed=\"true\"] circle[r=\"10\"]").first().waitFor();
+	if (waitForReplay) await page.locator("[data-testid=at-bat-viewer][data-replayed=true]").waitFor();
 	await page.evaluate(() => window.scrollTo(0, 0));
 }
 
@@ -111,9 +116,12 @@ export async function hideDevControls(page: Page): Promise<void>
  * a plain run writes nothing to the tree. Refuses a frame drawn at another pairing.
  * The whole page by default; `viewport` takes one screen as it stands, scrolled where the
  * spec left it, for a frame that draws one screen (S202: game-rooms A9's
- * `plays-picker-pinned-mobile` and `plays-picker-end-mobile`, 390 × 844 each).
+ * `plays-picker-pinned-mobile` and `plays-picker-end-mobile`, 390 × 844 each). `fitWindowToPage` takes a
+ * whole-page photograph at medium or desktop with the window made as tall as the page (`withWindowFitToPage`,
+ * which says why it is opt-in), for a frame whose state wouldn't survive the usual one (S204's open at-bat).
  */
-export async function capture(page: Page, testInfo: TestInfo, frame: string, options: { viewport?: boolean } = {}): Promise<void>
+export async function capture(page: Page, testInfo: TestInfo, frame: string, options: { viewport?: boolean;
+	fitWindowToPage?: boolean; } = {}): Promise<void>
 {
 	if (framePairing(frame) !== testInfo.project.name)
 	{
@@ -136,10 +144,13 @@ export async function capture(page: Page, testInfo: TestInfo, frame: string, opt
 	// one) and wait out the hover transitions (0.3–0.4s, styles.css) before the photograph.
 	await page.mouse.move(0, 0);
 	await page.waitForTimeout(500);
-	await page.screenshot({
+	const shoot = () => page.screenshot({
 		path,
 		fullPage: !options.viewport,
 	});
+	// A mobile capture is already at the 1 × 1 pairing Chromium lays a long page out at; see `withWindowFitToPage`.
+	if (options.fitWindowToPage === true && !options.viewport && framePairing(frame) !== "mobile") await withWindowFitToPage(page, frame, shoot);
+	else await shoot();
 }
 
 /**

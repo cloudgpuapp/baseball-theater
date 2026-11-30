@@ -63,7 +63,7 @@ export function inningShortLabel(linescore: InningLinescore | null): string | nu
 export type HalfInning = Pick<AtBat["about"], "halfInning" | "inning">;
 
 /**
- * A half-inning as the inning pill and the Plays room's scoring tag spell it, `Top 6` / `Bot 3` /
+ * A half-inning as the inning pill and the Plays rows' accessible names spell it, `Top 6` / `Bot 3` /
  * `Top 10`: the number, no ordinal (S145; game-shell A6, owner, 2026-11-19: "Don't use ordinals,
  * just numbers"). Takes plain fields so Search's rows, which have no `AtBat`, call it too; the one
  * spelling of a half-inning's short label (ADR-025). Replaces S97's at-bat label (`Top 6th`), and its test.
@@ -82,4 +82,16 @@ export function halfInningLabel(half: HalfInning): string
 export function halfInningName(half: HalfInning): string
 {
 	return `${half.halfInning === "top" ? "Top" : "Bottom"} of ${ordinal(half.inning)} inning`;
+}
+
+/**
+ * A half-inning's header in the Plays room's Runs view, `Top 3 · New York Yankees` / `Bottom 2 · Boston
+ * Red Sox`: the half spelled out, the number with no ordinal, and the batting team's full name (S203;
+ * game-rooms A9 `plays-scoring-grouped-mobile`; owner, 2026-11-23: "it should show me the team that's
+ * batting at the time and as like a header"). Beside `halfInningLabel`, whose short `Bot` the rows' tags
+ * used before A9 took the tag off the row.
+ */
+export function halfInningTeamLabel(half: HalfInning, team: string): string
+{
+	return `${half.halfInning === "top" ? "Top" : "Bottom"} ${half.inning} · ${team}`;
 }
