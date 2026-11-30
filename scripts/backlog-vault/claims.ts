@@ -634,7 +634,7 @@ export function pathsOverlap(a: string, b: string): boolean
  * own path, so two items' different packages don't collide while two that change one file merge in claim order (the
  * earlier claim merges first): `vitest.config.ts` at any depth, a product package's root build configs
  * (`*.config.*` and `tsconfig*.json` at `packages/<name>/`, `functions/` or `web/`, S224 AC 2), and the root
- * `package.json`, which is no barrier while its change is one added script (S224 AC 3). Each item's worktree isolates
+ * `package.json`, which is no barrier while its change is one added script that isn't a hook (S224 AC 3, S280). Each item's worktree isolates
  * the edit and CI checks each pull request's merge result, so sharing one orders the merge instead of holding the item.
  * A directory entry that merely contains such a file isn't counted: a worker names the config it changes.
  */
@@ -746,7 +746,8 @@ export function rootScriptChange(before: string | undefined, after: string | und
 		return "the root package.json does not parse";
 	}
 	const scripts = (o: Record<string, unknown>) => (o["scripts"] && typeof o["scripts"] === "object" ? o["scripts"] as Record<string, unknown> : {});
-	const added = Object.keys(scripts(a)).filter((k) => !(k in scripts(b)));
+	// Own keys only: `in` would see Object.prototype's, so an added script named `toString` read as no script added.
+	const added = Object.keys(scripts(a)).filter((k) => !Object.hasOwn(scripts(b), k));
 	const changed = Object.keys(scripts(b)).filter((k) => JSON.stringify(scripts(a)[k]) !== JSON.stringify(scripts(b)[k]));
 	if (changed.length > 0)
 	{

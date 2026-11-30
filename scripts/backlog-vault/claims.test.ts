@@ -18,8 +18,8 @@ import type { Claim, RunEvent } from "./claims.ts";
 import {
 	branchesNaming, claimBarrierFlags, ClaimsError, compareClaim, hotKeys, isBarrierPath, lockDir, makeClaim, mergeFindings, normalizeEntries, orderQuestions, outsideClaim,
 	parseFindings, parseQuestions, readClaims, reviewEditsToInFlight, reviewerFlags, rootScriptChange, uncoveredBlocked, withClaimsLock, writeClaim,
+	INSTALL_HOOKS,
 } from "./claims.ts";
-import { INSTALL_HOOKS } from "./claims.ts";
 import type { CachedIssue } from "./github.ts";
 import { writeCache } from "./github.ts";
 import { inFlightIds, invalidInFlight } from "./in-flight.ts";
@@ -455,6 +455,14 @@ describe("rootScriptChange hooks (S280 AC 1)", () =>
 			...plain,
 			postfoo: "echo p",
 		}, "foo")).toContain("a script added (foo) whose hook postfoo already exists");
+	});
+
+	it("S280 AC 1: a script named like an Object.prototype key is one added script, not a hook", () =>
+	{
+		for (const name of ["constructor", "toString", "__proto__", "hasOwnProperty"])
+		{
+			expect(add(plain, name), name).toBeUndefined();
+		}
 	});
 
 	it("S280 AC 1: any other one added script passes, publish-only names and a pre/post with no partner among them", () =>

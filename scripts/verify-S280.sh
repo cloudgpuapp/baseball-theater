@@ -88,22 +88,31 @@ dels="$(story_own_diff S280 "$BASE" --unified=0 -- "$TESTS" | grep -E '^-[^-]|^-
 want_passed 2 "S280 AC 2"
 
 # --- Check 3: AC 3: the rule says so ---
+# has <text> <phrase> — <phrase> appears in <text> as whole words: no letter, digit or underscore right before or
+# after it, so "prepare" never matches inside "preprepare".
+has() { grep -qP "(?<!\\w)\\Q$2\\E(?!\\w)" <<<"$1"; }
+# prose <text> — comment text joined into one line: comment markers dropped and whitespace collapsed, so a phrase
+# wrapped across two comment lines is still found, and only in the comment it was written in.
+prose() { sed -E 's#^[[:space:]]*(/\*\*|\*/|\*|//)[[:space:]]?##' <<<"$1" | tr '\n' ' ' | tr -s '[:space:]' ' '; }
 step="$(grep -E '^1\. \*\*Barrier\.\*\*' "$SKILL")"
-for w in "install hook" "run hook" "postinstall" "prepare" "$OWNER"; do
-	grep -qF "$w" <<<"$step" || bad 3 "step 3.1 does not mention '$w'"
+for w in "install hook" "run hook" "postinstall" "prepare" "pre<name>" "post<name>" "$OWNER"; do
+	has "$step" "$w" || bad 3 "step 3.1 does not mention '$w' as whole words"
 done
-grep -qE '`pre<name>`|`pre`/`post`|pre/post' <<<"$step" || bad 3 "step 3.1 does not say what a run hook is (pre/post of a script)"
 
 # --- Check 4: AC 4: comments ---
 doc_of() { sed -n '/^\/\*\*$/{h;d};H;/^export function '"$1"'(/{x;p;q}' "$CLAIMS"; }
 rsc="$(doc_of rootScriptChange)"
-usage="$(sed -n '/claims.ts touched <ID>/,/review-edits/p' "$CLAIMS")"
-cmd="$(sed -n '/^		case "touched":$/,/^		case "review-edits":$/p' "$CLAIMS")"
-for w in "hook" "installs or runs" "$OWNER" "postinstall" "pre"; do
-	grep -qF "$w" <<<"$rsc" || bad 4 "rootScriptChange's comment does not mention '$w'"
+rsc="$(prose "$rsc")"
+# The touched command's usage entry in the header, and the comments inside its case block, each read on its own.
+usage="$(prose "$(sed -n '/claims.ts touched <ID>/,/claims.ts review-edits/p' "$CLAIMS" | sed '$d')")"
+cmd="$(prose "$(sed -n '/^		case "touched":$/,/^		case "review-edits":$/p' "$CLAIMS" | grep -E '^[[:space:]]*//')")"
+for w in "hook" "installs or runs" "$OWNER" "postinstall" "pre<name>" "post<name>"; do
+	has "$rsc" "$w" || bad 4 "rootScriptChange's comment does not mention '$w' as whole words"
 done
-for w in "hook" "installs or runs" "$OWNER"; do
-	grep -qF "$w" <<<"$usage$cmd" || bad 4 "the touched command's comments do not mention '$w'"
+for where in usage cmd; do
+	for w in "hook" "installs or runs" "$OWNER"; do
+		has "${!where}" "$w" || bad 4 "the touched command's $where comment does not mention '$w' as whole words"
+	done
 done
 
 # --- Check 5: fence and status ---
