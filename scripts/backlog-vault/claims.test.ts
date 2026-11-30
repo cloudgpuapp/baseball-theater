@@ -14,10 +14,10 @@ import { fileURLToPath } from "node:url";
 import {
 	afterEach, beforeEach, describe, expect, it,
 } from "vitest";
-import type { Claim } from "./claims.ts";
+import type { Claim, RunEvent } from "./claims.ts";
 import {
-	branchesNaming, ClaimsError, compareClaim, isBarrierPath, lockDir, makeClaim, mergeFindings, orderQuestions, outsideClaim, parseFindings, parseQuestions,
-	readClaims, reviewEditsToInFlight, reviewerFlags, uncoveredBlocked, withClaimsLock, writeClaim,
+	branchesNaming, claimBarrierFlags, ClaimsError, compareClaim, hotKeys, isBarrierPath, lockDir, makeClaim, mergeFindings, normalizeEntries, orderQuestions, outsideClaim,
+	parseFindings, parseQuestions, readClaims, reviewEditsToInFlight, reviewerFlags, rootScriptChange, uncoveredBlocked, withClaimsLock, writeClaim,
 } from "./claims.ts";
 import type { CachedIssue } from "./github.ts";
 import { writeCache } from "./github.ts";
@@ -150,10 +150,10 @@ describe("barrier paths", () =>
 		{
 			expect(isBarrierPath(own, true), own).toBe(false);
 		}
-		for (const still of ["package.json", "tsconfig.base.json", "vitest.config.ts", "scripts/tsconfig.json", "scripts/backlog-vault/tsconfig.json",
-			"scripts/backlog-vault/vitest.config.ts", "tools/vitest.config.js", "web/vite.config.ts", "functions/vitest.workers.config.ts", "e2e/playwright.config.ts",
+		for (const still of ["tsconfig.base.json", "vitest.config.ts", "scripts/tsconfig.json", "scripts/backlog-vault/tsconfig.json",
+			"scripts/backlog-vault/vitest.config.ts", "tools/vitest.config.js", "e2e/playwright.config.ts",
 			"web/src/nested/package.json", "functions/src/x/drizzle.config.ts", "e2e/vitest.config.ts", "e2e/tsconfig.json", "packages/domain/src/package.json",
-			"packages/domain/src/vitest.config.ts", "web/tsconfig.node.json"])
+			"packages/domain/src/vitest.config.ts"])
 		{
 			expect(isBarrierPath(still, true), still).toBe(true);
 		}
@@ -163,6 +163,204 @@ describe("barrier paths", () =>
 	{
 		expect(reviewerFlags(["scripts/lib/checks.sh", ".github/workflows/ci.yml", "web/src/routes.tsx", "web/package.json"])).toEqual([true, true, false, true]);
 		expect(reviewerFlags([])).toEqual([]);
+	});
+
+	/** isBarrierPath with plan-review.py's own answer for each path, as claims.ts asks it. */
+	const decide = (paths: string[]) =>
+	{
+		const flags = reviewerFlags(paths);
+		return Object.fromEntries(paths.map((p, i) => [p, isBarrierPath(p, flags[i] ?? false)]));
+	};
+
+	it("S224 AC 1: a product package's root build configs are not barriers", () =>
+	{
+		const own = ["web/vite.config.ts", "web/tsconfig.sw.json", "functions/vitest.workers.config.ts", "packages/domain/tsconfig.build.json", "packages/ports/tsconfig.build.json",
+			"web/tsconfig.node.json", "web/vitest.config.ts", "web/package.json", "web/tsconfig.json"];
+		// Each is still a reviewer path (AC 4): only the barrier decision changes.
+		expect(reviewerFlags(own).every(Boolean)).toBe(true);
+		expect(Object.values(decide(own)).some(Boolean)).toBe(false);
+	});
+
+	it("S224 AC 1: root configs, scripts/, tools/, e2e/, .github/, .husky/, functions/src/scripts/, functions/src/deploy/, nested configs and the rule files stay barriers", () =>
+	{
+		const still = ["eslint.config.js", "tsconfig.base.json", "vitest.config.ts", "pnpm-workspace.yaml", ".size-limit.json", "scripts/lib/checks.sh", "scripts/backlog-vault/claims.ts",
+			"tools/vitest.config.js", "e2e/playwright.config.ts", "e2e/tsconfig.json", ".github/workflows/ci.yml", ".husky/pre-commit", "functions/src/scripts/clip-engagement-export.ts",
+			"functions/src/deploy/deploy.ts", "web/src/nested/vite.config.ts", "packages/domain/src/tsconfig.json", "functions/src/x/drizzle.config.ts", "CLAUDE.md", "docs/v3/LOOP.md",
+			".claude/agents/run-judge.md"];
+		expect(Object.entries(decide(still)).filter(([, b]) => !b).map(([p]) => p)).toEqual([]);
+		// turbo.json: not a reviewer path, so is_reviewer_path alone never made it one; AC 1 names it among the root
+		// configs that stay barriers, so claims.ts lists it beside CLAUDE.md and LOOP.md (BARRIER_FILES).
+		expect(reviewerFlags(["turbo.json"])).toEqual([false]);
+		expect(isBarrierPath("turbo.json", false)).toBe(true);
+	});
+
+	it("S224 AC 5: S151's recorded scope_files are not a barrier", () =>
+	{
+		// Its newest text record's fields block, decided against this repository's tracked files (directory entries expand).
+		const repo = join(dirname(CLI), "../..");
+		const text = spawnSync(process.execPath, [join(dirname(CLI), "text-records.ts"), "newest", "S151"], {
+			cwd: repo,
+			encoding: "utf8",
+		}).stdout;
+		const block = /^scope_files:\n((?:\s+- .*\n)+)/m.exec(text)?.[1] ?? "";
+		const files = normalizeEntries(repo, [...block.matchAll(/- "?([^"\n]+)"?/g)].map((m) => m[1] ?? ""));
+		// It ran alone for these two, files only web builds with.
+		expect(files).toEqual(expect.arrayContaining(["web/vite.config.ts", "web/tsconfig*.json", "web/src/", "packages/domain/"]));
+		expect(claimBarrierFlags(repo, files).some(Boolean)).toBe(false);
+	});
+
+	it("S224 AC 2: a package's build config is a hot file keyed by its own path", () =>
+	{
+		for (const p of ["web/vite.config.ts", "web/tsconfig.sw.json", "functions/vitest.workers.config.ts", "packages/domain/tsconfig.build.json", "web/tsconfig.json"])
+		{
+			expect(hotKeys(p), p).toEqual([p]);
+		}
+		// vitest.config.ts keeps its one key; a package's package.json is ordered by pnpm-lock.yaml, not keyed itself.
+		expect(hotKeys("web/vitest.config.ts")).toEqual(["web/vitest.config.ts"]);
+		expect(hotKeys("web/package.json")).toEqual([]);
+		expect(hotKeys("web/src/nested/vite.config.ts")).toEqual([]);
+	});
+
+	it("S224 AC 2: the same package's config orders the merge; different packages' don't collide", () =>
+	{
+		const same = compareClaim(claim("S2", {
+			files: ["web/vite.config.ts"],
+		}), [claim("S1", {
+			files: ["web/vite.config.ts", "web/src/a.tsx"],
+		})]);
+		expect(same).toMatchObject({
+			ok: true,
+			mergeAfter: ["S1"],
+			hot: [{
+				file: "web/vite.config.ts",
+				with: "S1",
+			}],
+		});
+		const other = compareClaim(claim("S2", {
+			files: ["functions/vitest.workers.config.ts"],
+		}), [claim("S1", {
+			files: ["web/vite.config.ts", "packages/domain/tsconfig.build.json"],
+		})]);
+		expect(other).toMatchObject({
+			ok: true,
+			mergeAfter: [],
+			hot: [],
+			shared: [],
+		});
+	});
+
+	it("S224 AC 3: a claim naming the root package.json is admitted as a hot file, not a barrier", () =>
+	{
+		const flags = reviewerFlags(["package.json"]);
+		expect(flags).toEqual([true]);
+		const mine = makeClaim("S2", {
+			files: ["package.json", "web/src/a.tsx"],
+		}, [...flags, false]);
+		expect(mine.barrier).toBe(false);
+		expect(hotKeys("package.json")).toEqual(["package.json"]);
+		const report = compareClaim(mine, [makeClaim("S1", {
+			files: ["package.json"],
+		}, flags)]);
+		expect(report).toMatchObject({
+			ok: true,
+			mergeAfter: ["S1"],
+		});
+	});
+});
+
+describe("rootScriptChange (S224 AC 3)", () =>
+{
+	const base = `${JSON.stringify({
+		name: "x",
+		scripts: {
+			a: "echo a",
+			b: "echo b",
+		},
+		devDependencies: {
+			t: "1",
+		},
+		engines: {
+			node: ">=24",
+		},
+		packageManager: "pnpm@10",
+		pnpm: {
+			overrides: {},
+		},
+	}, null, "\t")}\n`;
+	const edit = (f: (o: Record<string, Record<string, unknown>>) => void) =>
+	{
+		const o = JSON.parse(base) as Record<string, Record<string, unknown>>;
+		f(o);
+		return `${JSON.stringify(o, null, "\t")}\n`;
+	};
+
+	it("passes one added script, at the end, in the middle or first, and no change at all", () =>
+	{
+		expect(rootScriptChange(base, edit((o) =>
+		{
+			o["scripts"]!["c"] = "echo c";
+		}))).toBeUndefined();
+		expect(rootScriptChange(base, base.replace("\"a\": \"echo a\",", "\"a\": \"echo a\",\n\t\t\"a2\": \"echo a2\","))).toBeUndefined();
+		expect(rootScriptChange(base, base.replace("\t\t\"a\": \"echo a\",", "\t\t\"_first\": \"echo f\",\n\t\t\"a\": \"echo a\","))).toBeUndefined();
+		expect(rootScriptChange(base, base)).toBeUndefined();
+	});
+
+	it("reports every other change", () =>
+	{
+		const cases: Record<string, string> = {
+			"a changed script": edit((o) =>
+			{
+				o["scripts"]!["a"] = "echo A";
+			}),
+			"a removed script": edit((o) =>
+			{
+				delete o["scripts"]!["b"];
+			}),
+			"two added scripts": edit((o) =>
+			{
+				o["scripts"]!["c"] = "echo c";
+				o["scripts"]!["d"] = "echo d";
+			}),
+			"a dependency": edit((o) =>
+			{
+				o["devDependencies"]!["u"] = "2";
+			}),
+			"engines": edit((o) =>
+			{
+				o["engines"]!["node"] = ">=22";
+			}),
+			"packageManager": base.replace("pnpm@10", "pnpm@11"),
+			"pnpm settings": edit((o) =>
+			{
+				o["pnpm"]!["overrides"] = {
+					x: "1",
+				};
+			}),
+			"another key": edit((o) =>
+			{
+				o["type"] = "module" as never;
+			}),
+			"a reformat with one added script": `${JSON.stringify({
+				...JSON.parse(base),
+				scripts: {
+					...JSON.parse(base).scripts,
+					c: "echo c",
+				},
+			}, null, 2)}\n`,
+			"a reformat alone": `${JSON.stringify(JSON.parse(base), null, 2)}\n`,
+			"a script added with another key": edit((o) =>
+			{
+				o["scripts"]!["c"] = "echo c";
+				o["engines"]!["node"] = ">=22";
+			}),
+			"unparseable": "{",
+		};
+		for (const [what, after] of Object.entries(cases))
+		{
+			expect(rootScriptChange(base, after), what).toEqual(expect.any(String));
+		}
+		expect(rootScriptChange(undefined, base)).toEqual(expect.any(String));
+		expect(rootScriptChange(base, undefined)).toEqual(expect.any(String));
 	});
 });
 
@@ -909,7 +1107,9 @@ describe("CLI in a temp root", () =>
 	it("a directory entry is a barrier when git tracks a reviewer path under it, with or without its trailing slash", () =>
 	{
 		repoWith({
+			// A package's own root build config no longer counts (S224), so web/ is a barrier through a nested one.
 			"web/vite.config.ts": "x",
+			"web/src/nested/vite.config.ts": "x",
 			"web/src/a.ts": "x",
 			"functions/src/x/drizzle.config.ts": "x",
 			"functions/src/y.ts": "x",
@@ -935,14 +1135,15 @@ describe("CLI in a temp root", () =>
 			"packages/domain/src/a.ts": "x",
 			"functions/vitest.workers.config.ts": "x",
 			"functions/src/y.ts": "x",
+			"functions/src/scripts/z.ts": "x",
 		});
-		for (const entry of ["packages/domain/vitest.config.ts", "functions/package.json", "web/tsconfig.json", "packages/domain/"])
+		for (const entry of ["packages/domain/vitest.config.ts", "functions/package.json", "web/tsconfig.json", "packages/domain/", "functions/vitest.workers.config.ts", "package.json"])
 		{
 			expect(cli(["claim", "S1", "--file", entry, "--dry-run"]).stdout, entry).not.toContain("barrier");
 		}
 		// Another reviewer path under the same package still is one.
 		expect(cli(["claim", "S1", "--file", "functions/", "--dry-run"]).stdout).toContain("(barrier item: runs alone)");
-		expect(cli(["claim", "S1", "--file", "package.json", "--dry-run"]).stdout).toContain("(barrier item: runs alone)");
+		expect(cli(["claim", "S1", "--file", "tsconfig.base.json", "--dry-run"]).stdout).toContain("(barrier item: runs alone)");
 	});
 
 	it("touched doesn't flag a package's own vitest.config.ts under a non-barrier claim", () =>
@@ -962,10 +1163,264 @@ describe("CLI in a temp root", () =>
 			"web/src/a.ts": "x",
 		});
 		expect(cli(["claim", "S1", "--file", "web/"]).stdout).not.toContain("barrier");
-		const r = cli(["touched", "S1"], "web/src/a.ts\nweb/vite.config.ts\n");
+		const r = cli(["touched", "S1"], "web/src/a.ts\nweb/src/nested/vite.config.ts\n");
 		expect(r.status).toBe(1);
-		expect(r.stdout).toContain("reviewer path under a non-barrier claim: web/vite.config.ts");
+		expect(r.stdout).toContain("reviewer path under a non-barrier claim: web/src/nested/vite.config.ts");
 		expect(r.stdout).not.toContain("web/src/a.ts");
+	});
+
+	describe("the root package.json at commit time (S224 AC 3)", () =>
+	{
+		/** The item's worktree: a git repository apart from `root`, which holds only `.run/`, as in a real run. */
+		let wt: string;
+		const git = (...args: string[]) => spawnSync("git", ["-C", wt, "-c", "user.email=t@x", "-c", "user.name=t", ...args], {
+			encoding: "utf8",
+		});
+		const pkg = (scripts: Record<string, string>, extra: Record<string, unknown> = {}) => `${JSON.stringify({
+			name: "bt",
+			scripts,
+			...extra,
+		}, null, "\t")}\n`;
+		const write = (text: string) => writeFileSync(join(wt, "package.json"), text);
+		const commit = (msg: string) =>
+		{
+			git("add", "-A");
+			git("commit", "-qm", msg);
+		};
+		/** `touched S1` run in the worktree (its cwd), with `--root` the temp root. */
+		const touched = (args: string[] = []) => spawnSync(process.execPath, [CLI, "touched", "S1", "--root", root, "--file", "package.json", ...args], {
+			cwd: wt,
+			encoding: "utf8",
+			env: {
+				PATH: process.env["PATH"] ?? "/usr/bin:/bin",
+			},
+		});
+
+		beforeEach(() =>
+		{
+			wt = mkdtempSync(join(tmpdir(), "claims-wt-"));
+			git("init", "-q");
+			write(pkg({
+				a: "echo a",
+			}, {
+				devDependencies: {
+					t: "1",
+				},
+			}));
+			commit("base");
+			git("update-ref", "refs/remotes/origin/stage", "HEAD");
+			writeClaim(root, claim("S1", {
+				files: ["package.json"],
+			}));
+			// The --root checkout's own package.json is never read: a different file there changes nothing.
+			writeFileSync(join(root, "package.json"), "{}\n");
+		});
+
+		afterEach(() =>
+		{
+			rmSync(wt, {
+				recursive: true,
+				force: true,
+			});
+		});
+
+		it("S224 AC 3: touched passes exactly one new root script, committed", () =>
+		{
+			write(pkg({
+				a: "echo a",
+				b: "echo b",
+			}, {
+				devDependencies: {
+					t: "1",
+				},
+			}));
+			commit("one script");
+			const r = touched();
+			expect(r.stdout).toBe("");
+			expect(r.status).toBe(0);
+		});
+
+		it("S224 AC 3: touched passes an uncommitted one-script change", () =>
+		{
+			write(pkg({
+				a: "echo a",
+				b: "echo b",
+			}, {
+				devDependencies: {
+					t: "1",
+				},
+			}));
+			expect(touched().status).toBe(0);
+		});
+
+		it("S224 AC 3: touched reports any other root package.json change", () =>
+		{
+			const devDependencies = {
+				t: "1",
+			};
+			const cases: Record<string, string> = {
+				"changed script": pkg({
+					a: "echo A",
+				}, {
+					devDependencies,
+				}),
+				"removed script": pkg({}, {
+					devDependencies,
+				}),
+				"second script": pkg({
+					a: "echo a",
+					b: "echo b",
+					c: "echo c",
+				}, {
+					devDependencies,
+				}),
+				"dependency": pkg({
+					a: "echo a",
+				}, {
+					devDependencies: {
+						t: "2",
+					},
+				}),
+				"engines": pkg({
+					a: "echo a",
+				}, {
+					devDependencies,
+					engines: {
+						node: ">=24",
+					},
+				}),
+				"packageManager": pkg({
+					a: "echo a",
+				}, {
+					devDependencies,
+					packageManager: "pnpm@10",
+				}),
+				"pnpm": pkg({
+					a: "echo a",
+				}, {
+					devDependencies,
+					pnpm: {
+						overrides: {},
+					},
+				}),
+				"reformat": `${JSON.stringify({
+					name: "bt",
+					scripts: {
+						a: "echo a",
+					},
+					devDependencies,
+				}, null, 2)}\n`,
+			};
+			for (const [what, text] of Object.entries(cases))
+			{
+				write(text);
+				const r = touched();
+				expect(r.status, what).toBe(1);
+				expect(r.stdout, what).toMatch(/^reviewer path under a non-barrier claim: package\.json \(.+\)$/m);
+			}
+		});
+
+		it("S224 AC 3: a stacked item's one script passes against the branch below and is reported against origin/stage", () =>
+		{
+			// The branch below added one script; this item adds one more on top of it.
+			write(pkg({
+				a: "echo a",
+				below: "echo below",
+			}, {
+				devDependencies: {
+					t: "1",
+				},
+			}));
+			commit("below");
+			git("branch", "story/S0");
+			write(pkg({
+				a: "echo a",
+				below: "echo below",
+				mine: "echo mine",
+			}, {
+				devDependencies: {
+					t: "1",
+				},
+			}));
+			commit("mine");
+			expect(touched(["--base", "story/S0"]).status).toBe(0);
+			const r = touched();
+			expect(r.status).toBe(1);
+			expect(r.stdout).toContain("reviewer path under a non-barrier claim: package.json (2 scripts added");
+			expect(touched(["--base", "no-such-ref"]).stdout).toContain("--base no-such-ref is not a commit here");
+		});
+
+		it("S224 AC 5: a claim like S174's is not a barrier at claim or at commit time", () =>
+		{
+			// S174's touched files (git show 3aba127e's and its fixes'), less functions/src/scripts/, which stays a barrier (AC 1), plus the root package.json.
+			const s174 = ["changelog.d/S174.md", "docs/v3/backlog/frame/01 Current baseline.md", "functions/src/adapters/memory/repos.ts", "functions/src/adapters/postgres/migrations/0010_clip_engagement.sql",
+				"functions/src/adapters/postgres/repos.ts", "functions/src/adapters/postgres/schema.ts", "functions/src/adapters/repository-contract.ts", "functions/src/handlers/api.ts",
+				"functions/src/handlers/clip-views.test.ts", "functions/src/services/openapi.ts", "functions/src/worker-app.ts", "openapi/bt-api.v1.json", "package.json",
+				"packages/domain/src/clip-views.ts", "packages/domain/src/index.ts", "packages/ports/src/repositories.ts", "web/src/api/clipViews.ts", "web/src/api/generated/bt-api.v1.ts",
+				"web/src/components/videos/VideoPlayer.tsx", "scripts/verify-S174.sh"];
+			const flags = reviewerFlags(s174);
+			expect(makeClaim("S174", {
+				files: s174,
+			}, flags).barrier).toBe(false);
+			// Its export script, which S174 also added, is still one on its own.
+			expect(isBarrierPath("functions/src/scripts/clip-engagement-export.ts", true)).toBe(true);
+			// At commit time: the root package.json's only change is the one `clips:engagement-export` line.
+			const real = readFileSync(join(dirname(CLI), "../../package.json"), "utf8");
+			const line = real.split("\n").find((l) => l.includes("\"clips:engagement-export\""));
+			expect(line).toBeDefined();
+			// It sits mid-block (a comma on it and on the line above), so dropping the line is the file before S174.
+			expect(line?.trimEnd().endsWith(",")).toBe(true);
+			write(real.split("\n").filter((l) => l !== line).join("\n"));
+			commit("before S174");
+			git("update-ref", "refs/remotes/origin/stage", "HEAD");
+			write(real);
+			writeClaim(root, claim("S174", {
+				files: s174,
+			}));
+			const r = spawnSync(process.execPath, [CLI, "touched", "S174", "--root", root], {
+				cwd: wt,
+				encoding: "utf8",
+				input: `${s174.join("\n")}\n`,
+				env: {
+					PATH: process.env["PATH"] ?? "/usr/bin:/bin",
+				},
+			});
+			expect(r.stdout).toBe("");
+			expect(r.status).toBe(0);
+		});
+	});
+
+	it("S224 AC 10: run event tripwire takes --kind red-stage|revert|escape, --ref and an optional --run, and no other kind takes them", () =>
+	{
+		started();
+		for (const kind of ["red-stage", "revert", "escape"])
+		{
+			expect(cli(["run", "event", "tripwire", "--kind", kind, "--ref", "#12"]).status, kind).toBe(0);
+		}
+		expect(cli(["run", "event", "tripwire", "--kind", "escape", "--ref", "#700", "--run", "R20261120T000000Z"]).status).toBe(0);
+		const events = (journal().events as RunEvent[]).filter((e) => e.kind === "tripwire");
+		expect(events.map((e) => [e.tripwire, e.ref, e.run])).toEqual([["red-stage", "#12", undefined], ["revert", "#12", undefined], ["escape", "#12", undefined], ["escape", "#700", "R20261120T000000Z"]]);
+		for (const bad of [["--kind", "flaky", "--ref", "#1"], ["--kind", "revert"], ["--kind", "revert", "--ref", "#1", "--run", "yesterday"], ["--kind", "revert", "--ref", "#1", "--reason", "x"]])
+		{
+			const r = cli(["run", "event", "tripwire", ...bad]);
+			expect(r.status, bad.join(" ")).toBe(1);
+		}
+		expect(cli(["run", "event", "tripwire", "S1", "--kind", "revert", "--ref", "#1"]).stderr).toContain("takes no ID");
+		expect(cli(["run", "event", "merged", "S1", "--ref", "#1"]).stderr).toContain("only tripwire does");
+	});
+
+	it("S224 AC 11: run event clean-verdict takes --verdict clean|not-clean and --reason, and no other kind takes --verdict", () =>
+	{
+		started();
+		expect(cli(["run", "event", "clean-verdict", "--verdict", "clean", "--reason", " 0 conflicts at C 2 "]).status).toBe(0);
+		expect(cli(["run", "event", "clean-verdict", "--verdict", "not-clean", "--reason", "3 claims refused"]).status).toBe(0);
+		const events = (journal().events as RunEvent[]).filter((e) => e.kind === "clean-verdict");
+		expect(events.map((e) => [e.verdict, e.reason])).toEqual([["clean", "0 conflicts at C 2"], ["not-clean", "3 claims refused"]]);
+		expect(cli(["run", "event", "clean-verdict", "--verdict", "maybe", "--reason", "x"]).status).toBe(1);
+		expect(cli(["run", "event", "clean-verdict", "--verdict", "clean"]).stderr).toContain("needs --reason");
+		expect(cli(["run", "event", "gate-open", "--verdict", "clean"]).stderr).toContain("only clean-verdict does");
+		// --reason stays the tracker's and the verdict's alone.
+		expect(cli(["run", "event", "gate-open", "--reason", "x"]).status).toBe(1);
 	});
 
 	it("checks the ID before touching any file: release ../../package deletes nothing", () =>

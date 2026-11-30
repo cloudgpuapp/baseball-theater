@@ -4,14 +4,22 @@
  * `run start|event`, {@link RunJournal}); `scripts/audit.sh run` turns it into a ledger entry through
  * this file, and the next run reads those entries back (ledger.ts, the one parser) to choose `C`.
  *
- * Owner, 2026-11-20, asked whether to write up a definition of a run: "Yes"; asked what a run's Claude-review
- * findings per pull request are compared against: "First C=2 run sets it (Recommended)" ("Each later run is
- * clean on this point if its findings per pull request are no higher than the lowest earlier recorded run's.
- * The first run passes this condition by definition."); asked what follows an unclean run at 3: "Drop back to
- * 2 (Recommended)". S156's Phase 2 exit criteria add the rest: at least four items, a drain under 3 hours.
- * Claude's in-pull-request review was retired on 2026-11-26; asked what should replace its findings, the owner
- * chose "Count pre-PR findings (Recommended)": findings per pull request are now the real findings of each item's
- * pre-PR review, logged in the journal as `findings` events ({@link prePrFindingsByPr}), against the same bar.
+ * Owner, 2026-11-20, asked whether to write up a definition of a run: "Yes"; asked what follows an unclean run at 3:
+ * "Drop back to 2 (Recommended)". S156's Phase 2 exit criteria set what counts: at least four items started.
+ *
+ * **Clean is a judgment** (S224, folding in S227). A run is clean when it counts, no tripwire fired, and a fresh run
+ * judge (`.claude/agents/run-judge.md`, started once per run, never the coordinator) answered `clean` to its one
+ * question: did running this many items side by side cause problems in this run, and would running one more have?
+ * Its input is the run's evidence record ({@link runEvidence}); its answer is the journal's `clean-verdict` event, and
+ * the three tripwires (`stage` went red, a merged pull request reverted, an escape; claims.ts `TRIPWIRE_KINDS`) override
+ * it. The owner, 2026-11-27, on the speed review's finding that the fixed bar could not be met and marked runs unclean
+ * for thorough review: "Can the judgment of what is clean actually be a judgment rather than be deterministic and based
+ * on outcomes? … maybe it should just be something where an agent is asked the question"; then, 2026-11-28, asked
+ * whether to file the speed review's tooling stories: "Yes, all seven". That **replaced** the fixed formula: no conflict,
+ * no duplicate, a drain under 3 hours, and pre-PR findings per pull request no higher than the lowest earlier counted
+ * run's at C = 2 (owner, 2026-11-20: "First C=2 run sets it (Recommended)"; 2026-11-26, after Claude's in-pull-request
+ * review was retired: "Count pre-PR findings (Recommended)"). Those figures stay in the entry and the evidence, for the
+ * judge to weigh; they are no longer conditions.
  *
  * Everything but the CLI is pure (runs.test.ts). CLI (from the repository root):
  *
@@ -34,7 +42,10 @@
  *       --head <text> [--audit <ledger>] [--abandoned]   prints the run entry (`audit.sh run` writes it), its
  *       findings per pull request from the journal's `findings` events alone (no GitHub read), over the pull requests
  *       of items this run started: any with none leaves the run unmeasured, its figure unknown; carried-over ones are
- *       left out; check-end names both
+ *       left out; check-end names both, and warns when no run judge's verdict is logged (the run is then recorded not clean)
+ *   node scripts/backlog-vault/runs.ts evidence --journal <run.json>
+ *       the run judge's input, as JSON ({@link runEvidence}): the coordinator gives it to a fresh run-judge before
+ *       `audit.sh run` and logs its answer as claims.ts `run event clean-verdict`
  *   node scripts/backlog-vault/runs.ts turn-caps [--audit <ledger>] [--run-dir <main checkout>/.run]
  *       one line per item with a turn-cap hit no backlog review lists: `<ID>\t<turn-cap event JSON>`
  *   node scripts/backlog-vault/runs.ts debt-hits --debt-json <file>     the hits a review's seed held, as its row's text
@@ -66,14 +77,10 @@ import { RUN_ITEM_KINDS, TRACKED_REVIEWS } from "./claims.ts";
 import type { LedgerEntry, TurnCapHit } from "./ledger.ts";
 import { formatHits, readLedger } from "./ledger.ts";
 
-/** S156's Phase 2 exit criteria: a counted run started at least this many items, and drained in under this long. */
+/** S156's Phase 2 exit criteria: a counted run started at least this many items. (Its drain under 3 hours went with the fixed bar, S224: evidence now.) */
 export const MIN_ITEMS = 4;
-export const MAX_DRAIN_MS = 3 * 60 * 60 * 1000;
 
-/**
- * A run entry's findings per pull request, rounded to 3 places: the value the entry stores, so a run is
- * compared with the bar in the unit the bar was read back in (1 finding over 3 pull requests is 0.333 on both sides).
- */
+/** A run entry's findings per pull request, rounded to 3 places: the value the entry stores (1 finding over 3 pull requests is 0.333). */
 export const roundFindings = (x: number) => Math.round(x * 1000) / 1000;
 
 /**
@@ -173,7 +180,7 @@ export interface ItemTimes
 	stillParked: boolean;
 }
 
-/** An earlier run, as its ledger entry records it: what {@link summarizeRun} needs for the findings bar and {@link concurrencyFromRuns} for `C`. */
+/** A run, as its ledger entry records it: what {@link concurrencyFromRuns} reads for `C` ({@link runRecordOf}). */
 export interface RunRecord
 {
 	id?: string;
@@ -208,6 +215,52 @@ export interface RunSummary extends RunRecord
 	turnCaps: TurnCapHit[];
 	/** Items still in flight at the journal's end (`audit.sh run` refuses to record such a run unless it is abandoned). */
 	inFlightAtEnd: string[];
+	/** `claim-refused` events: the admission check holding an item (evidence, S224). */
+	claimsRefused: number;
+	/** Items with a `park`, and items whose newest item event is `held` (set aside), in first-seen order. */
+	parks: string[];
+	setAside: string[];
+	/** This run's tripwires (no `--run`, or this run's ID): any makes it not clean. */
+	tripwires: TripwireHit[];
+	/** Tripwires logged here for an earlier run (`--run`): recorded in this entry, read back against that run ({@link runRecordOf}). */
+	lateTripwires: TripwireHit[];
+	/** The run judge's newest `clean-verdict`, if any; with none the run is not clean. */
+	verdict: "clean" | "not-clean" | null;
+	verdictReason: string | null;
+}
+
+/** One `tripwire` event: its kind, what shows it, and the earlier run it marks when `run` is set. */
+export interface TripwireHit
+{
+	kind: string;
+	ref: string;
+	run?: string;
+}
+
+/**
+ * The run judge's input (S224 AC 9): the run's own record, every figure a number or a list it can cite. Findings per
+ * pull request map each measured pull request to its count, or to `"unknown"` when its item logged none.
+ */
+export interface RunEvidence
+{
+	run: string;
+	c: number;
+	peak: number;
+	itemsStarted: number;
+	merged: number;
+	conflicts: number;
+	claimsRefused: number;
+	duplicates: number;
+	turnCaps: TurnCapHit[];
+	parks: string[];
+	setAside: string[];
+	/** Active minutes from the first `ready` to the last `merged`; null when nothing merged. */
+	drainMinutes: number | null;
+	findingsByPr: Record<number, number | "unknown">;
+	findingsPerPr: number | null;
+	unknownFindingsPrs: number;
+	carriedOverPrs: number;
+	tripwires: TripwireHit[];
 }
 
 const ms = (at: string) => Date.parse(at);
@@ -275,15 +328,22 @@ export function prePrFindingsByPr(journal: RunJournal): Record<number, number | 
 }
 
 /**
- * Summarize a run's journal (S158 ACs 2, 3 and 7), pure. `findingsByPr` maps a pull request number to its
+ * Summarize a run's journal (S158 ACs 2, 3 and 7; S224 AC 11), pure: the one computation of every figure a run entry
+ * and the run judge's evidence ({@link runEvidence}) carry. `findingsByPr` maps a pull request number to its
  * findings ({@link prePrFindingsByPr}: its item's pre-PR review findings), a pull request it leaves out or maps to
- * null being unknown: one unknown pull request leaves the run unmeasured (no findings figure, see below); `earlierRuns` are the earlier run entries (any order); `abandoned`
+ * null being unknown: one unknown pull request leaves the run unmeasured (no findings figure); `abandoned`
  * is a run the owner chose not to finish, which never counts. Active time leaves out every span from
  * `interrupted` to the next `run-resume`; an item is in flight from `item-start` to its `merged`, `park` or
  * `held`, and again from each `resume` (one with no `item-start` never is). Only items this run started count
  * toward its merges and drain: a previous run's pull request that step 0 joins to the merge train never does.
+ *
+ * **Clean** is: counted (at least {@link MIN_ITEMS} started, the non-barrier peak reached `C`, one merge, not abandoned),
+ * no tripwire of this run's, and the run judge's newest `clean-verdict` is `clean`; a run with no verdict is not clean.
+ * Conflicts, duplicates, the drain and the pre-PR findings are the judge's evidence, not conditions: the owner's question
+ * (2026-11-27, "Can the judgment of what is clean actually be a judgment rather than be deterministic and based on
+ * outcomes?") replaced the fixed findings bar of 2026-11-20 and 2026-11-26 (the file's header).
  */
-export function summarizeRun(journal: RunJournal, findingsByPr: Record<number, number | null>, earlierRuns: RunRecord[], opts: { abandoned: boolean }): RunSummary
+export function summarizeRun(journal: RunJournal, findingsByPr: Record<number, number | null>, opts: { abandoned: boolean }): RunSummary
 {
 	const events = journal.events;
 	const end = Math.max(ms(journal.startedAt), ...events.map((e) => ms(e.at)));
@@ -310,8 +370,19 @@ export function summarizeRun(journal: RunJournal, findingsByPr: Record<number, n
 	let merged = 0;
 	let drainFrom: number | undefined;
 	let drainTo: number | undefined;
+	let claimsRefused = 0;
+	const parks: string[] = [];
+	/** Each item's newest item event, for the set-aside list. */
+	const newest = new Map<string, string>();
+	const tripwires: TripwireHit[] = [];
+	const lateTripwires: TripwireHit[] = [];
+	let verdict: RunEvent | undefined;
 	for (const e of events)
 	{
+		if (e.id && RUN_ITEM_KINDS.includes(e.kind))
+		{
+			newest.set(e.id, e.kind);
+		}
 		const t = ms(e.at);
 		const id = e.id ?? "";
 		switch (e.kind)
@@ -341,6 +412,10 @@ export function summarizeRun(journal: RunJournal, findingsByPr: Record<number, n
 				break;
 			case "park":
 				open.delete(id);
+				if (!parks.includes(id))
+				{
+					parks.push(id);
+				}
 				if (!parkedAt.has(id))
 				{
 					parkedAt.set(id, t);
@@ -402,10 +477,28 @@ export function summarizeRun(journal: RunJournal, findingsByPr: Record<number, n
 					gateFrom = undefined;
 				}
 				break;
+			case "claim-refused":
+				// The admission check working: evidence for the judge, never a duplicate.
+				claimsRefused++;
+				break;
+			case "tripwire":
+			{
+				const hit: TripwireHit = {
+					kind: e.tripwire ?? "",
+					ref: e.ref ?? "",
+					...(e.run && e.run !== journal.id ? {
+						run: e.run,
+					} : {}),
+				};
+				(hit.run ? lateTripwires : tripwires).push(hit);
+				break;
+			}
+			case "clean-verdict":
+				verdict = e;
+				break;
 			default:
-				// claim, claim-refused (the admission check working: never a duplicate), needs-lead,
-				// interrupted, run-resume, plan (runProgress reads it), the review tracker's review-score and review-start, and findings
-				// (read by prePrFindingsByPr, whose result comes in as findingsByPr) move no figure here.
+				// claim, needs-lead, interrupted, run-resume, plan (runProgress reads it), the review tracker's review-score and
+				// review-start, and findings (read by prePrFindingsByPr, whose result comes in as findingsByPr) move no figure here.
 				break;
 		}
 		peak = Math.max(peak, [...open].filter((i) => !barrier.has(i)).length);
@@ -441,16 +534,8 @@ export function summarizeRun(journal: RunJournal, findingsByPr: Record<number, n
 	// `--count 0` among twelve unrecorded pull requests read 0 and become the bar for every later run.
 	const findingsPerPr = measured.length === 0 || unknownFindingsPrs > 0 ? null : roundFindings(known.reduce((a, b) => a + b, 0) / known.length);
 	const counted = started.size >= MIN_ITEMS && peak >= journal.c && merged >= 1 && !opts.abandoned;
-	// The bar (owner, 2026-11-20: "First C=2 run sets it"): the lowest findings per pull request of the earlier
-	// counted runs at C = 2. None yet, and this run meets it. A run too small to count never sets it.
-	const bars = earlierRuns.filter((r) => r.counted && r.c === 2 && r.findingsPerPr !== null).map((r) => roundFindings(r.findingsPerPr!));
-	// An unmeasured run (pull requests opened, any of them with no recorded findings) is not clean on this point, even
-	// with no bar yet, and its null figure never sets the bar (filtered above): the owner chose to count pre-PR findings
-	// (2026-11-26: "Count pre-PR findings (Recommended)"), and "the first run passes this condition by definition" was
-	// said of a run whose findings were counted. Passing it would let C climb with nothing measured.
-	const unmeasured = measured.length > 0 && findingsPerPr === null;
-	const underBar = !unmeasured && (bars.length === 0 || (findingsPerPr ?? 0) <= Math.min(...bars));
-	const clean = counted && conflicts === 0 && duplicates === 0 && drain !== null && drain < MAX_DRAIN_MS && underBar;
+	// S224 AC 11: the judge's verdict decides, the tripwires override it, and no verdict is not clean.
+	const clean = counted && tripwires.length === 0 && verdict?.verdict === "clean";
 	return {
 		id: journal.id,
 		n: journal.n,
@@ -471,8 +556,61 @@ export function summarizeRun(journal: RunJournal, findingsByPr: Record<number, n
 		carriedOverPrs,
 		turnCaps,
 		inFlightAtEnd: [...open],
+		claimsRefused,
+		parks,
+		setAside: [...newest].filter(([, kind]) => kind === "held").map(([id]) => id),
+		tripwires,
+		lateTripwires,
+		verdict: verdict?.verdict ?? null,
+		verdictReason: verdict?.reason ?? null,
 		counted,
 		clean,
+	};
+}
+
+/**
+ * The run judge's input (S224 AC 9; ADR-025: one builder, which `runs.ts evidence` prints): the figures of
+ * {@link summarizeRun}, the one computation, that bear on whether running this many items side by side caused trouble.
+ * `C` and the peak in flight, items started and merged, merge conflicts, refused claims, duplicates, turn-cap hits, parks
+ * and set-asides, the drain, pre-PR findings per pull request (a pull request whose item logged none named `"unknown"`,
+ * never 0), and this run's tripwires. They are its evidence, not the verdict: the owner asked (2026-11-27),
+ * "Can the judgment of what is clean actually be a judgment rather than be deterministic and based on outcomes? … maybe
+ * it should just be something where an agent is asked the question".
+ */
+export function runEvidence(journal: RunJournal, findingsByPr: Record<number, number | null>): RunEvidence
+{
+	const s = summarizeRun(journal, findingsByPr, {
+		abandoned: false,
+	});
+	const started = new Set(s.items.map((i) => i.id));
+	const firstItem = new Map<number, string>();
+	journal.events.filter((e) => e.kind === "pr-open" && e.pr !== undefined && !firstItem.has(e.pr)).forEach((e) => firstItem.set(e.pr!, e.id ?? ""));
+	const byPr: Record<number, number | "unknown"> = {};
+	for (const [pr, id] of firstItem)
+	{
+		if (started.has(id))
+		{
+			byPr[pr] = findingsByPr[pr] ?? "unknown";
+		}
+	}
+	return {
+		run: s.id,
+		c: s.c,
+		peak: s.peak,
+		itemsStarted: s.itemsStarted,
+		merged: s.merged,
+		conflicts: s.conflicts,
+		claimsRefused: s.claimsRefused,
+		duplicates: s.duplicates,
+		turnCaps: s.turnCaps,
+		parks: s.parks,
+		setAside: s.setAside,
+		drainMinutes: s.drain === null ? null : Math.round(s.drain / 60000),
+		findingsByPr: byPr,
+		findingsPerPr: s.findingsPerPr,
+		unknownFindingsPrs: s.unknownFindingsPrs,
+		carriedOverPrs: s.carriedOverPrs,
+		tripwires: s.tripwires,
 	};
 }
 
@@ -492,14 +630,19 @@ export function concurrencyFromRuns(newestFirst: RunRecord[]): 2 | 3
 	return a?.c === 2 && a.clean && b?.c === 2 && b.clean ? 3 : 2;
 }
 
-/** A run entry's record, from its ledger entry. */
-export function runRecordOf(entry: LedgerEntry): RunRecord
+/**
+ * A run entry's record, from its ledger entry. `all` are the run entries read beside it: one that records a tripwire for
+ * this run (a revert or escape found after this entry was written, logged in a later run with `--run`; ledger.ts
+ * `lateTripwireRuns`) makes this record not clean, so a later run never rises to 3 on it (S224 AC 10).
+ */
+export function runRecordOf(entry: LedgerEntry, all: LedgerEntry[] = []): RunRecord
 {
+	const tripped = entry.run !== undefined && all.some((e) => e.lateTripwireRuns?.includes(entry.run!));
 	return {
 		id: entry.run,
 		c: entry.runC ?? 2,
 		counted: entry.counted ?? false,
-		clean: entry.clean ?? false,
+		clean: (entry.clean ?? false) && !tripped,
 		findingsPerPr: entry.findingsPerPr ?? null,
 	};
 }
@@ -507,9 +650,15 @@ export function runRecordOf(entry: LedgerEntry): RunRecord
 const minutes = (d: number | null) => (d === null ? "—" : String(Math.round(d / 60000)));
 const yesNo = (b: boolean) => (b ? "yes" : "no");
 
+/** One table cell's text: a pipe escaped and line breaks folded, so a judge's reason can't break the row. */
+const cell = (text: string) => text.replace(/\s*\n\s*/g, " ").replace(/\|/g, "\\|");
+/** Tripwires as a row's text: `<kind> <ref>`, with `(for <run>)` for an earlier run's; "none" when there are none. */
+const tripwireList = (hits: TripwireHit[]) => hits.map((h) => `${h.kind} ${h.ref}${h.run ? ` (for ${h.run})` : ""}`).join("; ") || "none";
+
 /**
  * The run entry's Markdown, from its heading down (`audit.sh run` writes it). Rows ledger.ts reads: C, Counted, Clean,
- * Findings per pull request ("none" with no pull request, "unknown" with no recorded findings), Turn-cap hits.
+ * Findings per pull request ("none" with no pull request, "unknown" with no recorded findings), Turn-cap hits, and
+ * Tripwires for earlier runs (S224). The judge's verdict and reason and the evidence rows sit beside the older figures.
  */
 export function renderRunEntry(s: RunSummary, meta: { date: string;
 	stamp: string;
@@ -536,12 +685,19 @@ export function renderRunEntry(s: RunSummary, meta: { date: string;
 		`| Carried-over pull requests (not measured) | ${s.carriedOverPrs} |`,
 		`| Record conflicts | ${s.conflicts} |`,
 		`| Duplicate implementations | ${s.duplicates} |`,
+		`| Claims refused | ${s.claimsRefused} |`,
+		`| Parked | ${s.parks.join(", ") || "none"} |`,
+		`| Set aside | ${s.setAside.join(", ") || "none"} |`,
 		`| Drain (active minutes) | ${minutes(s.drain)} |`,
 		`| Build (active minutes, all items) | ${minutes(total((i) => i.build))} |`,
 		`| Merge wait (active minutes, all items) | ${minutes(total((i) => i.mergeWait))} |`,
 		`| Owner wait (active minutes, all items) | ${minutes(total((i) => i.ownerWait))} |`,
 		`| Gate (active minutes) | ${minutes(s.gate)} |`,
 		`| Turn-cap hits | ${formatHits(s.turnCaps)} |`,
+		`| Tripwires | ${tripwireList(s.tripwires)} |`,
+		`| Tripwires for earlier runs | ${tripwireList(s.lateTripwires)} |`,
+		`| Judge's verdict | ${s.verdict ?? "none"} |`,
+		`| Judge's reason | ${s.verdictReason === null ? "—" : cell(s.verdictReason)} |`,
 		`| Abandoned | ${yesNo(s.abandoned)} |`,
 		`| Counted | ${yesNo(s.counted)} |`,
 		`| Clean | ${yesNo(s.clean)} |`,
@@ -889,7 +1045,7 @@ function main(argv: string[]): number
 				console.log(2);
 				return 0;
 			}
-			console.log(concurrencyFromRuns(entries.reverse().map(runRecordOf)));
+			console.log(concurrencyFromRuns([...entries].reverse().map((e) => runRecordOf(e, entries))));
 			return 0;
 		}
 		case "id":
@@ -913,7 +1069,7 @@ function main(argv: string[]): number
 					problems.push(`run ${id} ended but its entry is not in this tree: merge its backlog/run-${id} pull request and branch from the updated origin/stage; or, if its run-${id} worktree still holds the entry uncommitted, commit it there and open its pull request; or, once gh pr view shows that pull request CLOSED (not MERGED), re-record it in a fresh backlog/run-${id} worktree with scripts/audit.sh run --journal <main checkout>/.run/ended/${id}.json (several such runs re-record oldest first, in one such worktree and one pull request)`);
 				}
 			}
-			const inFlight = summarizeRun(journal, {}, [], {
+			const inFlight = summarizeRun(journal, {}, {
 				abandoned: false,
 			}).inFlightAtEnd;
 			if (!abandoned && inFlight.length > 0)
@@ -930,7 +1086,7 @@ function main(argv: string[]): number
 			// and a carried-over one is left out (summarizeRun); the coordinator should know before the entry is written,
 			// while it can still log the missing counts.
 			const findings = prePrFindingsByPr(journal);
-			const startedIds = new Set(summarizeRun(journal, findings, [], {
+			const startedIds = new Set(summarizeRun(journal, findings, {
 				abandoned: false,
 			}).items.map((i) => i.id));
 			const firstItem = new Map<number, string>();
@@ -947,13 +1103,24 @@ function main(argv: string[]): number
 			{
 				console.error(`runs.ts check-end: ${carried.length} pull request${carried.length === 1 ? "" : "s"} carried over from an earlier run (${carried.join(", ")}) left out of the findings measure`);
 			}
+			// Not a refusal either (S224 AC 11): a run with no verdict is recorded not clean.
+			if (!abandoned && !journal.events.some((e) => e.kind === "clean-verdict"))
+			{
+				console.error("runs.ts check-end: no run judge's verdict is logged, so the run is recorded not clean: give a fresh run-judge runs.ts evidence's output and log "
+					+ "claims.ts run event clean-verdict --verdict clean|not-clean --reason \"<its reason>\" first (run-backlog step 6)");
+			}
 			return problems.length > 0 ? 1 : 0;
+		}
+		case "evidence":
+		{
+			const journal = readJournal();
+			console.log(JSON.stringify(runEvidence(journal, prePrFindingsByPr(journal)), null, "\t"));
+			return 0;
 		}
 		case "fragment":
 		{
 			const journal = readJournal();
-			// Only runs that started before this one are earlier (a run re-recorded later still sits in its place).
-			const summary = summarizeRun(journal, prePrFindingsByPr(journal), runs().filter((e) => (e.run ?? "") < journal.id).map(runRecordOf), {
+			const summary = summarizeRun(journal, prePrFindingsByPr(journal), {
 				abandoned: values.abandoned === true || journal.abandoned === true,
 			});
 			process.stdout.write(renderRunEntry(summary, {
@@ -1020,7 +1187,7 @@ function main(argv: string[]): number
 			return state.due ? 1 : 0;
 		}
 		default:
-			console.error("usage: runs.ts concurrency|id|check-end|fragment|turn-caps|debt-hits|review-state|review-base|progress … (see the file's header)");
+			console.error("usage: runs.ts concurrency|id|check-end|evidence|fragment|turn-caps|debt-hits|review-state|review-base|progress … (see the file's header)");
 			return 2;
 	}
 }
