@@ -55,17 +55,28 @@ function rowDescription(row: TimelineRow): string
 }
 
 /**
+ * An at-bat's title while MLB hasn't sent its result (the at-bat in progress): `Otto Lopez batting against
+ * Ryan Zeferjahn`, which A9 doesn't draw (owner, 2026-11-30, asked what that row's title should be:
+ * "Batter name batting against pitcher name"). The batter's name alone when the pitcher has none.
+ */
+function inProgressTitle(atBat: TimelineRow["atBat"]): string
+{
+	const { batter, pitcher } = atBat.matchup;
+	return pitcher.fullName ? `${batter.fullName} batting against ${pitcher.fullName}` : batter.fullName;
+}
+
+/**
  * The row control's accessible name, whatever the row shows: the half, then the batter and result for an
  * at-bat, or the action and whose at-bat it interrupted. The visible row drops the half's tag (A9 repeals
- * it), so the name keeps it for a screen reader moving through Runs.
+ * it), so the name keeps it for a screen reader moving through Runs. An at-bat still in progress is named
+ * by its visible title (`inProgressTitle`), with no dangling " — " where the result will go.
  */
 function rowLabel(row: TimelineRow): string
 {
 	const tag = halfInningLabel(row.atBat.about);
 	const batter = row.atBat.matchup.batter.fullName;
 	if (row.kind === "action") return `${tag} · ${row.action.event} during ${batter}'s at-bat`;
-	// An at-bat still in progress has no event yet: its name ends with the batter, not a dangling " — ".
-	return row.atBat.result.event ? `${tag} · ${batter} — ${row.atBat.result.event}` : `${tag} · ${batter}`;
+	return row.atBat.result.event ? `${tag} · ${batter} — ${row.atBat.result.event}` : `${tag} · ${inProgressTitle(row.atBat)}`;
 }
 
 /**
@@ -107,8 +118,8 @@ function PlayRow({
 				flex: 1,
 				minWidth: 0,
 			}}>
-				{/* An at-bat still in progress has no event yet (MLB sends it with the result): its batter, in full, stands in. */}
-				<Text fz={15} fw={600}>{action ? action.event : atBat.result.event || atBat.matchup.batter.fullName}</Text>
+				{/* An at-bat still in progress has no event yet (MLB sends it with the result): `inProgressTitle` stands in. */}
+				<Text fz={15} fw={600}>{action ? action.event : atBat.result.event || inProgressTitle(atBat)}</Text>
 				{/* None yet while an at-bat is in progress: no empty line is drawn. */}
 				{rowDescription(row) ? <Text fz={13} id={descriptionId}>{rowDescription(row)}</Text> : null}
 			</Stack>

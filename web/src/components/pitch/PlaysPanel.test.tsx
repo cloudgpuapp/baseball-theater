@@ -1304,10 +1304,11 @@ describe("S203: every play row leads with what happened; Runs grouped by half-in
 
 describe("an at-bat still in progress (S203)", () =>
 {
-	it("with no event yet, its row is titled by its batter in full, with its pitches and outs on the right", () =>
+	/** The game's last at-bat as if MLB hadn't sent its result yet, with `pitcher` as its pitcher's name. */
+	function inProgress(pitcher?: string): AtBat
 	{
 		const last = PLAYS.at(-1)!;
-		const live: AtBat = {
+		return {
 			...last,
 			about: {
 				...last.about,
@@ -1318,16 +1319,39 @@ describe("an at-bat still in progress (S203)", () =>
 				event: "",
 				description: "",
 			},
+			matchup: {
+				...last.matchup,
+				pitcher: {
+					...last.matchup.pitcher,
+					fullName: pitcher ?? last.matchup.pitcher.fullName,
+				},
+			},
 		};
+	}
+
+	it("with no result yet, its row reads \"<batter> batting against <pitcher>\" (owner, 2026-11-30), named the same after its half, with no description", () =>
+	{
+		const live = inProgress();
+		const title = `${live.matchup.batter.fullName} batting against ${live.matchup.pitcher.fullName}`;
+		expect(title).toBe("Otto Lopez batting against Ryan Zeferjahn");
 		wrapAt([...PLAYS.slice(0, -1), live]);
-		// Named by its half and batter, with no dangling " — " where the event will go, and no description yet.
 		const row = screen.getByRole("button", {
-			name: `Bot 9 · ${live.matchup.batter.fullName}`,
+			name: `Bot 9 · ${title}`,
 		});
-		expect(row.textContent).toMatch(new RegExp(`^${live.matchup.batter.fullName}${live.matchup.pitcher.fullName}`));
+		expect(within(row).getByText(title)).toBeInTheDocument();
 		expect(row).toHaveTextContent(`${live.pitches.length} pitches`);
 		// No empty description line is drawn, and none describes the control.
 		expect([...row.querySelectorAll("p")].filter((line) => line.textContent === "")).toHaveLength(0);
 		expect(row).not.toHaveAttribute("aria-describedby");
+	});
+
+	it("with no pitcher named either, its row reads the batter's name alone", () =>
+	{
+		const live = inProgress("");
+		wrapAt([...PLAYS.slice(0, -1), live]);
+		const row = screen.getByRole("button", {
+			name: `Bot 9 · ${live.matchup.batter.fullName}`,
+		});
+		expect(row.textContent).toMatch(new RegExp(`^${live.matchup.batter.fullName}\\d`));
 	});
 });
