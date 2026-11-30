@@ -131,6 +131,13 @@ export function isFinalStatus(code: string): boolean
 	return statusKind(code) === "final";
 }
 
+/**
+ * The codes {@link isFinalStatus} reads as over for good, from the same {@link STATUS_KINDS} table (S233 AC 5): a
+ * statement that must pick final games in the database (the player-facts step's due statement) is handed this list, so
+ * the rule is written once. MLB sends the codes uppercase, as listed.
+ */
+export const FINAL_STATUS_CODES: readonly GameStatusCode[] = (Object.keys(STATUS_KINDS) as GameStatusCode[]).filter((code) => STATUS_KINDS[code] === "final");
+
 /** A bare `YYYY-MM-DD`: a date with no time of day, so no first-pitch instant. */
 const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
 

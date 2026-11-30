@@ -1,10 +1,11 @@
 import type {
-	AccountSettings, ClipViewEvent, Entitlements, ExtrasHeld, GameProjection, GameRecheckCandidate, GameSnapshot, GameStateFields, GameStateRow, PatronTier, ScheduleDayTally,
+	AccountSettings, ClipViewEvent, Entitlements, ExtrasHeld, GameProjection, GameRecheckCandidate, GameSnapshot, GameStateFields, GameStateRow, PatronTier, PlayerGameFacts,
+	ScheduleDayTally,
 	ScheduleMonthCheck,
 	StoredScheduleDay, UserProfile,
 } from "@bt/domain";
 import {
-	contentHash, downloadExpired, entitlementsForTier, GAME_RECHECK_CLAIM_LEASE_MS, LATE_ASKS_CLAIM_LEASE_MS, PERSON_ID_MAX,
+	addDays, contentHash, downloadExpired, entitlementsForTier, GAME_RECHECK_CLAIM_LEASE_MS, LATE_ASKS_CLAIM_LEASE_MS, PERSON_ID_MAX,
 	SCHEDULE_MONTH_CLAIM_LEASE_MS, SCHEDULE_MONTH_REFRESH_INTERVAL_MS, scheduleDayTally,
 } from "@bt/domain";
 import type {
@@ -25,6 +26,14 @@ import type {
 	Mailer,
 	OwedEdgePurge,
 	OwedEdgePurgeRepository,
+	PlayerFactsClaim,
+	PlayerFactsClaimedGame,
+	PlayerFactsDueQuery,
+	PlayerFactsGameRecord,
+	PlayerFactsGateReading,
+	PlayerFactsRepository,
+	PlayerFactsSweep,
+	PlayerFactsWrite,
 	PlayerIdRepository,
 	PlayerIdRow,
 	RegisterFileState,
@@ -1041,5 +1050,273 @@ export class InMemorySettingsRepository implements SettingsRepository
 	async deleteFor(uid: string): Promise<void>
 	{
 		this.store.delete(uid);
+	}
+}
+
+/**
+ * Each `PlayerGameFacts` number as its `player_game_facts` column holds it (S233 AC 4): an integer, or a double (only
+ * `launchSpeedMax` may be null). The memory double refuses a row Postgres would, before writing any of it.
+ */
+const FACT_NUMBERS: Record<Exclude<keyof PlayerGameFacts, "role">, "integer" | "double" | "double or null"> = {
+	playerId: "integer",
+	teamId: "integer",
+	plateAppearances: "integer",
+	strikeouts: "integer",
+	walks: "integer",
+	battedBalls: "integer",
+	launchSpeedSum: "double",
+	launchSpeedMax: "double or null",
+	hardHitBalls: "integer",
+	pitches: "integer",
+	swings: "integer",
+	whiffs: "integer",
+	zonePitches: "integer",
+	outOfZonePitches: "integer",
+	chases: "integer",
+	trackedSwings: "integer",
+	batSpeedSum: "double",
+	fourSeamPitches: "integer",
+	fourSeamSpeedSum: "double",
+	fourSeamSpinPitches: "integer",
+	fourSeamSpinSum: "double",
+	curveballSpinPitches: "integer",
+	curveballSpinSum: "double",
+	extensionPitches: "integer",
+	extensionSum: "double",
+};
+
+/** Postgres's `player_facts_*` instant CHECK: an instant as `toISOString` writes it, so text order is time order. */
+const ISO_INSTANT = /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$/;
+
+/** Throws as the CHECK on `column` does when `value` is set and isn't such an instant. */
+function assertInstant(column: string, value: string | null): void
+{
+	if (value !== null && !ISO_INSTANT.test(value)) throw new Error(`${column}_instant: ${JSON.stringify(value)} is not a toISOString instant`);
+}
+
+/**
+ * BT's own player facts in memory (S233 AC 4), held to the Postgres adapter's contract: the due-and-claim rules read the
+ * stored games, their state rows and their schedule days as the statement joins them, and every write applies all of
+ * itself or nothing (each call reads first, then writes with no `await` in between, so a racing call sees it whole).
+ */
+export class InMemoryPlayerFactsRepository implements PlayerFactsRepository
+{
+	private readonly records = new Map<number, PlayerFactsGameRecord>();
+	private readonly facts = new Map<number, PlayerGameFacts[]>();
+	private cursor: PlayerFactsSweep | null = null;
+
+	constructor(
+		private readonly games: InMemoryGameRepository,
+		private readonly gameStates: InMemoryGameStateRepository,
+		private readonly schedules?: InMemoryScheduleRepository,
+	) {}
+
+	/** The Postgres statement's due rule (`playerFactsDue`), on a record and the game's version. */
+	private due(record: PlayerFactsGameRecord | undefined, version: number, q: PlayerFactsDueQuery): boolean
+	{
+		if (record?.claimedAt != null && record.claimedAt > q.leaseAfter) return false;
+		const byVersion = record?.extractedVersion == null || version > record.extractedVersion || (record.extractorVersion ?? 0) < q.extractorVersion;
+		const resting = record?.triedAt != null && record.triedAt > q.retryAfter;
+		const unknownDue = record?.extractedVersion != null && record.gameType === null && record.triedAt != null && record.triedAt <= q.unknownRetryBefore;
+		return (byVersion && !resting) || unknownDue;
+	}
+
+	async claimDueGames(q: PlayerFactsDueQuery): Promise<PlayerFactsClaim>
+	{
+		// The instants it would write, checked as Postgres's CHECKs do, before anything is.
+		assertInstant("claimed_at", q.at);
+		assertInstant("rest_until", q.restUntil);
+		// The cursor as this call first saw it, as a statement's snapshot does: a racing call that moved it since wins the
+		// compare-and-set below.
+		const prior = this.cursor;
+		const snapshots = this.games.snapshots();
+		const states = new Map((await this.gameStates.getMany(snapshots.map((game) => game.gamePk))).map((row) => [row.gamePk, row]));
+		const days = new Map<string, StoredScheduleDay | null>();
+		for (const date of new Set(snapshots.map((game) => game.officialDate))) days.set(date, await this.schedules?.getByDate(date) ?? null);
+		// No await from here on: the claim and the cursor move apply whole, as one statement does.
+		const fresh = prior === null || prior.passExtractorVersion < q.extractorVersion;
+		const base = fresh ? {
+			sweepDate: null,
+			passExtractorVersion: q.extractorVersion,
+			passesFinished: 0,
+			passStartedAt: q.at,
+			restUntil: null,
+		} : prior;
+		const day = [base.sweepDate ?? q.sweepEdge, q.sweepEdge].sort()[0]!;
+		const candidates = (inDates: (date: string) => boolean) => snapshots
+			.filter((game) => inDates(game.officialDate) && game.officialDate >= q.seasonFloor)
+			.filter((game) =>
+			{
+				const code = states.get(game.gamePk)?.state.status.codedGameState;
+				return code !== undefined && q.finalCodes.includes(code) && this.due(this.records.get(game.gamePk), game.version, q);
+			})
+			.sort((a, b) => (a.officialDate === b.officialDate ? a.gamePk - b.gamePk : a.officialDate < b.officialDate ? -1 : 1))
+			.slice(0, q.limit);
+		const recent = candidates((date) => date >= q.recentFrom && date <= q.recentTo);
+		const active = recent.length === 0 && (base.restUntil === null || base.restUntil <= q.at);
+		const swept = active ? candidates((date) => date === day) : [];
+		const picked = recent.length > 0 ? recent : swept;
+		const games: PlayerFactsClaimedGame[] = [];
+		for (const game of picked)
+		{
+			const record = this.records.get(game.gamePk);
+			if (!this.due(record, game.version, q)) continue;
+			this.records.set(game.gamePk, {
+				...record ?? {
+					gamePk: game.gamePk,
+					season: Number(game.officialDate.slice(0, 4)),
+					officialDate: game.officialDate,
+					gameType: null,
+					homeTeamId: null,
+					awayTeamId: null,
+					statusCode: null,
+					extractedVersion: null,
+					extractorVersion: null,
+					extractedAt: null,
+					triedAt: null,
+				},
+				claimedAt: q.at,
+			});
+			const dayGames = days.get(game.officialDate)?.games;
+			games.push({
+				gamePk: game.gamePk,
+				officialDate: game.officialDate,
+				version: game.version,
+				statusCode: states.get(game.gamePk)!.state.status.codedGameState,
+				recordedType: record?.gameType ?? null,
+				// As the statement reads them from the stored day: whatever its listing holds, absent as null.
+				dayGames: dayGames ? dayGames.map((listed) => ({
+					gamePk: listed.gamePk,
+					gameType: listed.gameType ?? null,
+					homeTeamId: listed.teams?.home?.id ?? null,
+					awayTeamId: listed.teams?.away?.id ?? null,
+				})) : null,
+			});
+		}
+		const move = active && swept.length < q.limit;
+		let sweepMoved = false;
+		// A run at an older extractor version than the stored pass's never writes the cursor (Postgres's compare-and-set).
+		if ((fresh || move) && this.cursor === prior && (prior === null || prior.passExtractorVersion <= q.extractorVersion))
+		{
+			const movedDay = addDays(day, -1);
+			const ends = move && movedDay < q.seasonFloor;
+			this.cursor = {
+				sweepDate: !move ? base.sweepDate : ends ? null : movedDay,
+				passExtractorVersion: q.extractorVersion,
+				passesFinished: ends ? base.passesFinished + 1 : base.passesFinished,
+				passStartedAt: move && base.restUntil !== null ? q.at : base.passStartedAt,
+				restUntil: ends ? q.restUntil : move ? null : base.restUntil,
+			};
+			sweepMoved = move;
+		}
+		return {
+			from: games.length === 0 ? "none" : recent.length > 0 ? "recent" : "sweep",
+			games: jsonCopy(games),
+			sweepMoved,
+		};
+	}
+
+	async replaceGameFacts(write: PlayerFactsWrite): Promise<boolean>
+	{
+		// The Postgres CHECK's rule, applied before anything is written, so a failing row writes none of it.
+		if (write.facts.some((row) => row.role !== "batter" && row.role !== "pitcher")) throw new Error("player_game_facts_role: a row's role is neither batter nor pitcher");
+		// Its NOT NULL and integer columns' rules too: a missing, null or fractional count is refused as Postgres refuses it.
+		for (const row of write.facts)
+		{
+			for (const [field, kind] of Object.entries(FACT_NUMBERS) as [keyof typeof FACT_NUMBERS, (typeof FACT_NUMBERS)[keyof typeof FACT_NUMBERS]][])
+			{
+				const value: unknown = row[field];
+				if (value === null && kind === "double or null") continue;
+				if (kind === "integer" ? !Number.isInteger(value) : typeof value !== "number" || !Number.isFinite(value)) throw new Error(`player_game_facts: ${field} is ${String(value)}, which its column refuses`);
+			}
+		}
+		assertInstant("extracted_at", write.at);
+		const stored = this.records.get(write.gamePk);
+		const newer = stored?.extractedVersion == null || write.version > stored.extractedVersion || (stored.extractorVersion ?? 0) < write.extractorVersion
+			|| (stored.gameType === null && write.version >= stored.extractedVersion);
+		if (!newer)
+		{
+			this.records.set(write.gamePk, {
+				...stored,
+				claimedAt: null,
+			});
+			return false;
+		}
+		// The facts change when the write stores rows or removes stored ones; only then does extractedAt move.
+		const touches = write.facts.length > 0 || (this.facts.get(write.gamePk) ?? []).length > 0;
+		this.records.set(write.gamePk, {
+			gamePk: write.gamePk,
+			season: write.season,
+			officialDate: write.officialDate,
+			gameType: write.gameType,
+			homeTeamId: write.homeTeamId,
+			awayTeamId: write.awayTeamId,
+			statusCode: write.statusCode,
+			extractedVersion: write.version,
+			extractorVersion: write.extractorVersion,
+			extractedAt: touches ? write.at : stored?.extractedAt ?? null,
+			claimedAt: null,
+			triedAt: write.rest ? write.at : null,
+		});
+		this.facts.set(write.gamePk, jsonCopy([...write.facts]));
+		return true;
+	}
+
+	async failGame(gamePk: number, at: string, gameType: string | null): Promise<void>
+	{
+		assertInstant("tried_at", at);
+		const stored = this.records.get(gamePk);
+		// A record holding no type takes the resolved one, forgetting an unknown type's recorded versions (Postgres's rule).
+		const resolves = stored?.gameType === null && gameType !== null;
+		if (stored) this.records.set(gamePk, {
+			...stored,
+			...resolves && {
+				gameType,
+				extractedVersion: null,
+				extractorVersion: null,
+			},
+			triedAt: at,
+			claimedAt: null,
+		});
+	}
+
+	async finishPass(extractorVersion: number, at: string): Promise<void>
+	{
+		assertInstant("pass_started_at", at);
+		this.cursor = {
+			sweepDate: null,
+			passExtractorVersion: extractorVersion,
+			passesFinished: this.cursor?.passExtractorVersion === extractorVersion ? this.cursor.passesFinished + 1 : 1,
+			passStartedAt: at,
+			restUntil: null,
+		};
+	}
+
+	async gateReading(season: number, leaseAfter: string): Promise<PlayerFactsGateReading>
+	{
+		const ofSeason = [...this.records.values()].filter((record) => record.season === season);
+		const extracted = ofSeason.map((record) => record.extractedAt).filter((at) => at !== null).sort();
+		return {
+			newestExtractedAt: extracted.at(-1) ?? null,
+			claimed: ofSeason.some((record) => record.claimedAt !== null && record.claimedAt > leaseAfter),
+			passesFinished: this.cursor?.passesFinished ?? 0,
+			passExtractorVersion: this.cursor?.passExtractorVersion ?? null,
+		};
+	}
+
+	async gameRecord(gamePk: number): Promise<PlayerFactsGameRecord | null>
+	{
+		const record = this.records.get(gamePk);
+		return record ? jsonCopy(record) : null;
+	}
+
+	async factsOf(gamePk: number): Promise<PlayerGameFacts[]>
+	{
+		return jsonCopy(this.facts.get(gamePk) ?? []);
+	}
+
+	async sweep(): Promise<PlayerFactsSweep | null>
+	{
+		return this.cursor ? jsonCopy(this.cursor) : null;
 	}
 }

@@ -13,6 +13,7 @@
 import type {
 	AccountSettings, ClipViewEvent, Entitlements, ExtrasHeld, ExtrasRepairState, GameProjection, GameRecheckCandidate, GameSnapshot, GameStateFields, GameStateRow,
 	GameStateSource, PatronTier, Role,
+	PlayerGameFacts,
 	ScheduleDayTally,
 	ScheduleMonthCheck,
 	StoredScheduleDay, UserProfile,
@@ -33,6 +34,13 @@ import type {
 	GameStateRepository,
 	OwedEdgePurge,
 	OwedEdgePurgeRepository,
+	PlayerFactsClaim,
+	PlayerFactsDueQuery,
+	PlayerFactsGameRecord,
+	PlayerFactsGateReading,
+	PlayerFactsRepository,
+	PlayerFactsSweep,
+	PlayerFactsWrite,
 	PlayerIdRepository,
 	PlayerIdRow,
 	RegisterFileState,
@@ -1322,5 +1330,321 @@ export class PostgresDeletionLog implements DeletionLog
 			uid: deletionLog.uid,
 			deletedAt: deletionLog.deletedAt,
 		}).from(deletionLog).orderBy(asc(deletionLog.id));
+	}
+}
+
+/**
+ * `PlayerGameFacts`' fields and their `player_game_facts` columns, in one list (S233 AC 4), so the write, the read and
+ * the JSON record type of the replace statement can't drift apart. The type is the column's SQL type in
+ * `json_to_recordset`.
+ */
+const FACT_COLUMNS: readonly (readonly [keyof PlayerGameFacts, string, "integer" | "double precision" | "text"])[] = [
+	["playerId", "player_id", "integer"],
+	["role", "role", "text"],
+	["teamId", "team_id", "integer"],
+	["plateAppearances", "plate_appearances", "integer"],
+	["strikeouts", "strikeouts", "integer"],
+	["walks", "walks", "integer"],
+	["battedBalls", "batted_balls", "integer"],
+	["launchSpeedSum", "launch_speed_sum", "double precision"],
+	["launchSpeedMax", "launch_speed_max", "double precision"],
+	["hardHitBalls", "hard_hit_balls", "integer"],
+	["pitches", "pitches", "integer"],
+	["swings", "swings", "integer"],
+	["whiffs", "whiffs", "integer"],
+	["zonePitches", "zone_pitches", "integer"],
+	["outOfZonePitches", "out_of_zone_pitches", "integer"],
+	["chases", "chases", "integer"],
+	["trackedSwings", "tracked_swings", "integer"],
+	["batSpeedSum", "bat_speed_sum", "double precision"],
+	["fourSeamPitches", "four_seam_pitches", "integer"],
+	["fourSeamSpeedSum", "four_seam_speed_sum", "double precision"],
+	["fourSeamSpinPitches", "four_seam_spin_pitches", "integer"],
+	["fourSeamSpinSum", "four_seam_spin_sum", "double precision"],
+	["curveballSpinPitches", "curveball_spin_pitches", "integer"],
+	["curveballSpinSum", "curveball_spin_sum", "double precision"],
+	["extensionPitches", "extension_pitches", "integer"],
+	["extensionSum", "extension_sum", "double precision"],
+];
+
+/**
+ * Whether a recorded game is due (S233 AC 5), on `r` (its `player_facts_games` row, maybe absent) and `version` (the
+ * game's stored version): never claimed inside its lease, and either its version is newer than its facts' or its
+ * extractor version is old (and it isn't resting), or it was recorded with an unknown type a day or more ago (whatever
+ * its versions). The due statement and its claim's race re-check both read it, so the two never disagree.
+ */
+function playerFactsDue(r: string, version: SQL, q: PlayerFactsDueQuery): SQL
+{
+	const t = sql.raw(r);
+	return sql`(${t}.claimed_at IS NULL OR ${t}.claimed_at <= ${q.leaseAfter})
+		AND (
+			((${t}.extracted_version IS NULL OR ${version} > ${t}.extracted_version OR ${t}.extractor_version < ${q.extractorVersion})
+				AND (${t}.tried_at IS NULL OR ${t}.tried_at <= ${q.retryAfter}))
+			OR (${t}.extracted_version IS NOT NULL AND ${t}.game_type IS NULL AND ${t}.tried_at <= ${q.unknownRetryBefore})
+		)`;
+}
+
+/**
+ * The due-and-claim statement (S233 AC 5–6), exported so the cost test can `EXPLAIN` the very statement the adapter
+ * runs. One statement, every rule applied in the database:
+ *
+ * - `prior`/`base`: the sweep's cursor as this run sees it, a fresh pass when it has no row or ran at an older extractor
+ *   version; its date is the stored one capped at the lookback edge (null: the edge); it is active unless resting.
+ * - `recent`: the due final games of the recent dates, found through `games_official_date` and joined to their state
+ *   rows by key (`LATERAL … LIMIT 1` keeps each a keyed lookup, so the cost never grows with the season).
+ * - `swept`: when no recent game is due and the cursor is active, the due final games of its date.
+ * - `claimed`: at most `limit` of them claimed, inserting a record for a game never recorded; the conflict branch
+ *   re-checks the claim and the due rule on the committed row, so a racing run that took it first wins.
+ * - `cursor`: a fresh pass's row written; and, when the sweep's date gave fewer than `limit`, its date moved one back by
+ *   compare-and-set on the old row (or, past the season floor, its pass ended and rested), so two overlapping runs
+ *   can't both move it; a run at an older extractor version than the stored pass's (an old Worker during a deploy)
+ *   never writes it.
+ *
+ * It answers one row: the claimed games (each with its schedule day's listings, their game types and team ids, from
+ * `schedule_days`) and whether the cursor moved. It reads no game's document.
+ */
+export function playerFactsDueStatement(q: PlayerFactsDueQuery): SQL
+{
+	const finals = sql`ARRAY[${sql.join(q.finalCodes.map((code) => sql`${code}`), sql`, `)}]::text[]`;
+	// Never `g.document`: a column of it here would be read (its TOAST pages decompressed) for every due row the sort
+	// sees, before the limit (S233 AC 5: a document is read only to extract it). Team ids come from the schedule day.
+	const candidate = (dates: SQL) => sql`SELECT g.game_pk, g.official_date, g.version, s.code, r.game_type AS recorded_type
+		FROM games g
+		JOIN LATERAL (SELECT gs.document->'status'->>'codedGameState' AS code FROM game_states gs WHERE gs.game_pk = g.game_pk LIMIT 1) s ON true
+		LEFT JOIN LATERAL (SELECT * FROM player_facts_games pf WHERE pf.game_pk = g.game_pk LIMIT 1) r ON true
+		WHERE ${dates} AND g.official_date >= ${q.seasonFloor} AND s.code = ANY(${finals}) AND ${playerFactsDue("r", sql`g.version`, q)}
+		ORDER BY g.official_date, g.game_pk
+		LIMIT ${q.limit}`;
+	return sql`WITH prior AS (
+		SELECT * FROM player_facts_sweep WHERE id = 1
+	), base AS (
+		SELECT p.id IS NULL OR p.pass_extractor_version < ${q.extractorVersion} AS fresh,
+			p.sweep_date AS old_date, p.pass_extractor_version AS old_version, p.passes_finished AS old_passes,
+			CASE WHEN p.id IS NULL OR p.pass_extractor_version < ${q.extractorVersion} THEN NULL ELSE p.sweep_date END AS base_date,
+			CASE WHEN p.id IS NULL OR p.pass_extractor_version < ${q.extractorVersion} THEN 0 ELSE p.passes_finished END AS base_passes,
+			CASE WHEN p.id IS NULL OR p.pass_extractor_version < ${q.extractorVersion} THEN NULL ELSE p.rest_until END AS base_rest,
+			CASE WHEN p.id IS NULL OR p.pass_extractor_version < ${q.extractorVersion} THEN ${q.at} ELSE p.pass_started_at END AS base_started,
+			LEAST(COALESCE(CASE WHEN p.id IS NULL OR p.pass_extractor_version < ${q.extractorVersion} THEN NULL ELSE p.sweep_date END, ${q.sweepEdge}), ${q.sweepEdge}) AS day
+		FROM (SELECT 1) one LEFT JOIN prior p ON true
+	), recent AS (
+		${candidate(sql`g.official_date BETWEEN ${q.recentFrom} AND ${q.recentTo}`)}
+	), active AS (
+		SELECT * FROM base WHERE (base_rest IS NULL OR base_rest <= ${q.at}) AND NOT EXISTS (SELECT 1 FROM recent)
+	), swept AS (
+		${candidate(sql`g.official_date = (SELECT day FROM active)`)}
+	), picked AS (
+		SELECT *, 'recent' AS source FROM recent UNION ALL SELECT *, 'sweep' AS source FROM swept
+	), claimed AS (
+		INSERT INTO player_facts_games (game_pk, season, official_date, claimed_at)
+		SELECT game_pk, substr(official_date, 1, 4)::integer, official_date, ${q.at} FROM picked
+		ON CONFLICT (game_pk) DO UPDATE SET claimed_at = excluded.claimed_at
+		WHERE ${playerFactsDue("player_facts_games", sql`(SELECT gv.version FROM games gv WHERE gv.game_pk = player_facts_games.game_pk)`, q)}
+		RETURNING game_pk
+	), next AS (
+		SELECT b.*, a.day IS NOT NULL AND (SELECT count(*) FROM swept) < ${q.limit} AS move,
+			to_char(b.day::date - 1, 'YYYY-MM-DD') AS moved_day
+		FROM base b LEFT JOIN active a ON true
+	), cursor AS (
+		INSERT INTO player_facts_sweep (id, sweep_date, pass_extractor_version, passes_finished, pass_started_at, rest_until)
+		SELECT 1,
+			CASE WHEN NOT move THEN base_date WHEN moved_day < ${q.seasonFloor} THEN NULL ELSE moved_day END,
+			${q.extractorVersion},
+			CASE WHEN move AND moved_day < ${q.seasonFloor} THEN base_passes + 1 ELSE base_passes END,
+			CASE WHEN move AND base_rest IS NOT NULL THEN ${q.at} ELSE base_started END,
+			CASE WHEN move AND moved_day < ${q.seasonFloor} THEN ${q.restUntil} WHEN move THEN NULL ELSE base_rest END
+		FROM next WHERE fresh OR move
+		ON CONFLICT (id) DO UPDATE SET sweep_date = excluded.sweep_date, pass_extractor_version = excluded.pass_extractor_version,
+			passes_finished = excluded.passes_finished, pass_started_at = excluded.pass_started_at, rest_until = excluded.rest_until
+		WHERE player_facts_sweep.sweep_date IS NOT DISTINCT FROM (SELECT old_date FROM base)
+			AND player_facts_sweep.pass_extractor_version IS NOT DISTINCT FROM (SELECT old_version FROM base)
+			AND player_facts_sweep.passes_finished IS NOT DISTINCT FROM (SELECT old_passes FROM base)
+			AND player_facts_sweep.pass_extractor_version <= ${q.extractorVersion}
+		RETURNING 1
+	)
+	SELECT ((SELECT count(*) FROM cursor) > 0 AND (SELECT move FROM next))::integer AS moved,
+		(SELECT count(*) FROM recent)::integer AS recent_count,
+		(SELECT coalesce(jsonb_agg(jsonb_build_object(
+			'gamePk', p.game_pk, 'officialDate', p.official_date, 'version', p.version,
+			'statusCode', p.code, 'recordedType', p.recorded_type, 'source', p.source,
+			'dayGames', (SELECT jsonb_agg(jsonb_build_object('gamePk', x->'gamePk', 'gameType', x->'gameType',
+					'homeTeamId', x->'teams'->'home'->'id', 'awayTeamId', x->'teams'->'away'->'id'))
+				FROM schedule_days sd, jsonb_array_elements(sd.document->'games') x WHERE sd.date = p.official_date)
+		) ORDER BY p.official_date, p.game_pk), '[]'::jsonb) FROM picked p WHERE p.game_pk IN (SELECT game_pk FROM claimed)) AS games`;
+}
+
+/**
+ * The batch gate's one statement (S233 AC 7): the season's newest extraction, when a game's facts last changed (a
+ * backward scan of the `(season, extracted_at)` index, one row), whether a claim made after `leaseAfter` holds a game of the season (a range
+ * scan of the partial `claimed_at` index, which holds only claimed rows) and the sweep's row. Exported for the cost test.
+ */
+export function playerFactsGateStatement(season: number, leaseAfter: string): SQL
+{
+	return sql`SELECT
+		(SELECT max(extracted_at) FROM player_facts_games WHERE season = ${season}) AS newest,
+		EXISTS (SELECT 1 FROM player_facts_games WHERE claimed_at IS NOT NULL AND claimed_at > ${leaseAfter} AND season = ${season}) AS claimed,
+		w.passes_finished, w.pass_extractor_version
+	FROM (SELECT 1) one LEFT JOIN player_facts_sweep w ON w.id = 1`;
+}
+
+/** A `player_game_facts` row as `PlayerGameFacts` (doubles come back as numbers; a driver handing strings is read through `Number`). */
+function factsFromRow(row: Record<string, unknown>): PlayerGameFacts
+{
+	const facts: Record<string, unknown> = {};
+	for (const [field, column, type] of FACT_COLUMNS)
+	{
+		const value = row[column];
+		facts[field] = type === "text" || value === null ? value : Number(value);
+	}
+	return facts as PlayerGameFacts;
+}
+
+/**
+ * BT's own player facts in Postgres (S233 AC 4): the due-and-claim statement ({@link playerFactsDueStatement}), the
+ * one-statement replace, the failure record, the seed's finished pass and the batch gate's read.
+ */
+export class PostgresPlayerFactsRepository implements PlayerFactsRepository
+{
+	constructor(private readonly db: PostgresDb) {}
+
+	async claimDueGames(query: PlayerFactsDueQuery): Promise<PlayerFactsClaim>
+	{
+		const { rows } = await this.db.execute(playerFactsDueStatement(query)) as unknown as { rows: { moved: number;
+			recent_count: number;
+			games: (PlayerFactsClaim["games"][number] & { source: "recent" | "sweep" })[] | string; }[]; };
+		const row = rows[0]!;
+		const games = typeof row.games === "string" ? JSON.parse(row.games) as Exclude<typeof row.games, string> : row.games;
+		return {
+			from: games.length === 0 ? "none" : games[0]!.source,
+			games: games.map(({ source: _source, ...game }) => game),
+			sweepMoved: Number(row.moved) > 0,
+		};
+	}
+
+	/**
+	 * One statement (S233 AC 4): the record inserted or, on its key, updated only when the write is newer (its version
+	 * above `extracted_version`, its extractor version above the record's, or an unknown type re-read at no newer
+	 * version), its claim cleared; only then the facts upserted and the game's rows the write doesn't hold deleted (keys
+	 * disjoint, so the two never touch one row); a refused write still clears the claim. `extracted_at` moves only when
+	 * the write stores rows or the game has stored rows to remove (`touches`, read on the statement's snapshot before
+	 * any write), so a factless re-record (an unknown type's daily retry) leaves the batch gate's watermark. Further
+	 * per-game tables (S230) join as more CTEs gated on `rec`. A failing row (a role the CHECK refuses, a null in a NOT
+	 * NULL column) fails the statement, so nothing lands.
+	 */
+	async replaceGameFacts(write: PlayerFactsWrite): Promise<boolean>
+	{
+		const incoming = JSON.stringify(write.facts.map((facts) => Object.fromEntries(FACT_COLUMNS.map(([field, column]) => [column, facts[field]]))));
+		const recordType = sql.raw(FACT_COLUMNS.map(([, column, type]) => `${column} ${type}`).join(", "));
+		const columns = sql.raw(FACT_COLUMNS.map(([, column]) => column).join(", "));
+		const updates = sql.raw(FACT_COLUMNS.filter(([, column]) => column !== "player_id" && column !== "role").map(([, column]) => `${column} = excluded.${column}`).join(", "));
+		const result = await this.db.execute(sql`WITH touches AS (
+			SELECT ${write.facts.length > 0} OR EXISTS (SELECT 1 FROM player_game_facts f WHERE f.game_pk = ${write.gamePk}) AS facts
+		), rec AS (
+			INSERT INTO player_facts_games (game_pk, season, official_date, game_type, home_team_id, away_team_id, status_code, extracted_version, extractor_version,
+				extracted_at, claimed_at, tried_at)
+			VALUES (${write.gamePk}, ${write.season}, ${write.officialDate}, ${write.gameType}, ${write.homeTeamId}, ${write.awayTeamId}, ${write.statusCode}, ${write.version},
+				${write.extractorVersion}, CASE WHEN (SELECT facts FROM touches) THEN ${write.at} END, NULL, ${write.rest ? write.at : null})
+			ON CONFLICT (game_pk) DO UPDATE SET season = excluded.season, official_date = excluded.official_date, game_type = excluded.game_type,
+				home_team_id = excluded.home_team_id, away_team_id = excluded.away_team_id, status_code = excluded.status_code,
+				extracted_version = excluded.extracted_version, extractor_version = excluded.extractor_version,
+				extracted_at = COALESCE(excluded.extracted_at, player_facts_games.extracted_at), claimed_at = NULL, tried_at = excluded.tried_at
+			WHERE player_facts_games.extracted_version IS NULL OR excluded.extracted_version > player_facts_games.extracted_version
+				OR player_facts_games.extractor_version < excluded.extractor_version
+				OR (player_facts_games.game_type IS NULL AND excluded.extracted_version >= player_facts_games.extracted_version)
+			RETURNING game_pk
+		), incoming AS (
+			SELECT * FROM json_to_recordset(${incoming}::json) AS r(${recordType})
+		), facts AS (
+			INSERT INTO player_game_facts (season, game_pk, ${columns})
+			SELECT ${write.season}, ${write.gamePk}, ${columns} FROM incoming WHERE EXISTS (SELECT 1 FROM rec)
+			ON CONFLICT (game_pk, player_id, role) DO UPDATE SET season = excluded.season, ${updates}
+			RETURNING 1
+		), removed AS (
+			-- Two writes of one game overlap only when a claim's lease lapsed mid-write and another run took the game. The
+			-- later one waits on rec's row lock, but this DELETE scans its statement's snapshot, so it misses a row the
+			-- earlier one inserted after that snapshot (facts' ON CONFLICT still sees the rows both hold). Such a player's
+			-- row outlives this write until the game is next extracted: rare, and it heals.
+			DELETE FROM player_game_facts f WHERE f.game_pk = ${write.gamePk} AND EXISTS (SELECT 1 FROM rec)
+				AND NOT EXISTS (SELECT 1 FROM incoming i WHERE i.player_id = f.player_id AND i.role = f.role)
+			RETURNING 1
+		), unclaimed AS (
+			UPDATE player_facts_games SET claimed_at = NULL WHERE game_pk = ${write.gamePk} AND NOT EXISTS (SELECT 1 FROM rec) RETURNING 1
+		)
+		SELECT (SELECT count(*) FROM rec)::integer AS written, (SELECT count(*) FROM facts)::integer AS facts,
+			(SELECT count(*) FROM removed)::integer AS removed, (SELECT count(*) FROM unclaimed)::integer AS unclaimed`) as unknown as { rows: { written: number }[] };
+		return Number(result.rows[0]?.written ?? 0) > 0;
+	}
+
+	async failGame(gamePk: number, at: string, gameType: string | null): Promise<void>
+	{
+		// `SET` reads the row as it was, so each `game_type IS NULL` is the record's type before this update.
+		await this.db.execute(sql`UPDATE player_facts_games SET tried_at = ${at}, claimed_at = NULL,
+			game_type = COALESCE(game_type, ${gameType}::text),
+			extracted_version = CASE WHEN game_type IS NULL AND ${gameType}::text IS NOT NULL THEN NULL ELSE extracted_version END,
+			extractor_version = CASE WHEN game_type IS NULL AND ${gameType}::text IS NOT NULL THEN NULL ELSE extractor_version END
+			WHERE game_pk = ${gamePk}`);
+	}
+
+	async finishPass(extractorVersion: number, at: string): Promise<void>
+	{
+		await this.db.execute(sql`INSERT INTO player_facts_sweep (id, sweep_date, pass_extractor_version, passes_finished, pass_started_at, rest_until)
+			VALUES (1, NULL, ${extractorVersion}, 1, ${at}, NULL)
+			ON CONFLICT (id) DO UPDATE SET sweep_date = NULL, pass_started_at = excluded.pass_started_at, rest_until = NULL,
+				passes_finished = CASE WHEN player_facts_sweep.pass_extractor_version = excluded.pass_extractor_version THEN player_facts_sweep.passes_finished + 1 ELSE 1 END,
+				pass_extractor_version = excluded.pass_extractor_version`);
+	}
+
+	async gateReading(season: number, leaseAfter: string): Promise<PlayerFactsGateReading>
+	{
+		const { rows } = await this.db.execute(playerFactsGateStatement(season, leaseAfter)) as unknown as { rows: { newest: string | null;
+			claimed: boolean;
+			passes_finished: number | null;
+			pass_extractor_version: number | null; }[]; };
+		const row = rows[0]!;
+		return {
+			newestExtractedAt: row.newest,
+			claimed: row.claimed,
+			passesFinished: Number(row.passes_finished ?? 0),
+			passExtractorVersion: row.pass_extractor_version,
+		};
+	}
+
+	async gameRecord(gamePk: number): Promise<PlayerFactsGameRecord | null>
+	{
+		const { rows } = await this.db.execute(sql`SELECT * FROM player_facts_games WHERE game_pk = ${gamePk}`) as unknown as { rows: Record<string, unknown>[] };
+		const row = rows[0];
+		if (!row) return null;
+		return {
+			gamePk: Number(row.game_pk),
+			season: Number(row.season),
+			officialDate: row.official_date as string,
+			gameType: row.game_type as string | null,
+			homeTeamId: row.home_team_id as number | null,
+			awayTeamId: row.away_team_id as number | null,
+			statusCode: row.status_code as string | null,
+			extractedVersion: row.extracted_version as number | null,
+			extractorVersion: row.extractor_version as number | null,
+			extractedAt: row.extracted_at as string | null,
+			claimedAt: row.claimed_at as string | null,
+			triedAt: row.tried_at as string | null,
+		};
+	}
+
+	async factsOf(gamePk: number): Promise<PlayerGameFacts[]>
+	{
+		const { rows } = await this.db.execute(sql`SELECT * FROM player_game_facts WHERE game_pk = ${gamePk}`) as unknown as { rows: Record<string, unknown>[] };
+		return rows.map(factsFromRow);
+	}
+
+	async sweep(): Promise<PlayerFactsSweep | null>
+	{
+		const { rows } = await this.db.execute(sql`SELECT * FROM player_facts_sweep WHERE id = 1`) as unknown as { rows: Record<string, unknown>[] };
+		const row = rows[0];
+		return row ? {
+			sweepDate: row.sweep_date as string | null,
+			passExtractorVersion: Number(row.pass_extractor_version),
+			passesFinished: Number(row.passes_finished),
+			passStartedAt: row.pass_started_at as string,
+			restUntil: row.rest_until as string | null,
+		} : null;
 	}
 }
