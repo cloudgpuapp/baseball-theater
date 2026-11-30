@@ -13,7 +13,8 @@
  * (scripts/review-debt.sh, scripts/parity-debt.sh, through `cli.ts ledger-base` /
  * `done-since`), the review gate hook (scripts/review-gate.sh, through `cli.ts
  * review-blocked`), the run records (runs.ts: `concurrency`, `check-end`, `fragment` and `turn-caps`,
- * which `scripts/audit.sh run` and review-debt.sh call, S158), and the generated index docs/v3/audit.jsonl (one JSON object per entry,
+ * which `scripts/audit.sh run` and review-debt.sh call, S158), the shadow gate's trial report (verify-shadow.ts `report`, S226,
+ * from the entries' `Shadow gate` rows), and the generated index docs/v3/audit.jsonl (one JSON object per entry,
  * for tools and agents that want an entry's kind, story, verdict or line without reading a
  * ~1.5 MB Markdown file).
  *
@@ -28,6 +29,7 @@ import {
 import {
 	basename, dirname, join, relative,
 } from "node:path";
+import { parseShadowRows, type ShadowResult } from "./shadow-result.ts";
 
 /**
  * The SHA-256 of the frozen docs/v3/AUDIT.md (S156): nothing is appended to it any more, every new
@@ -131,6 +133,12 @@ export interface LedgerEntry
 	 * after that run's entry was written, which runs.ts runRecordOf reads back to mark that run not clean.
 	 */
 	lateTripwireRuns?: string[];
+	/**
+	 * The shadow gate's results an entry records (S226 AC 4): a story completion's `| Shadow gate |` rows (its gates'
+	 * results from the worktree's shadow log) or a run entry's (the run's `shadow` events), read by verify-shadow.ts
+	 * `report`. Absent when the entry has none.
+	 */
+	shadowGates?: ShadowResult[];
 	/**
 	 * Turn-cap hits (S158 AC 7): a run entry's `| Turn-cap hits |` row, or a backlog review's
 	 * `| Turn-cap hits read |` row, the hits that review read and so clears.
@@ -391,6 +399,12 @@ export function parseFragment(text: string, file: string): LedgerEntry
 	if (entry.kind === "review")
 	{
 		entry.turnCaps = parseHits(row("Turn-cap hits read"));
+	}
+	// The shadow gate's rows (S226), from the entry's own table: never from a text record's body or a grader's output.
+	const shadowGates = parseShadowRows(text.split(/<!-- bt-body:begin -->|<details>/)[0]!);
+	if (shadowGates.length > 0)
+	{
+		entry.shadowGates = shadowGates;
 	}
 	// An item's issue (S164): the `Issue: #<n>` line in the entry's header, before a text record's body
 	// or a completion's grader output (`<details>`), either of which may quote such a line.

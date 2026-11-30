@@ -1,7 +1,8 @@
 /**
  * What `pnpm verify` runs for the change in front of it (ADR-030 rule 7, S168). One implementation,
- * read by scripts/verify.sh and by the law tests that prove the narrowing (scripts/laws/
- * build-graph.test.ts).
+ * read by scripts/verify.sh, by the law tests that prove the narrowing (scripts/laws/
+ * build-graph.test.ts), and by the precise gate (verify-shadow.ts, S226), whose lint and type checks
+ * are this plan's; its {@link readUnits} is also the commit hook's reading of the workspace (test-selection.ts).
  *
  * The change is every file that differs from the merge base with the base branch (`stage`, or
  * BT_VERIFY_BASE when CI or a test names another): committed, uncommitted and untracked alike, the
@@ -31,11 +32,16 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parse as parseYaml } from "yaml";
 
-/** A workspace unit: its package name and directory relative to the root. */
+/**
+ * A workspace unit: its package name and directory relative to the root, and (from {@link readUnits}) the
+ * workspace units it depends on by package name, its `dependencies` and `devDependencies` whose version is a
+ * `workspace:` one: the edges the commit hook and the precise gate follow to a unit's dependents (test-selection.ts).
+ */
 export interface Unit
 {
 	name: string;
 	dir: string;
+	deps?: string[];
 }
 
 /** turbo.json's tasks and global dependencies, comments stripped. */
@@ -54,18 +60,32 @@ export function readTurbo(root: string): TurboConfig
 	return JSON.parse(text) as TurboConfig;
 }
 
-/** The workspace units, from pnpm-workspace.yaml's globs (a trailing `/*` expands one level). */
+/**
+ * The workspace units, from pnpm-workspace.yaml's globs (a trailing `/*` expands one level, in name order, so the
+ * list is the same on every file system), each with its workspace dependencies from its own manifest: the one
+ * reading of the workspace graph the narrowing, the commit hook and the precise gate share (S226).
+ */
 export function readUnits(root: string): Unit[]
 {
 	const globs = (parseYaml(readFileSync(join(root, "pnpm-workspace.yaml"), "utf8")) as { packages: string[] }).packages;
 	const dirs = globs.flatMap((g) => g.endsWith("/*") ? readdirSync(join(root, g.slice(0, -2)), {
 		withFileTypes: true,
-	}).filter((d) => d.isDirectory()).map((d) => `${g.slice(0, -2)}/${d.name}`) : [g]);
+	}).filter((d) => d.isDirectory()).map((d) => `${g.slice(0, -2)}/${d.name}`).sort() : [g]);
 	return dirs.filter((d) => existsSync(join(root, d, "package.json")))
-		.map((dir) => ({
-			name: (JSON.parse(readFileSync(join(root, dir, "package.json"), "utf8")) as { name: string }).name,
-			dir,
-		}));
+		.map((dir) =>
+		{
+			const pkg = JSON.parse(readFileSync(join(root, dir, "package.json"), "utf8")) as { name: string;
+				dependencies?: Record<string, string>;
+				devDependencies?: Record<string, string> };
+			return {
+				name: pkg.name,
+				dir,
+				deps: Object.entries({
+					...pkg.dependencies,
+					...pkg.devDependencies,
+				}).filter(([, v]) => v.startsWith("workspace:")).map(([n]) => n),
+			};
+		});
 }
 
 /** The nearest unit a repository path lies in, or undefined. */

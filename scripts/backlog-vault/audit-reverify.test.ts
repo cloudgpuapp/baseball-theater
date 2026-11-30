@@ -250,7 +250,7 @@ describe("ship-time snapshots (S164 AC 5)", () =>
 	/** Adds the text-record tooling to the throwaway repository (with this checkout's node_modules, for yaml). */
 	function withRecords(): void
 	{
-		for (const f of ["backlog-vault/text-records.ts", "backlog-vault/ledger.ts", "backlog-vault/run-directly.ts"]) copyFileSync(join(SCRIPTS, f), join(mkdirOf(`scripts/${f}`), f.split("/").pop()!));
+		for (const f of ["backlog-vault/text-records.ts", "backlog-vault/ledger.ts", "backlog-vault/shadow-result.ts", "backlog-vault/run-directly.ts"]) copyFileSync(join(SCRIPTS, f), join(mkdirOf(`scripts/${f}`), f.split("/").pop()!));
 		spawnSync("ln", ["-s", join(SCRIPTS, "../node_modules"), join(repo, "node_modules")]);
 	}
 

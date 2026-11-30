@@ -62,6 +62,7 @@
  *   node scripts/backlog-vault/claims.ts run event review-start --review backlog|parity [--reason "<focus>"] [--base <sha>]
  *   node scripts/backlog-vault/claims.ts run event tripwire --kind red-stage|revert|escape --ref <run, pull request or issue> [--run <earlier run id>]
  *   node scripts/backlog-vault/claims.ts run event clean-verdict --verdict clean|not-clean --reason "<text>"
+ *   node scripts/backlog-vault/claims.ts run event shadow <ID> --result <json>   (S226: scripts/verify.sh's shadow run logs it, verify-shadow.ts)
  *   node scripts/backlog-vault/claims.ts run end <run id> [--abandoned]
  *       the run journal, `.run/run.json` (S158 AC 1; see {@link RunJournal}): `start` opens one (exit 1 naming
  *       the run when one is open), `--resume` keeps it and logs `run-resume`; `event` appends one event
@@ -117,6 +118,7 @@ import type { TextRecord } from "./text-records.ts";
 import { fragmentsDir, readRecords } from "./text-records.ts";
 import { ITEM_ID } from "./in-flight.ts";
 import { isTriage, TRIAGE_LABEL } from "./triage.ts";
+import { parseShadowResult, type ShadowResult } from "./shadow-result.ts";
 
 /** One in-flight item's claim, as stored in `.run/claims/<ID>.json`. */
 export interface Claim
@@ -260,11 +262,17 @@ export interface RunEvent
 	ci?: "read" | "not-read" | "not-settled";
 	/** A `stage-ci` record's count of the `stage` CI runs it read (S281). */
 	runsRead?: number;
+	/** A `shadow` event's result (S226): one finishing gate's precise and full runs, and whether they disagreed. */
+	shadow?: ShadowResult;
 	at: string;
 }
 
-/** The item events `run event` takes, each needing an item ID (run-backlog steps 2–5 say where each is logged). */
-export const RUN_ITEM_KINDS = ["item-start", "needs-lead", "park", "resume", "held", "pr-open", "ready", "merged", "conflict", "duplicate", "turn-cap", "findings"];
+/**
+ * The item events `run event` takes, each needing an item ID (run-backlog steps 2–5 say where each is logged). `shadow`
+ * (S226) is the one no agent logs by hand: scripts/verify.sh's shadow run logs it after each finishing gate of an item
+ * under `/run-backlog` (verify-shadow.ts), with the gate's result as `--result <json>` (shadow-result.ts).
+ */
+export const RUN_ITEM_KINDS = ["item-start", "needs-lead", "park", "resume", "held", "pr-open", "ready", "merged", "conflict", "duplicate", "turn-cap", "findings", "shadow"];
 /**
  * The run events `run event` takes, which name no item. `run-resume`, `claim` and `claim-refused` are written only by `run start --resume` and `claim`.
  * `plan` (S221) carries `items` instead of an ID: it names several, and naming one is no item event, so it never sets an item's state.
@@ -326,7 +334,8 @@ export function makeRunEvent(kind: string, input: { id?: string;
 	tripwire?: string;
 	ref?: string;
 	run?: string;
-	verdict?: string; }, at: string): RunEvent
+	verdict?: string;
+	result?: string; }, at: string): RunEvent
 {
 	const item = RUN_ITEM_KINDS.includes(kind);
 	const tracker = RUN_REVIEW_KINDS.includes(kind);
@@ -341,6 +350,15 @@ export function makeRunEvent(kind: string, input: { id?: string;
 	if (!item && !tracker && input.id)
 	{
 		throw new RunError(`${kind} is a run event and takes no ID`);
+	}
+	// Only a shadow event carries a gate's result (S226), and it needs one, a record shadow-result.ts reads, for its own item.
+	if (kind !== "shadow" && input.result !== undefined)
+	{
+		throw new RunError(`${kind} takes no --result (only shadow does)`);
+	}
+	if (kind === "shadow")
+	{
+		return shadowEvent(input, at);
 	}
 	// Only a plan names items: on any other kind the list would be dropped silently.
 	if (kind !== "plan" && input.items !== undefined)
@@ -421,6 +439,42 @@ export function makeRunEvent(kind: string, input: { id?: string;
 		...(kind === "findings" ? {
 			count: Number(input.count),
 		} : {}),
+		at,
+	};
+}
+
+/**
+ * A `shadow` event (S226): the finishing gate's shadow result `--result` holds (JSON, a {@link ShadowResult} for this
+ * item), or a {@link RunError}. It takes no other flag.
+ */
+function shadowEvent(input: Parameters<typeof makeRunEvent>[1], at: string): RunEvent
+{
+	if (!ITEM_ID.test(input.id ?? ""))
+	{
+		throw new RunError(`not an item ID: '${input.id}' (S<N>, B<N>, F<N> or V<N>)`);
+	}
+	const others = Object.entries(input).filter(([k, v]) => k !== "id" && k !== "result" && v !== undefined && v !== false);
+	if (others.length > 0)
+	{
+		throw new RunError(`shadow takes only --result (not --${others.map(([k]) => k).join(", --")})`);
+	}
+	let shadow: ShadowResult | undefined;
+	try
+	{
+		shadow = parseShadowResult(JSON.parse(input.result ?? ""));
+	}
+	catch
+	{
+		shadow = undefined;
+	}
+	if (!shadow || shadow.item !== input.id)
+	{
+		throw new RunError(`shadow needs --result <json>, a shadow gate's result for ${input.id} (verify-shadow.ts writes it)`);
+	}
+	return {
+		kind: "shadow",
+		id: input.id,
+		shadow,
 		at,
 	};
 }
@@ -1477,7 +1531,8 @@ function runCommand(root: string, sub: string, rest: string[], values: { n?: str
 	kind?: string;
 	ref?: string;
 	run?: string;
-	verdict?: string; }): number
+	verdict?: string;
+	result?: string; }): number
 {
 	const at = new Date().toISOString();
 	const open = readRunJournal(root);
@@ -1541,6 +1596,7 @@ function runCommand(root: string, sub: string, rest: string[], values: { n?: str
 			ref: values.ref,
 			run: values.run,
 			verdict: values.verdict,
+			result: values.result,
 		}, at);
 		if (!open)
 		{
@@ -1588,7 +1644,7 @@ function runCommand(root: string, sub: string, rest: string[], values: { n?: str
 		return 0;
 	}
 	throw new RunError("usage: claims.ts run start --n <N> --c <C> | run start --resume | run event <kind> [<ID>] [--pr <n>] [--path <p>] [--barrier] [--count <n>] "
-		+ "| run event plan --items <ID>,<ID>… | run event tripwire --kind red-stage|revert|escape --ref <ref> [--run <run id>] | run event clean-verdict --verdict clean|not-clean --reason <text> | run event review-score [<ID>] --review backlog|parity --score <0-10> --threshold <0-10> --reason <text> | run event review-start --review backlog|parity [--reason <focus>] [--base <sha>] | run end <run id>");
+		+ "| run event shadow <ID> --result <json> | run event plan --items <ID>,<ID>… | run event tripwire --kind red-stage|revert|escape --ref <ref> [--run <run id>] | run event clean-verdict --verdict clean|not-clean --reason <text> | run event review-score [<ID>] --review backlog|parity --score <0-10> --threshold <0-10> --reason <text> | run event review-start --review backlog|parity [--reason <focus>] [--base <sha>] | run end <run id>");
 }
 
 function main(argv: string[]): number
@@ -1673,6 +1729,9 @@ function main(argv: string[]): number
 				type: "string",
 			},
 			"verdict": {
+				type: "string",
+			},
+			"result": {
 				type: "string",
 			},
 		},

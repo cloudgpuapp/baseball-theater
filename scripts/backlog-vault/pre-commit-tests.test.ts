@@ -2,7 +2,9 @@
  * The commit hook's choice of tooling suites (S225 AC 7): a suite runs when a staged file lies in its unit
  * or is a file its `test` task declares in turbo.json, so turbo.json is the one list of what each suite
  * reads. Run on the repository's turbo.json (a global dependency every task reads), with the units named
- * as the hook names them, and on a small config of its own for the edges.
+ * as the workspace names them, and on a small config of its own for the edges. Since S226 the choice is
+ * the shared selection's (test-selection.ts selectTests), which reads each unit's workspace dependencies
+ * through verify-plan.ts readUnits; these cases pin that the tooling suites are chosen as S225 chose them.
  */
 import {
 	mkdirSync, mkdtempSync, rmSync, writeFileSync,
@@ -12,33 +14,31 @@ import { join } from "node:path";
 import {
 	describe, expect, it,
 } from "vitest";
+import { selectTests } from "./test-selection.ts";
 import {
-	toolingSuites, toolingSuitesFor, type ToolingSuite,
-} from "./pre-commit-tests.ts";
-import { readTurbo, type TurboConfig } from "./verify-plan.ts";
+	readTurbo, readUnits, type TurboConfig, type Unit,
+} from "./verify-plan.ts";
 
 const ROOT = join(import.meta.dirname, "../..");
-const SUITES: ToolingSuite[] = [
+const UNITS: Unit[] = [
 	{
 		name: "@bt/backlog-vault",
 		dir: "scripts/backlog-vault",
-		config: "vitest.config.ts",
 		deps: [],
 	},
 	{
 		name: "@bt/laws",
 		dir: "scripts/laws",
-		config: "vitest.config.ts",
-		deps: ["scripts/backlog-vault"],
+		deps: ["@bt/backlog-vault"],
 	},
 	{
 		name: "@bt/tools",
 		dir: "tools",
-		config: "vitest.config.js",
 		deps: [],
 	},
 ];
-const picked = (staged: string[], turbo: TurboConfig = readTurbo(ROOT)): string[] => toolingSuitesFor(staged, turbo, SUITES).map((s) => s.name);
+/** The tooling suites the shared selection runs whole for `staged`. */
+const picked = (staged: string[], turbo: TurboConfig = readTurbo(ROOT)): string[] => selectTests(staged, UNITS, turbo).filter((r) => r.mode === "full").map((r) => r.unit.name);
 
 describe("S225 AC 7: the commit hook runs the suites whose task reads a staged file", () =>
 {
@@ -99,7 +99,7 @@ describe("S225 AC 7: the commit hook runs the suites whose task reads a staged f
 	it("S225 AC 7: the hook reads each suite's workspace dependencies from its manifest", () =>
 	{
 		// Manifests of its own in a temporary folder (the real ones of other units are no input of this task),
-		// with a dependency reached only through another, so the closure is followed.
+		// with a dependency reached only through another, so the closure is followed (S226: through readUnits).
 		const root = mkdtempSync(join(tmpdir(), "bt-hook-suites-"));
 		try
 		{
@@ -110,6 +110,7 @@ describe("S225 AC 7: the commit hook runs the suites whose task reads a staged f
 				});
 				writeFileSync(join(root, dir, "package.json"), JSON.stringify(json));
 			};
+			writeFileSync(join(root, "pnpm-workspace.yaml"), "packages:\n    - \"packages/*\"\n    - \"scripts/backlog-vault\"\n    - \"scripts/laws\"\n    - \"tools\"\n");
 			manifest("packages/domain", {
 				name: "@bt/domain",
 			});
@@ -129,11 +130,17 @@ describe("S225 AC 7: the commit hook runs the suites whose task reads a staged f
 			manifest("tools", {
 				name: "@bt/tools",
 			});
-			expect(toolingSuites(root).map((s) => [s.name, s.deps])).toEqual([
-				["@bt/backlog-vault", ["packages/domain"]],
-				["@bt/laws", ["scripts/backlog-vault", "packages/domain"]],
+			const units = readUnits(root);
+			expect(units.map((u) => [u.name, u.deps])).toEqual([
+				["@bt/domain", []],
+				["@bt/backlog-vault", ["@bt/domain"]],
+				["@bt/laws", ["@bt/backlog-vault"]],
 				["@bt/tools", []],
 			]);
+			// A domain change reaches the law tests only through the backlog tool, which depends on domain.
+			expect(selectTests(["packages/domain/src/a.md"], units, {
+				tasks: {},
+			}).map((r) => r.unit.name)).toEqual(["@bt/backlog-vault", "@bt/laws"]);
 		}
 		finally
 		{
