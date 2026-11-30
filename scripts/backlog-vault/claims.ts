@@ -81,6 +81,12 @@
  *       went red, a merged pull request was reverted, an escape) makes it not clean whatever the run judge says, `--run`
  *       naming an earlier run when it was found after that run's entry was written; `clean-verdict` is the run judge's
  *       answer (`.claude/agents/run-judge.md`), logged before `audit.sh run`.
+ *       Two more journal records are never `run event`'s (S281, {@link STAGE_CI_KINDS}): runs.ts `check-end` writes
+ *       `stage-ci-start` as it starts reading `stage`'s CI runs (`gh api`, REST) and `stage-ci` with what the read gave
+ *       (read, not read with the reason, or not settled), logging each red CI run as a `red-stage` tripwire between them;
+ *       runs.ts summarizeRun reads only the newest of the two, so a start with no result after it (a `check-end` killed
+ *       while it waited) records the run not clean. The owner, 2026-11-30, asked whether the end-of-run check should look
+ *       at CI history itself: "Yes, check CI (Recommended)".
  *
  * `claim`, `release` and every journal write run under a lock, the directory `.run/claims.lock` holding the holder's pid, so two
  * claims made at once can't both be admitted against an empty in-flight set. A command that can't take it
@@ -98,7 +104,7 @@ import {
 	existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync,
 } from "node:fs";
 import {
-	dirname, join, resolve,
+	basename, dirname, join, resolve,
 } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isRunDirectly } from "./run-directly.ts";
@@ -243,6 +249,14 @@ export interface RunEvent
 	run?: string;
 	/** A `clean-verdict`'s answer, the run judge's (`reason` holds its reason). */
 	verdict?: "clean" | "not-clean";
+	/**
+	 * A `stage-ci` record's result (S281, written by runs.ts check-end): `read` when every `stage` CI run since the run started
+	 * was read and had settled, `not-read` when it could not be read (`reason` says why: offline, unauthenticated, a non-2xx
+	 * answer), `not-settled` when a run was still in progress, or the head commit's run never appeared, at the wait's limit.
+	 */
+	ci?: "read" | "not-read" | "not-settled";
+	/** A `stage-ci` record's count of the `stage` CI runs it read (S281). */
+	runsRead?: number;
 	at: string;
 }
 
@@ -260,6 +274,12 @@ export const RUN_KINDS = ["gate-open", "gate-close", "interrupted", "plan", "tri
  */
 export const TRIPWIRE_KINDS = ["red-stage", "revert", "escape"] as const;
 export type Tripwire = typeof TRIPWIRE_KINDS[number];
+/**
+ * The journal records of a run's end check reading `stage`'s CI (S281): `stage-ci-start` as runs.ts `check-end` starts
+ * reading, `stage-ci` with the result ({@link RunEvent.ci}). Only `check-end` writes them, never `run event` (whose
+ * unknown-kind refusal keeps them out), so a hand-written record can't make an unread history look read.
+ */
+export const STAGE_CI_KINDS = ["stage-ci-start", "stage-ci"];
 /**
  * The review tracker's events (run-backlog step 2, "Reviews inside a run"; owner, 2026-11-24: "a super light agent
  * simply tracks how important each review type is over the lifetime of the run"). The ID is optional: a score
@@ -585,15 +605,18 @@ export function isInterrupted(journal: RunJournal): boolean
 	return last?.kind === "interrupted";
 }
 
-/** Write the journal through a temp file and a rename, so a crash never leaves half a journal. Hold the claims lock. */
-export function writeRunJournal(root: string, journal: RunJournal): void
+/**
+ * Write the journal through a temp file and a rename, so a crash never leaves half a journal. Hold the claims lock. `path`
+ * is the open run's journal unless given: runs.ts `check-end` (S281) writes its CI records to the journal it was given.
+ */
+export function writeRunJournal(root: string, journal: RunJournal, path = runJournalPath(root)): void
 {
-	mkdirSync(runDir(root), {
+	mkdirSync(dirname(path), {
 		recursive: true,
 	});
-	const tmp = join(runDir(root), `.run.json.${process.pid}.tmp`);
+	const tmp = join(dirname(path), `.${basename(path)}.${process.pid}.tmp`);
 	writeFileSync(tmp, `${JSON.stringify(journal, null, "\t")}\n`);
-	renameSync(tmp, runJournalPath(root));
+	renameSync(tmp, path);
 }
 
 /** Append `event` to the open run's journal; false (nothing written) when no run is open. Hold the claims lock. */
