@@ -60,16 +60,34 @@ run_tagged() {
 
 # --- Check 1: AC 1: the law is written down ---
 story_own_diff S262 "$BASE" -U0 -- "$LAWS" >"$TMP/laws.diff"
+# LAWS.md as the story's own diff ends: at its shipping commit once it has one (a fix round's gate, run before the new
+# completion entry is committed, still proves that commit), else the working tree.
+TIP="$(story_tip S262)"
+if [ -n "$TIP" ]; then git show "$TIP:$LAWS" >"$TMP/laws.md"; else cp "$LAWS" "$TMP/laws.md"; fi
 added="$(grep -E '^\+' "$TMP/laws.diff" | grep -v '^+++')"
 removed="$(grep -E '^-' "$TMP/laws.diff" | grep -v '^---')"
-row="$(grep -E '^\| L19 \|' "$LAWS")"
+row="$(grep -E '^\| L19 \|' "$TMP/laws.md")"
 if [ -z "$row" ]; then
 	bad 1 "$LAWS has no L19 row"
 else
-	[ "$(grep -cE '^\| L19 \|' "$LAWS")" = "1" ] || bad 1 "$LAWS has more than one L19 row"
-	[ "$(printf '%s\n' "$added" | grep -c .)" = "1" ] && [ "$added" = "+$row" ] || bad 1 "the story's own diff of $LAWS adds more than the one L19 row"
-	[ -z "$removed" ] || bad 1 "the story's own diff of $LAWS removes or changes a line: $(head -1 <<<"$removed")"
-	prev="$(grep -B1 -E '^\| L19 \|' "$LAWS" | head -1)"
+	[ "$(grep -cE '^\| L19 \|' "$TMP/laws.md")" = "1" ] || bad 1 "$LAWS has more than one L19 row"
+	# The own diff is each own commit's diff in turn (then the working tree's), so a later commit rewording the row shows
+	# as -old +new after the first +old. Net of that, exactly the one current L19 row is added, and every line removed is
+	# one the story itself added earlier: no line the base held is removed or changed.
+	net="$(node -e '
+		const [added, removed] = [process.argv[1], process.argv[2]].map((t) => t.split("\n").filter(Boolean).map((l) => l.slice(1)));
+		const left = [...added];
+		for (const line of removed)
+		{
+			const at = left.indexOf(line);
+			if (at < 0) { console.log("REMOVED " + line); continue; }
+			left.splice(at, 1);
+		}
+		for (const line of left) console.log("ADDED " + line);
+	' "$added" "$removed")"
+	[ "$(grep -c '^ADDED ' <<<"$net")" = "1" ] && [ "$(grep '^ADDED ' <<<"$net")" = "ADDED $row" ] || bad 1 "the story's own diff of $LAWS adds more than the one L19 row"
+	grep -q '^REMOVED ' <<<"$net" && bad 1 "the story's own diff of $LAWS removes or changes a line: $(grep -m1 '^REMOVED ' <<<"$net" | cut -c9-)"
+	prev="$(grep -B1 -E '^\| L19 \|' "$TMP/laws.md" | head -1)"
 	grep -qE '^\| L18 \|' <<<"$prev" || bad 1 "L19 does not come right after L18"
 	IFS='|' read -r _ id law source enforced step status _ <<<"$row"
 	for w in withBtUserAgent BT_USER_AGENT 401 403 451 retried rerouted; do grep -qF "$w" <<<"$law" || bad 1 "L19's law does not say '$w'"; done
@@ -159,7 +177,14 @@ fi
 if [ -f "$LAW_TEST" ]; then
 	grep -qE 'REFUSAL_STATUSES' "$LAW_TEST" || bad 3 "the law test does not drive REFUSAL_STATUSES"
 	grep -qE '\b429\b' "$LAW_TEST" || bad 3 "the law test has no 429 control row"
-	grep -qE 'it\.fails\(|\.toThrow' "$LAW_TEST" || bad 3 "the law test has no control showing the check fails on a retry"
+	# The retry control specifically (not any toThrow, which the recorder's rejects.toThrow would satisfy): a passing test
+	# named for a fetch that retries a 403, whose body asserts the check throws on it (or an it.fails of that name).
+	grep -qE 'expect\(\(\) => expectNoRetry\([^;]*"retrying 403"\)\)\.toThrow\(|it\.fails\("[^"]*retries a 403' "$LAW_TEST" || bad 3 "the law test has no control asserting the check fails on a fetch that retries a 403"
+	[ -s "$TMP/r.json" ] && node -e '
+		const r = require(process.argv[1]);
+		const hit = r.testResults.flatMap((f) => f.assertionResults).filter((a) => /control: the check fails on a fetch that retries a 403/.test(a.title));
+		process.exit(hit.length === 1 && hit[0].status === "passed" ? 0 : 1);
+	' "$TMP/r.json" || bad 3 "no passing 'control: the check fails on a fetch that retries a 403' test ran"
 	for w in PoliteFetch HttpMlbStatsClient recordEndpoints recordSearch; do grep -qF "$w" "$LAW_TEST" || bad 3 "the law test does not drive $w"; done
 fi
 
