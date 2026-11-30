@@ -61,6 +61,8 @@ export default defineConfig({
 				// folded in): lines 98.04, functions 97.09, statements 98.04.
 				// Measured 2026-11-28 by S260 (the extras' after-write asks, the late-asks mark, the extras repair pass): lines
 				// 98.19, functions 97.5, branches 94.74, statements 98.19; no floor rises a whole percent, so all four stay.
+				// Measured 2026-11-30 by S262 (law L19's test, S254's request table shared under src/test/): lines 98.23,
+				// functions 97.82, branches 94.9, statements 98.23; again no floor rises a whole percent, so all four stay.
 				lines: 98,
 				functions: 97,
 				// Raised 2026-10-29 by S87 (deletion cookie and cookie-law tests): branches 87.18.
