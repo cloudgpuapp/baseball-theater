@@ -13,13 +13,26 @@
  * and at desktop the right column's width, since the frame's room is 768px beside the nav rail and the capture's
  * 960px (the left column stays 326px).
  */
-import { test } from "@playwright/test";
+import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
 import {
 	capture, hideDevControls, stubLiveGame,
 } from "./helpers.js";
 
-/** The Live room with both cards drawn, the headshots loaded and the fonts settled. */
+/**
+ * Asserts the state the frames draw: the chart heading the left column (not a mobile remount, which draws none)
+ * and the newest pitch, 5, open.
+ */
+async function expectFrameState(page: Page): Promise<void>
+{
+	await expect(page.getByTestId("pitch-view")).toHaveAttribute("data-layout", "split");
+	await expect(page.locator("[data-testid=pitch-view-left] > :first-child")).toHaveAttribute("data-testid", "win-probability");
+	await expect(page.getByTestId("pitch-row").filter({
+		hasText: /^5 · /,
+	}).and(page.locator("[data-expanded=true]"))).toBeVisible();
+}
+
+/** The Live room with both cards drawn, the newest pitch open, the headshots loaded and the fonts settled. */
 async function live(page: Page): Promise<void>
 {
 	await stubLiveGame(page);
@@ -33,6 +46,7 @@ async function live(page: Page): Promise<void>
 		await document.fonts.ready;
 	});
 	await hideDevControls(page);
+	await expectFrameState(page);
 }
 
 for (const pairing of ["medium", "desktop"] as const)
@@ -41,6 +55,11 @@ for (const pairing of ["medium", "desktop"] as const)
 	{
 		test.skip(testInfo.project.name !== pairing, `live-newpitch-${pairing} is drawn at another pairing`);
 		await live(page);
-		await capture(page, testInfo, `live-newpitch-${pairing}`);
+		// A full-page shot taller than the window lays the page out at 1 x 1 for a moment, the mobile pairing, which
+		// remounts the pitch view and draws no chart; a window as tall as the page avoids it (`withWindowFitToPage`).
+		await capture(page, testInfo, `live-newpitch-${pairing}`, {
+			fitWindowToPage: true,
+		});
+		await expectFrameState(page);
 	});
 }

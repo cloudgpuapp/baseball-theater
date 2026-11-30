@@ -102,6 +102,8 @@ export function LiveRoom({ game, variant }: { game: GamePayload;
 				pitch,
 			});
 	const split = variant !== "mobile";
+	const series = winProbabilitySeries(game);
+	const chart = split && series.currentPercent != null ? <WinProbabilityCard series={series} home={game.teams.home.abbreviation} scoresHidden={scoresHidden} /> : undefined;
 	const view = (
 		<PitchView
 			plays={game.plays}
@@ -112,7 +114,7 @@ export function LiveRoom({ game, variant }: { game: GamePayload;
 			headshots
 			arrivals={arrivals}
 			scoresHidden={scoresHidden}
-			winProbability={split && winProbabilitySeries(game).currentPercent != null ? <WinProbabilityCard game={game} scoresHidden={scoresHidden} /> : undefined}
+			winProbability={chart}
 			liveStatus={split ? status : undefined}
 		/>
 	);

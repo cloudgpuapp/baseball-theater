@@ -1,23 +1,27 @@
-import { winProbabilitySeries } from "@bt/domain";
+import type { WinProbabilitySeries } from "@bt/domain";
 import {
 	Box, Group, Paper, Text,
 } from "@mantine/core";
-import type { GamePayload } from "../../api/game.js";
 import { HiddenValue } from "../HiddenValue.js";
 import { WinProbabilityLine, winProbabilityX } from "./WinProbabilityLine.js";
 
 /** The line's drawing box, in percent of the plot each way: the SVG stretches it to the plot (`fill`). */
 const SPAN = 100;
 
-/** Where an inning label sits on its x (percent across): pulled inward at either edge so the card doesn't cut it. */
-function labelShift(percent: number): string
+/**
+ * Where an inning label sits on its x (percent across): pulled inward within 3% of either edge so the card doesn't
+ * cut it (left-aligned below 3%, right-aligned above 97%), centred on its x otherwise.
+ */
+// eslint-disable-next-line react-refresh/only-export-components -- exported only for its unit test; Fast Refresh just reloads this module
+export function labelShift(percent: number): string
 {
 	return percent < 3 ? "0" : percent > 97 ? "-100%" : "-50%";
 }
 
 /**
  * The Live room's Win probability card (S106; game-rooms A9's chart slot, S268): the home team's chance of
- * winning after each at-bat (`winProbabilitySeries`, S93's play metrics), drawn through `WinProbabilityLine`, the
+ * winning after each at-bat (`series`, `winProbabilitySeries` of S93's play metrics, which the Live room computes
+ * once to decide whether to place the card at all; `home` is the home team's abbreviation), drawn through `WinProbabilityLine`, the
  * line the scoreboard's Win Probability slot shares (S108) — the line with the area under it and a dashed 50%
  * line, the current value at the top right and the innings along the bottom. The pitch view places it at the top
  * of its left column at medium and desktop (`PitchView`'s `winProbability` slot), beside the status card, at the
@@ -31,10 +35,12 @@ function labelShift(percent: number): string
  * line would give the score away. A game with no play metrics has no card (`null`); the Live room then leaves the
  * slot empty (A9-Q13).
  */
-export function WinProbabilityCard({ game, scoresHidden }: { game: GamePayload;
+export function WinProbabilityCard({
+	series, home, scoresHidden,
+}: { series: WinProbabilitySeries;
+	home: string;
 	scoresHidden: boolean; })
 {
-	const series = winProbabilitySeries(game);
 	if (series.currentPercent == null) return null;
 	const count = series.points.length;
 	// Each inning's label sits under its first at-bat.
@@ -59,7 +65,7 @@ export function WinProbabilityCard({ game, scoresHidden }: { game: GamePayload;
 			}}
 		>
 			<Group justify="space-between" wrap="nowrap" gap={8}>
-				<Text fz={11} fw={700} tt="uppercase">Win probability ({game.teams.home.abbreviation})</Text>
+				<Text fz={11} fw={700} tt="uppercase">Win probability ({home})</Text>
 				<Text fz={12} fw={700} c="var(--bt-accent)" data-testid="win-probability-value">
 					{scoresHidden ? <HiddenValue kind="score" /> : `${series.currentPercent}%`}
 				</Text>

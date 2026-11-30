@@ -28,6 +28,7 @@ import { createQueryClient } from "../../api/queryClient.js";
 import type { LayoutVariant } from "../../layout/variant.js";
 import { GamePage } from "../../pages/GamePage.js";
 import { hydrateSettings, resetSettings } from "../../settings/store.js";
+import { labelShift } from "./WinProbabilityCard.js";
 import { WinProbabilityLine } from "./WinProbabilityLine.js";
 import { jsonResponse } from "../../test/jsonResponse.js";
 
@@ -169,6 +170,28 @@ describe("the Live room's Win probability card (S106)", () =>
 		expect(innings.map((label) => label.textContent)).toEqual(["1", "2", "3"]);
 		expect(innings[2]!.style.left).toBe("100%");
 		expect(innings[2]!.style.transform).toBe("translateX(-100%)");
+	});
+
+	it("S268 AC 3: an inning label within 3% of either edge is pulled inward; at 3% and 97% it is centred", () =>
+	{
+		expect(labelShift(0)).toBe("0");
+		expect(labelShift(2.99)).toBe("0");
+		expect(labelShift(3)).toBe("-50%");
+		expect(labelShift(50)).toBe("-50%");
+		expect(labelShift(97)).toBe("-50%");
+		expect(labelShift(97.01)).toBe("-100%");
+		expect(labelShift(100)).toBe("-100%");
+	});
+
+	it("S268 AC 3: a single-point series draws its one point and its inning label in the middle", async () =>
+	{
+		const panel = await livePanel(liveGame(1), "medium");
+		const card = within(panel).getByTestId("win-probability");
+		expect(within(card).getByTestId("win-probability-line").getAttribute("data-points")).toBe("1");
+		const [only, ...rest] = within(card).getAllByTestId("win-probability-inning");
+		expect(rest).toHaveLength(0);
+		expect(only!.style.left).toBe("50%");
+		expect(only!.style.transform).toBe("translateX(-50%)");
 	});
 
 	it("S268 AC 3: the scoreboard slot's line keeps its own drawing box: no fill, its shape kept", () =>
