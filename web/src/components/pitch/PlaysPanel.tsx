@@ -1,13 +1,13 @@
-import type { AtBat } from "@bt/domain";
+import type { AtBat, TimelineRow } from "@bt/domain";
 import {
-	defaultPlaysInning, halfInningLabel, inningHalves, linescoreCells, ordinal, scoreAfterLabel, scoringPlays, atBatOfPlay, highlightTitle, videosByAtBat,
+	defaultPlaysInning, halfInningLabel, halfInningTeamLabel, inningHalves, linescoreCells, ordinal, playRows, rowScore, runsOnRow, scoreAfterLabel, scoringRowsByHalfInning,
+	atBatOfPlay, highlightTitle, videosByAtBat,
 } from "@bt/domain";
 import {
-	Accordion, ActionIcon, Badge, Box, Group, Stack, Text, Tooltip, UnstyledButton,
+	Accordion, ActionIcon, Box, Group, Stack, Text, Tooltip, UnstyledButton,
 } from "@mantine/core";
 import { useReducedMotion } from "@mantine/hooks";
 import { IconPlayerPlayFilled } from "@tabler/icons-react";
-import type { ReactNode } from "react";
 import {
 	Fragment, useEffect, useRef, useState,
 } from "react";
@@ -18,7 +18,6 @@ import { bottomBar } from "../../layout/bottomBar.js";
 import type { LayoutVariant } from "../../layout/variant.js";
 import { useScoresHidden } from "../../settings/useScoresHidden.js";
 import { HiddenValue } from "../HiddenValue.js";
-import { shortPlayerName } from "../game/format.js";
 import { Linescore } from "../game/Linescore.js";
 import { useOpenClip } from "../videos/openClip.js";
 import { PlayerHost } from "../videos/PlayerHost.js";
@@ -27,81 +26,114 @@ import { videoPlayLink } from "../videos/playLink.js";
 import { AtBatViewer } from "./AtBatViewer.js";
 import { SectionHeading } from "../SectionHeading.js";
 
-/**
- * An open at-bat's header: the matchup, inning and final count, what happened, and the
- * result — in place of the one-line label, rather than repeating it in a box below
- * (owner, 2026-10-29: "When expanded, can the accordion header show the data that's in
- * this box instead of having both the header and the box?").
- */
-function OpenHeader({ atBat }: { atBat: AtBat })
+/** `1 pitch` / `4 pitches`, `1 out` / `0 outs`, `1 run` / `3 runs`: a count and its noun, singular at one. */
+function counted(n: number, one: string, many: string): string
 {
+	return `${n} ${n === 1 ? one : many}`;
+}
+
+/**
+ * A row's accordion value, unique in the room so each row opens on its own: an at-bat's is its
+ * `atBatIndex` (what a play link, S97, opens), an action's names its at-bat and its own index, so an
+ * action row never shares its at-bat's value and the two never open together (S203 AC 4).
+ */
+function rowValue(row: TimelineRow): string
+{
+	return row.kind === "action" ? `action-${row.atBat.about.atBatIndex}-${row.action.index}` : String(row.atBat.about.atBatIndex);
+}
+
+/** A row's element id: `at-bat-<atBatIndex>` for an at-bat (a play link scrolls to it), `play-action-…` for an action. */
+function rowId(row: TimelineRow): string
+{
+	return row.kind === "action" ? `play-${rowValue(row)}` : `at-bat-${rowValue(row)}`;
+}
+
+/** MLB's description of the row's play (an action's own, or the at-bat's result's); empty while an at-bat is in progress. */
+function rowDescription(row: TimelineRow): string
+{
+	return row.kind === "action" ? row.action.description : row.atBat.result.description;
+}
+
+/**
+ * The row control's accessible name, whatever the row shows: the half, then the batter and result for an
+ * at-bat, or the action and whose at-bat it interrupted. The visible row drops the half's tag (A9 repeals
+ * it), so the name keeps it for a screen reader moving through Runs.
+ */
+function rowLabel(row: TimelineRow): string
+{
+	const tag = halfInningLabel(row.atBat.about);
+	const batter = row.atBat.matchup.batter.fullName;
+	if (row.kind === "action") return `${tag} · ${row.action.event} during ${batter}'s at-bat`;
+	// An at-bat still in progress has no event yet: its name ends with the batter, not a dangling " — ".
+	return row.atBat.result.event ? `${tag} · ${batter} — ${row.atBat.result.event}` : `${tag} · ${batter}`;
+}
+
+/**
+ * The play row (game-rooms A9, ## Rules, **The play row**; S203), one for the inning view and Runs,
+ * closed or open, at-bat or action: MLB's event as the title (`Home Run`, `Wild Pitch`) and MLB's
+ * description in full under it, shown before the row is opened (owner, 2026-11-23: "it says like double
+ * as the title, and then Ryan McMahon doubles 12 on a sharp line drive to right fielder Dominic
+ * Canzone."). On its right, before the chevron (owner, 2026-11-29: "Right side of the row
+ * (Recommended)"): the pitcher in full, then the pitch count and outs (an action has no pitch count of
+ * its own, and no outs when MLB sent none), then the score after it, with the runs it scored before the
+ * score when it scored any (`3 runs · NYY 5–3`; "Show it (Recommended)"). With Hide Scores on, the runs
+ * and the score are one "–" (A9 ## Rules, **Hide Scores**); the description stays. Names are never
+ * shortened in code: the pitcher's truncates with CSS when the row is out of room ("the names being
+ * shortened on these plays should only happen if if there's not enough room"). The open at-bat's cards
+ * name the batter and pitcher, so the open row is this same row (A9's `play-row` `State=Expanded`).
+ */
+function PlayRow({
+	row, runs, scoresHidden, away, home, descriptionId,
+}: { row: TimelineRow;
+	/**
+	 * The description line's id, which the row's control names in `aria-describedby`: `description-<row id>`,
+	 * so it never starts `at-bat-`, the prefix the room's tests and specs find rows by.
+	 */
+	descriptionId: string;
+	/** The row's `runsOnRow` in the game's timeline. */
+	runs: number | null;
+	scoresHidden: boolean;
+	away: string;
+	home: string; })
+{
+	const { atBat } = row;
+	const action = row.kind === "action" ? row.action : null;
+	const outs = action ? action.outs : atBat.count.outs;
+	const counts = [action ? null : counted(atBat.pitches.length, "pitch", "pitches"), outs === null ? null : counted(outs, "out", "outs")].filter((part) => part !== null).join(" · ");
+	const score = [runs !== null && runs > 0 ? counted(runs, "run", "runs") : null, scoreAfterLabel(rowScore(row), away, home)].filter((part) => part !== null).join(" · ");
 	return (
-		<Stack gap={4} align="flex-start">
-			<Text fw={700}>
-				{atBat.matchup.batter.fullName} vs {atBat.matchup.pitcher.fullName}
-			</Text>
-			<Text size="sm" c="dimmed">
-				{atBat.about.halfInning === "top" ? "Top" : "Bottom"} {atBat.about.inning} ·{" "}
-				{atBat.count.balls}-{atBat.count.strikes}, {atBat.count.outs} out
-				{atBat.count.outs === 1 ? "" : "s"}
-			</Text>
-			<Text>{atBat.result.description}</Text>
-			{/* Under the text, not beside it, so a long result isn't clipped by the chevron. */}
-			<Badge color={atBat.result.isOut ? "gray" : "teal"} variant="light" style={{
-				flexShrink: 0,
+		<Group gap={12} wrap="nowrap" align="flex-start" justify="space-between">
+			<Stack gap={2} style={{
+				flex: 1,
+				minWidth: 0,
 			}}>
-				{atBat.result.event}
-			</Badge>
-		</Stack>
+				{/* An at-bat still in progress has no event yet (MLB sends it with the result): its batter, in full, stands in. */}
+				<Text fz={15} fw={600}>{action ? action.event : atBat.result.event || atBat.matchup.batter.fullName}</Text>
+				{/* None yet while an at-bat is in progress: no empty line is drawn. */}
+				{rowDescription(row) ? <Text fz={13} id={descriptionId}>{rowDescription(row)}</Text> : null}
+			</Stack>
+			<Stack gap={0} align="flex-end" ta="right" data-testid="play-row-details" style={{
+				flexShrink: 0,
+				maxWidth: "40%",
+			}}>
+				<Text fz={12} c="var(--bt-accent)" truncate="end" maw="100%">{atBat.matchup.pitcher.fullName}</Text>
+				{counts ? <Text fz={12} c="var(--bt-accent)">{counts}</Text> : null}
+				{scoresHidden ? (
+					<Text fz={12} fw={700}><HiddenValue kind="score" /></Text>
+				) : score ? <Text fz={12} fw={700}>{score}</Text> : null}
+			</Stack>
+		</Group>
 	);
 }
 
-/** `Top 3` / `Bot 7`: a scoring play's inning tag (`plays-scoring-mobile`), the domain's one half-inning label (S145). */
-function inningTag(atBat: AtBat): string
-{
-	return halfInningLabel(atBat.about);
-}
-
-/** The control's accessible name: half, inning, batter and result, whatever the row shows. */
-function atBatLabel(atBat: AtBat): string
-{
-	return `${inningTag(atBat)} · ${atBat.matchup.batter.fullName} — ${atBat.result.event}`;
-}
-
 /**
- * What a collapsed row's second line ends with: the outs after it, or the score after a
- * scoring play — masked with Hide Scores on (S75).
+ * One labeled run of rows in the accordion: an inning's half under its uppercase header (`TOP 5TH ·
+ * NYY`), or a Runs half-inning under its team header (`Top 3 · New York Yankees`, A9).
  */
-type RowEnd = (atBat: AtBat) => ReactNode;
-
-/**
- * A collapsed at-bat row as the frames draw it: `A. Judge — Flyout` over `vs K. Jansen ·
- * 4 pitches · 1 out`; a scoring play leads with its inning tag and ends with the score.
- */
-function ClosedRow({
-	atBat, tagged, end,
-}: { atBat: AtBat;
-	tagged: boolean;
-	end: RowEnd; })
-{
-	const meta = [`vs ${shortPlayerName(atBat.matchup.pitcher.fullName)}`, `${atBat.pitches.length} pitch${atBat.pitches.length === 1 ? "" : "es"}`, end(atBat)].filter((part) => part !== null && part !== "");
-	return (
-		<Stack gap={2}>
-			<Text fz={15} fw={600}>
-				{tagged ? `${inningTag(atBat)} · ` : ""}
-				{shortPlayerName(atBat.matchup.batter.fullName)} — {atBat.result.event}
-			</Text>
-			<Text fz={12} c="var(--bt-accent)">
-				{meta.map((part, i) => <Fragment key={i}>{i > 0 ? " · " : ""}{part}</Fragment>)}
-			</Text>
-		</Stack>
-	);
-}
-
-/** One labeled run of rows in the accordion: a half-inning, or the game's scoring plays. */
 type Section = {
 	label: string;
-	plays: AtBat[];
+	kind: "half" | "team";
+	rows: TimelineRow[];
 };
 
 /** Which view the picker has chosen: an inning, or every scoring play. */
@@ -234,11 +266,12 @@ function InningPicker({
 
 /**
  * The Plays room (S41; game-rooms `plays-mobile` / `-medium` / `-desktop` /
- * `plays-scoring-mobile`): the boxed-inning linescore (S2's `Linescore`), then one
- * inning at a time — its top and bottom halves as at-bat rows — with the docked inning picker
+ * `plays-scoring-mobile`, and A9's `plays-innings-*` and `plays-scoring-grouped-*`, S202 and S203): the boxed-inning linescore (S2's `Linescore`), then one
+ * inning at a time — its top and bottom halves as play rows (`PlayRow`, S203: each at-bat, and each run
+ * scored during one as its own row) — with the docked inning picker
  * (`InningPicker`, S202, game-rooms A9) or a column of the line score to choose another inning,
- * or **Runs**, every scoring play of the game with the
- * score after it (owner, 2026-10-14: "Plays is basically like browsing a list of the
+ * or **Runs**, every row that scored, under a header naming its half-inning and the batting team
+ * (`scoringRowsByHalfInning`, S203) (owner, 2026-10-14: "Plays is basically like browsing a list of the
  * individual batters in Live … you need to be able to select the inning you're looking
  * at. By default, it should show the most recent inning that has any actual information
  * to show"). Every at-bat starts closed (owner, 2026-11-12: "the plays view shouldn't expand
@@ -248,9 +281,9 @@ function InningPicker({
  * button is a link to this room with the clip open (`useOpenClip`), so a middle-click opens it in a
  * new tab (#424).
  * With Hide Scores on (S75; game-rooms A4 `plays-hidden-nonotice-mobile`,
- * `plays-scoring-hidden-nonotice-mobile`) the linescore masks every inning and R·H·E, the
- * Runs view masks the score after each play, and an in-play pitch reads "IN PLAY"; the
- * descriptions and the batter's line stay, since someone browsing plays wants the plays.
+ * `plays-scoring-hidden-nonotice-mobile`; A9) the linescore masks every inning and R·H·E, every
+ * row masks the runs it scored and the score after it as one "–", and an in-play pitch reads "IN
+ * PLAY"; the descriptions stay, since someone browsing plays wants the plays.
  */
 export function PlaysPanel({ game, variant }: { game: GamePayload;
 	variant: LayoutVariant; })
@@ -304,29 +337,35 @@ export function PlaysPanel({ game, variant }: { game: GamePayload;
 	// inning view shows only \"Top 9th · CHC\" / \"Bottom 9th · MIA\"", #526).
 	let heading: string | null = null;
 	let sections: Section[];
-	let end: RowEnd;
+	// The game's whole timeline (each at-bat, and each run during one as its own row, S203): every row's
+	// runs are measured in it, so an inning's first row measures from the inning before.
+	const timeline = playRows(plays);
 	if (shown === "runs")
 	{
 		heading = "Scoring plays";
-		sections = [{
-			label: "",
-			plays: scoringPlays(plays),
-		}];
-		end = (atBat) => (scoresHidden ? <HiddenValue kind="score" /> : scoreAfterLabel(atBat, away, home));
+		sections = scoringRowsByHalfInning(plays).map((group) => ({
+			label: halfInningTeamLabel({
+				halfInning: group.half,
+				inning: group.inning,
+			}, game.teams[group.side].name),
+			kind: "team",
+			rows: group.rows,
+		}));
 	}
 	else
 	{
-		const halves = inningHalves(plays, shown);
+		const halves = inningHalves(timeline, shown);
 		sections = [{
 			label: `Top ${ordinal(shown)} · ${away}`,
-			plays: halves.top,
+			kind: "half",
+			rows: halves.top,
 		}, {
 			label: `Bottom ${ordinal(shown)} · ${home}`,
-			plays: halves.bottom,
+			kind: "half",
+			rows: halves.bottom,
 		}];
-		end = (atBat) => `${atBat.count.outs} out${atBat.count.outs === 1 ? "" : "s"}`;
 	}
-	const rows = sections.flatMap((section) => section.plays);
+	const rows = sections.flatMap((section) => section.rows);
 	const list = (
 		<Stack gap={8}>
 			{heading && <SectionHeading>{heading}</SectionHeading>}
@@ -340,8 +379,9 @@ export function PlaysPanel({ game, variant }: { game: GamePayload;
 					key={String(shown)}
 					plays={plays}
 					sections={sections}
-					tagged={shown === "runs"}
-					end={end}
+					runsOf={(row) => runsOnRow(timeline, row)}
+					away={away}
+					home={home}
 					scoresHidden={scoresHidden}
 					defaultOpen={view === null ? (arrival?.about.atBatIndex ?? null) : null}
 					marked={arrival?.about.atBatIndex ?? null}
@@ -484,11 +524,15 @@ function afterScroll(item: Element, then: () => void): () => void
  * succession, starting after the top of screen animation is completed").
  */
 function PlaysAccordion({
-	plays, sections, tagged, end, defaultOpen, scoresHidden, marked = null, clips = new Map<number, Video>(), clipHref, onPlay,
+	plays, sections, runsOf, away, home, defaultOpen, scoresHidden, marked = null, clips = new Map<number, Video>(), clipHref, onPlay,
 }: { plays: readonly AtBat[];
 	sections: Section[];
-	tagged: boolean;
-	end: RowEnd;
+	/** A row's runs (`runsOnRow` in the game's timeline). */
+	runsOf: (row: TimelineRow) => number | null;
+	/** The teams' abbreviations, for the score after each row. */
+	away: string;
+	home: string;
+	/** The at-bat a play link opened (S97), by `atBatIndex`: its own row opens, never an action row of it. */
 	defaultOpen: number | null;
 	scoresHidden: boolean;
 	/** The at-bat a video's play link opened (S97): a bar down its left edge, scrolled into view. */
@@ -551,7 +595,8 @@ function PlaysAccordion({
 	{
 		const wasPending = pending.current !== null;
 		pending.current = value;
-		const item = value === null ? null : document.getElementById(`at-bat-${value}`);
+		const row = value === null ? undefined : sections.flatMap((section) => section.rows).find((other) => rowValue(other) === value);
+		const item = row ? document.getElementById(rowId(row)) : null;
 		if (value === null || !item)
 		{
 			switching.current = false;
@@ -607,35 +652,52 @@ function PlaysAccordion({
 	};
 
 	return (
-		<Accordion value={open} onChange={choose} variant="separated" transitionDuration={duration}>
+		// Rows divided by a hairline, not boxed apart, and the chevron at the row's top beside the pitcher's
+		// name, as A9's `play-row` draws them (S203).
+		<Accordion value={open} onChange={choose} variant="default" transitionDuration={duration} styles={{
+			chevron: {
+				alignSelf: "flex-start",
+				marginTop: 2,
+			},
+		}}>
 			{sections.map((section) => (
 				<Fragment key={section.label}>
-					{section.label ? <SectionHeading mt={8}>{section.label}</SectionHeading> : null}
-					{section.plays.map((atBat) =>
+					{section.label && section.kind === "half" ? <SectionHeading mt={8}>{section.label}</SectionHeading> : null}
+					{section.label && section.kind === "team" ? <Text fw={700} mt={8}>{section.label}</Text> : null}
+					{section.rows.map((row) =>
 					{
-						const value = String(atBat.about.atBatIndex);
-						const clip = clips.get(atBat.about.atBatIndex);
+						const { atBat } = row;
+						const value = rowValue(row);
+						// The clip's play button and the play link's mark are the at-bat row's (#422, S97), never an action's.
+						const own = row.kind === "atBat";
+						const clip = own ? clips.get(atBat.about.atBatIndex) : undefined;
 						const title = clip ? highlightTitle(clip, scoresHidden) : null;
+						const isMarked = own && marked === atBat.about.atBatIndex;
 						// Open, or still collapsing from a close (#420).
 						const shown = open === value || closing === value;
 						return (
 							<Fragment key={value}>
 								<Accordion.Item
-									id={`at-bat-${value}`}
+									id={rowId(row)}
 									value={value}
-									data-marked={marked === atBat.about.atBatIndex || undefined}
-									style={marked === atBat.about.atBatIndex ? {
-										borderLeft: "3px solid var(--bt-primary-light)",
-									} : undefined}
+									data-marked={isMarked || undefined}
+									style={{
+										borderBottom: HAIRLINE,
+										borderLeft: isMarked ? "3px solid var(--bt-primary-light)" : undefined,
+									}}
 								>
 									{/* The play button sits beside the toggle, not in it: `Accordion.Control` is a button, which
 									    can't hold another, and playing the clip mustn't open the play (#422). */}
 									<Group gap={0} wrap="nowrap" align="flex-start">
-										<Accordion.Control aria-label={atBatLabel(atBat)} style={{
+										{/* The label names the row for a screen reader (the half, batter and result); the description,
+										    which the label would otherwise replace, is still read through aria-describedby. */}
+										<Accordion.Control aria-label={rowLabel(row)} aria-describedby={rowDescription(row) ? `description-${rowId(row)}` : undefined} style={{
 											flex: 1,
 											minWidth: 0,
+											// The open row is raised (A9's `play-row` `State=Expanded`).
+											background: open === value ? "var(--bt-raised-current)" : undefined,
 										}}>
-											{shown ? <OpenHeader atBat={atBat} /> : <ClosedRow atBat={atBat} tagged={tagged} end={end} />}
+											<PlayRow row={row} runs={runsOf(row)} scoresHidden={scoresHidden} away={away} home={home} descriptionId={`description-${rowId(row)}`} />
 										</Accordion.Control>
 										{clip && title && clipHref ? (
 											<Tooltip label={title} multiline maw={280}>
