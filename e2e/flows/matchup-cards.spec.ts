@@ -115,7 +115,7 @@ function openPlays(name?: string): (page: Page) => Promise<void>
 			});
 		}
 		await page.goto("/game/823823/plays");
-		// The cards' heights don't depend on the opening replay, so this doesn't wait it out (eight openings per test).
+		// The cards' heights don't depend on the opening replay, so this doesn't wait it out (eight openings across the four widths' tests).
 		await openLastAtBat(page, {
 			waitForReplay: false,
 		});
@@ -147,24 +147,35 @@ function openLive(name?: string): (page: Page) => Promise<void>
 	};
 }
 
-test("S267 AC 4 cards one height in Plays", async ({ browser }, testInfo) =>
+/*
+ * Each width is its own test (B831, #831): one test per room over all four widths opened eight pages and came
+ * near or past its 30s limit on loaded runners (the Plays test timed out on a pull request's run). Two pages per
+ * test keeps every check and leaves the limit far off; each room's describe keeps its old title, so `--grep` still finds it.
+ */
+test.describe("S267 AC 4 cards one height in Plays", () =>
 {
-	test.skip(testInfo.project.name !== "mobile", "the spec sets its own widths");
 	for (const width of WIDTHS)
 	{
-		const real = await at(browser, width, openPlays(), measure);
-		const long = await at(browser, width, openPlays(LONG_NAME), measure);
-		expectOneHeight(width, real, long);
+		test(`at ${width}px`, async ({ browser }, testInfo) =>
+		{
+			test.skip(testInfo.project.name !== "mobile", "the spec sets its own widths");
+			const real = await at(browser, width, openPlays(), measure);
+			const long = await at(browser, width, openPlays(LONG_NAME), measure);
+			expectOneHeight(width, real, long);
+		});
 	}
 });
 
-test("S267 AC 4 cards one height in Live", async ({ browser }, testInfo) =>
+test.describe("S267 AC 4 cards one height in Live", () =>
 {
-	test.skip(testInfo.project.name !== "mobile", "the spec sets its own widths");
 	for (const width of WIDTHS)
 	{
-		const real = await at(browser, width, openLive(), measure);
-		const long = await at(browser, width, openLive(LONG_NAME), measure);
-		expectOneHeight(width, real, long);
+		test(`at ${width}px`, async ({ browser }, testInfo) =>
+		{
+			test.skip(testInfo.project.name !== "mobile", "the spec sets its own widths");
+			const real = await at(browser, width, openLive(), measure);
+			const long = await at(browser, width, openLive(LONG_NAME), measure);
+			expectOneHeight(width, real, long);
+		});
 	}
 });
