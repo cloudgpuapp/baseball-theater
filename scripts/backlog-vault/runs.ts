@@ -21,7 +21,8 @@
  * review was retired: "Count pre-PR findings (Recommended)"). Those figures stay in the entry and the evidence, for the
  * judge to weigh; they are no longer conditions.
  *
- * Everything but the CLI is pure (runs.test.ts). CLI (from the repository root):
+ * Everything but the CLI and what it reaches through {@link RunsIo} (`gh`, `git`, the clock: {@link readStageCi}) is pure
+ * (runs.test.ts). CLI (from the repository root):
  *
  *   node scripts/backlog-vault/runs.ts concurrency [--audit <ledger>] [--run-dir <main checkout>/.run]
  *       prints 2 or 3 from the run entries; 2, naming the run on stderr, while an ended run's journal
@@ -44,7 +45,8 @@
  *       tripwire (once, refs compared by run ID, {@link ciRunId}) and prints it, writing a `stage-ci-start` record before
  *       the read and a `stage-ci` record with its result after it (claims.ts `STAGE_CI_KINDS`). Offline, unauthenticated or
  *       given a non-2xx answer it does not refuse: it warns on stderr and records "stage CI not read" with the reason, and
- *       a run still in progress at the limit "stage CI not settled"; either records the run not clean. --rerecord and
+ *       a run still in progress at the limit "stage CI not settled"; either records the run not clean (the agent's reading:
+ *       the owner chose to check CI, not what an unread history means). --rerecord and
  *       --abandoned read no CI: a re-recorded run uses the CI records its journal holds.
  *       A journal marked `"abandoned": true` (claims.ts `run end --abandoned`) counts as --abandoned here and
  *       in `fragment`. Any command that fails other than by refusing exits 2.
@@ -1032,18 +1034,31 @@ export function stageCiEvidence(read: StageCiRead): StageCiEvidence
 /**
  * The journal records one finished read adds (S281 AC 3), pure: a `red-stage` tripwire for each red run the journal doesn't
  * already hold one for this run (refs compared by {@link ciRunId}, so a run logged by hand as its bare ID or its URL with a
- * tail is not logged twice), stamped `at` (when `check-end` began reading, so the wait never moves the run's end), then the
- * `stage-ci` result record, stamped `now`.
+ * tail is not logged twice), stamped `at` (when `check-end` began reading: the wait never moves the run's end, though a
+ * tripwire, like one logged by hand then, moves it to that moment), then the `stage-ci` result record, stamped `now`. A read
+ * that found no `stage` run at all in a run that merged something is recorded `not-read`, since each merge pushes to `stage`
+ * and starts a CI run: a wrong filter or a token that can't see the runs must not pass as a green history. `read` is the
+ * result as recorded.
  */
 export function stageCiEvents(journal: RunJournal, read: StageCiRead, at: string, now: string): { logged: CiRun[];
-	events: RunEvent[] }
+	events: RunEvent[];
+	read: StageCiRead }
 {
+	if (read.result === "read" && read.read === 0 && journal.events.some((e) => e.kind === "merged"))
+	{
+		read = {
+			result: "not-read",
+			reason: "no stage CI run read since the run started, though the run merged into stage",
+			red: [],
+		};
+	}
 	// Only this run's own: a red-stage logged here for an earlier run (`--run`) marks that run, not this one.
 	const held = new Set(journal.events.filter((e) => e.kind === "tripwire" && e.tripwire === "red-stage" && (e.run === undefined || e.run === journal.id))
 		.map((e) => ciRunId(e.ref ?? "")).filter(Boolean));
 	const logged = read.red.filter((r) => !held.has(String(r.id)));
 	return {
 		logged,
+		read,
 		events: [
 			...logged.map((r): RunEvent => ({
 				kind: "tripwire",
@@ -1088,16 +1103,18 @@ function checkStageCi(journalPath: string, lockRoot: string, startedAt: string, 
 		settle: true,
 	});
 	let logged: CiRun[] = [];
+	let recorded: StageCiRead = read;
 	append((j) =>
 	{
 		const out = stageCiEvents(j, read, at, new Date(io.now()).toISOString());
 		logged = out.logged;
+		recorded = out.read;
 		return out.events;
 	});
 	logged.forEach((r) => console.log(`runs.ts check-end: logged a red-stage tripwire for stage CI run ${r.id} (${r.conclusion}): ${r.url}`));
-	if (read.result === "read")
+	if (recorded.result === "read")
 	{
-		console.log(`runs.ts check-end: read ${read.read} stage CI run${read.read === 1 ? "" : "s"} since the run started; ${read.red.length} red`);
+		console.log(`runs.ts check-end: read ${recorded.read} stage CI run${recorded.read === 1 ? "" : "s"} since the run started; ${recorded.red.length} red`);
 	}
 }
 
@@ -1592,7 +1609,8 @@ export function main(argv: string[], io: RunsIo = realIo): number
 			const ci = abandoned ? null : stageCiOf(readJournal());
 			if (ci !== null && ci.result !== "read")
 			{
-				console.error(`runs.ts check-end: ${stageCiText(ci)}, so the run is recorded not clean (run it again once stage's CI can be read and has settled: the newest read decides)`);
+				console.error(`runs.ts check-end: ${stageCiText(ci)}, so the run is recorded not clean (the agent's reading; scripts/audit.sh run writes the entry so; `
+					+ "to wait for stage's CI first, run runs.ts check-end alone before audit.sh run: the newest read decides)");
 			}
 			// Not a refusal: a pull request for an item this run started with no findings event leaves the run unmeasured
 			// (its findings read unknown in the judge's evidence, never a condition of clean), and a carried-over one is left

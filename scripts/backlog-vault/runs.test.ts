@@ -1938,6 +1938,23 @@ describe("runs.ts check-end offline, unsettled, and the newest result (S281 AC 4
 		expect(r.stderr).toContain("stage CI not read: check-end did not finish, so the run is recorded not clean");
 	});
 
+	it("S281 AC 4: a run that merged but reads no stage CI run at all is not read, never a green history", () =>
+	{
+		// Only the head's run, created before the run started: settled, but nothing in the run's window.
+		const fake = fakeWith([ciRun(1, -30, {
+			head_sha: HEAD,
+		})]);
+		const r = notClean(fakeIo(fake).io, "stage CI not read: no stage CI run read since the run started, though the run merged into stage");
+		expect(r.stdout).not.toContain("read 0 stage CI runs");
+		// With no merge, reading none is an honest empty history.
+		const quiet = cli("check-end", [verdict("clean")], fakeIo(fake).io);
+		expect(stageCiOf(quiet.journal)).toEqual({
+			result: "read",
+			reason: null,
+			runsRead: 0,
+		});
+	});
+
 	it("S281 AC 4: a journal with neither record, a run recorded before S281, is summarized as before", () =>
 	{
 		const s = summary(journal(bugRun([verdict("clean")])));
