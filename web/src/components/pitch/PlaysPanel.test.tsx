@@ -1311,8 +1311,8 @@ describe("S203: every play row leads with what happened; Runs grouped by half-in
 
 describe("an at-bat still in progress (S203)", () =>
 {
-	/** The game's last at-bat as if MLB hadn't sent its result yet, with `pitcher` as its pitcher's name. */
-	function inProgress(pitcher?: string): AtBat
+	/** The game's last at-bat as if MLB hadn't sent its result yet, with `pitcher` and `batter` as its players' names. */
+	function inProgress(pitcher?: string, batter?: string): AtBat
 	{
 		const last = PLAYS.at(-1)!;
 		return {
@@ -1328,6 +1328,10 @@ describe("an at-bat still in progress (S203)", () =>
 			},
 			matchup: {
 				...last.matchup,
+				batter: {
+					...last.matchup.batter,
+					fullName: batter ?? last.matchup.batter.fullName,
+				},
 				pitcher: {
 					...last.matchup.pitcher,
 					fullName: pitcher ?? last.matchup.pitcher.fullName,
@@ -1360,6 +1364,26 @@ describe("an at-bat still in progress (S203)", () =>
 			name: `Bot 9 · ${live.matchup.batter.fullName}`,
 		});
 		expect(row.textContent).toMatch(new RegExp(`^${live.matchup.batter.fullName}\\d`));
+	});
+
+	it("with no batter named, its row reads \"Batting against <pitcher>\", with no leading space in the title or its name", () =>
+	{
+		const live = inProgress(undefined, "");
+		wrapAt([...PLAYS.slice(0, -1), live]);
+		const row = screen.getByRole("button", {
+			name: "Bot 9 · Batting against Ryan Zeferjahn",
+		});
+		expect(row.getAttribute("aria-label") ?? row.textContent).not.toMatch(/ {2}/);
+		// The title's own element, matched whole, so a leading space would fail it.
+		expect(within(row).getByText("Batting against Ryan Zeferjahn").textContent).toBe("Batting against Ryan Zeferjahn");
+	});
+
+	it("with neither player named, its row is named by its half alone, with no dangling separator", () =>
+	{
+		wrapAt([...PLAYS.slice(0, -1), inProgress("", "")]);
+		expect(screen.getByRole("button", {
+			name: "Bot 9",
+		})).toBeInTheDocument();
 	});
 });
 

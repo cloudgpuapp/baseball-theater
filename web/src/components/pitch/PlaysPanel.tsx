@@ -57,12 +57,15 @@ function rowDescription(row: TimelineRow): string
 /**
  * An at-bat's title while MLB hasn't sent its result (the at-bat in progress): `Otto Lopez batting against
  * Ryan Zeferjahn`, which A9 doesn't draw (owner, 2026-11-30, asked what that row's title should be:
- * "Batter name batting against pitcher name"). The batter's name alone when the pitcher has none.
+ * "Batter name batting against pitcher name"). A missing name drops its part rather than leave a stray
+ * space: the batter's name alone with no pitcher, `Batting against Ryan Zeferjahn` with no batter, and
+ * empty with neither (`rowLabel` then names the row by its half alone).
  */
 function inProgressTitle(atBat: TimelineRow["atBat"]): string
 {
 	const { batter, pitcher } = atBat.matchup;
-	return pitcher.fullName ? `${batter.fullName} batting against ${pitcher.fullName}` : batter.fullName;
+	if (!pitcher.fullName) return batter.fullName;
+	return batter.fullName ? `${batter.fullName} batting against ${pitcher.fullName}` : `Batting against ${pitcher.fullName}`;
 }
 
 /**
@@ -76,7 +79,9 @@ function rowLabel(row: TimelineRow): string
 	const tag = halfInningLabel(row.atBat.about);
 	const batter = row.atBat.matchup.batter.fullName;
 	if (row.kind === "action") return `${tag} · ${row.action.event} during ${batter}'s at-bat`;
-	return row.atBat.result.event ? `${tag} · ${batter} — ${row.atBat.result.event}` : `${tag} · ${inProgressTitle(row.atBat)}`;
+	if (row.atBat.result.event) return `${tag} · ${batter} — ${row.atBat.result.event}`;
+	const title = inProgressTitle(row.atBat);
+	return title ? `${tag} · ${title}` : tag;
 }
 
 /**
