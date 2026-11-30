@@ -8,6 +8,13 @@ const PITCH_OUTCOME_COLOR: Record<PitchOutcome, string> = {
 	inPlay: "var(--bt-pitch-in-play)",
 };
 
+/**
+ * How strongly a pitch other than the chosen one is drawn while one is chosen: in the pitch list, in the zone's dots
+ * and in its canvas flights alike (game-rooms A9: choosing a pitch "dims the other pitches, in the list and in the
+ * zone"; A9 sets no value, so the zone's faint flights' 0.55 stands for all three, S204).
+ */
+export const DIMMED_OPACITY = 0.55;
+
 /** Dot color for a pitch. The outcome is decided once in `@bt/domain`; this only picks the token. */
 export function pitchDotColor(pitch: PitchEvent): string
 {
@@ -16,11 +23,12 @@ export function pitchDotColor(pitch: PitchEvent): string
 
 /**
  * A speed as shown everywhere a pitch appears — zone tooltip, trajectory header, pitch
- * sequence — "98.1 mph" (S64; one format, ADR-025).
+ * sequence — "98.1 MPH", as game-rooms A9's `pitch-accordion-row` writes it under the pitch type
+ * (S64; S204; one format, ADR-025).
  */
 export function speedLabel(mph: number): string
 {
-	return `${mph.toFixed(1)} mph`;
+	return `${mph.toFixed(1)} MPH`;
 }
 
 /**
