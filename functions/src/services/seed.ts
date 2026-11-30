@@ -7,10 +7,11 @@
  *
  * S233 AC 9: with a player-facts store, the seed also extracts every seeded final game's player facts and records a
  * finished sweep pass at the current extractor version, so `pnpm dev`, whose `wrangler dev` runs no cron sweep, has
- * facts and an open batch gate (`factsBatchDue`).
+ * facts and an open batch gate (`factsBatchDue`). S230 AC 7: with a pitch-type store too, it then runs the daily pass
+ * over the seeded season (`seedPitchTypeResults`), so local dev has `before-game` rows.
  */
 import {
-	factsGameType, isFinalStatus, PLAYER_FACTS_EXTRACTOR_VERSION, playerGameFacts,
+	factsGameType, isFinalStatus, mlbToday, PLAYER_FACTS_EXTRACTOR_VERSION, playerGameFacts, playerGamePitchTypeFacts,
 } from "@bt/domain";
 import type { FixtureFiles } from "../adapters/fixtures/fixture-client.js";
 import type { IngestDeps } from "./ingest.js";
@@ -23,7 +24,9 @@ export async function seedFromFixtures(deps: IngestDeps, files: FixtureFiles): P
 {
 	const days = (await files.list()).map((name) => FIXTURE_DAY.exec(name)?.[1]).filter((day) => day !== undefined).sort();
 	for (const day of days) await ingestScheduleDay(deps, day);
-	await seedPlayerFacts(deps, days);
+	const now = new Date();
+	await seedPlayerFacts(deps, days, now);
+	await seedPitchTypeResults(deps, days, now);
 	return days;
 }
 
@@ -59,6 +62,7 @@ export async function seedPlayerFacts(deps: Pick<IngestDeps, "schedules" | "game
 				extractorVersion: PLAYER_FACTS_EXTRACTOR_VERSION,
 				at,
 				facts: gameType === "R" ? playerGameFacts(game) : [],
+				pitchTypeFacts: gameType === "R" ? playerGamePitchTypeFacts(game) : [],
 				rest: gameType === null,
 			});
 			if (gameType === "R") extracted++;
@@ -66,4 +70,35 @@ export async function seedPlayerFacts(deps: Pick<IngestDeps, "schedules" | "game
 	}
 	await store.finishPass(PLAYER_FACTS_EXTRACTOR_VERSION, at);
 	return extracted;
+}
+
+/**
+ * Runs the results-by-pitch-type daily pass once over the seeded games (S230 AC 7), directly after
+ * {@link seedPlayerFacts} at the same instant `now`, so every seeded game's row is written. The seeded days' newest
+ * season is taken as the current one (the agent's reading: the fixture games may lie in an earlier year than today's,
+ * when `servedSeason` would serve it too), and `now` as the facts watermark, which no seeded extraction is newer than.
+ * Seeding again compares and sets the season's state row as the cron does. Nothing without both stores. Returns the
+ * rows it wrote.
+ */
+export async function seedPitchTypeResults(deps: Pick<IngestDeps, "pitchTypes">, days: readonly string[], now = new Date()): Promise<number>
+{
+	const store = deps.pitchTypes;
+	const newest = [...days].sort().at(-1);
+	if (!store || newest === undefined) return 0;
+	const season = Number(newest.slice(0, 4));
+	const today = mlbToday(now);
+	const at = now.toISOString();
+	const written = await store.write({
+		kind: "daily",
+		season,
+		// The seeded season's own year, so the pass's retention (seasons before the year before) never reaches it.
+		year: season,
+		today,
+		at,
+		watermark: at,
+		leaseAfter: at,
+		read: await store.state(season, "current"),
+		earlier: null,
+	});
+	return written.rows;
 }

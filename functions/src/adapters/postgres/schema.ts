@@ -266,6 +266,116 @@ export const playerFactsSweep = pgTable("player_facts_sweep", {
 	check("player_facts_sweep_rest_until_instant", sql`${t.restUntil} ~ ${ISO_INSTANT_PATTERN}`),
 ]);
 
+/**
+ * `PitchTypeCounts`' columns (S230), in `PITCH_TYPE_COUNT_FIELDS`' order, for both tables that hold them (a game's and a
+ * season's): fresh column builders each call, since a builder belongs to one table.
+ */
+function pitchTypeCountColumns()
+{
+	return {
+		pitches: integer("pitches").notNull(),
+		swings: integer("swings").notNull(),
+		whiffs: integer("whiffs").notNull(),
+		battedBalls: integer("batted_balls").notNull(),
+		hardHitBalls: integer("hard_hit_balls").notNull(),
+		twoStrikePitches: integer("two_strike_pitches").notNull(),
+		putAways: integer("put_aways").notNull(),
+		plateAppearances: integer("plate_appearances").notNull(),
+		atBats: integer("at_bats").notNull(),
+		hits: integer("hits").notNull(),
+		totalBases: integer("total_bases").notNull(),
+		strikeouts: integer("strikeouts").notNull(),
+		walks: integer("walks").notNull(),
+	};
+}
+
+/** The CHECK that a role is a batter's or a pitcher's, as `player_game_facts` holds it. */
+const ROLE_CHECK = (role: unknown) => sql`${role} IN ('batter', 'pitcher')`;
+
+/**
+ * BT's results by pitch type from each extracted game (S230 AC 2: `playerGamePitchTypeFacts`): a row per game, player,
+ * role and pitch type (MLB's code, or `none`), `PitchTypeCounts`' counts in `PITCH_TYPE_COUNT_FIELDS`' order. Written
+ * in the same statement as the game's `player_game_facts` and record. About 160 rows a game, 390,000 a season. The
+ * `season` index serves the daily pass's read of one season and `servedSeason`'s `max(season)`.
+ */
+export const playerGamePitchTypeFactRows = pgTable("player_game_pitch_type_facts", {
+	season: integer("season").notNull(),
+	gamePk: integer("game_pk").notNull(),
+	playerId: integer("player_id").notNull(),
+	role: text("role").notNull(),
+	pitchType: text("pitch_type").notNull(),
+	...pitchTypeCountColumns(),
+}, (t) => [
+	primaryKey({
+		columns: [t.gamePk, t.playerId, t.role, t.pitchType],
+	}),
+	check("player_game_pitch_type_facts_role", ROLE_CHECK(t.role)),
+	index("player_game_pitch_type_facts_season").on(t.season),
+]);
+
+/**
+ * The current season's results by pitch type stored with each game (S230 AC 3; owner, 2026-11-28: "Can we store the
+ * running totals with the game, not the player? Each game could just have a running totals blob for the players in the
+ * game, which just requires one row per game"): for each player of the game, per role and pitch type, the counts of his
+ * games of the season dated before the game's `official_date` (the date it was computed for), `totals` a JSON object of
+ * player id → `[role, pitchType, …counts]` arrays. `watermark` is the facts watermark it was computed at (an upsert
+ * overwrites a row only from one at least as new, ADR-022), `computed_at` when. The `(season, official_date)` index
+ * serves the check's and the writes' reads of one date's rows and the delete of other seasons'.
+ */
+export const gamePitchTypeTotals = pgTable("game_pitch_type_totals", {
+	gamePk: integer("game_pk").primaryKey(),
+	season: integer("season").notNull(),
+	officialDate: text("official_date").notNull(),
+	watermark: text("watermark").notNull(),
+	computedAt: text("computed_at").notNull(),
+	totals: jsonb("totals").$type<Record<string, (string | number)[][]>>().notNull(),
+}, (t) => [
+	index("game_pitch_type_totals_season_date").on(t.season, t.officialDate),
+	check("game_pitch_type_totals_watermark_instant", sql`${t.watermark} ~ ${ISO_INSTANT_PATTERN}`),
+	check("game_pitch_type_totals_computed_at_instant", sql`${t.computedAt} ~ ${ISO_INSTANT_PATTERN}`),
+]);
+
+/**
+ * An earlier season's full results by pitch type (S230 AC 4; owner, 2026-11-28: "Actually scratch that, use the season
+ * total for earlier seasons with a callout at the top saying certain stats may be iffy"): per season, player, role and
+ * pitch type, the sum of the season's `player_game_pitch_type_facts`. Counts only. About 8,000 rows, written about once
+ * after the season ends.
+ */
+export const playerPitchTypeResults = pgTable("player_pitch_type_results", {
+	season: integer("season").notNull(),
+	playerId: integer("player_id").notNull(),
+	role: text("role").notNull(),
+	pitchType: text("pitch_type").notNull(),
+	...pitchTypeCountColumns(),
+}, (t) => [
+	primaryKey({
+		columns: [t.season, t.playerId, t.role, t.pitchType],
+	}),
+	check("player_pitch_type_results_role", ROLE_CHECK(t.role)),
+]);
+
+/**
+ * The results-by-pitch-type step's state (S230 AC 4): a row per season and kind (`current`, the per-game totals;
+ * `earlier`, an earlier season's full totals): the facts watermark it last ran at (the season's newest `extracted_at`
+ * then), when, and for `current` the today step's watermark and date. Every write's first CTE compares and sets it.
+ */
+export const playerPitchTypeAggregations = pgTable("player_pitch_type_aggregations", {
+	season: integer("season").notNull(),
+	kind: text("kind").notNull(),
+	watermark: text("watermark").notNull(),
+	ranAt: text("ran_at").notNull(),
+	todayWatermark: text("today_watermark"),
+	todayDate: text("today_date"),
+}, (t) => [
+	primaryKey({
+		columns: [t.season, t.kind],
+	}),
+	check("player_pitch_type_aggregations_kind", sql`${t.kind} IN ('current', 'earlier')`),
+	check("player_pitch_type_aggregations_watermark_instant", sql`${t.watermark} ~ ${ISO_INSTANT_PATTERN}`),
+	check("player_pitch_type_aggregations_ran_at_instant", sql`${t.ranAt} ~ ${ISO_INSTANT_PATTERN}`),
+	check("player_pitch_type_aggregations_today_watermark_instant", sql`${t.todayWatermark} ~ ${ISO_INSTANT_PATTERN}`),
+]);
+
 /** The five projected documents per game (`GameProjectionRepository`), versioned by `header.version`. */
 export const gameProjections = pgTable("game_projections", {
 	gamePk: integer("game_pk").primaryKey(),

@@ -7,8 +7,8 @@
  * the stored one is a no-op (ADR-022 apply-if-newer).
  */
 import type {
-	AccountSettings, ClipViewEvent, ExtrasHeld, ExtrasRepairState, GameProjection, GameRecheckCandidate, GameSnapshot, GameStateFields, GameStateRow, PlayerGameFacts,
-	ScheduleDayTally, ScheduleMonthCheck, StoredScheduleDay,
+	AccountSettings, ClipViewEvent, ExtrasHeld, ExtrasRepairState, GameProjection, GameRecheckCandidate, GameSnapshot, GameStateFields, GameStateRow, PitchTypeCounts,
+	PlayerFactsRole, PlayerGameFacts, PlayerGamePitchTypeFacts, ScheduleDayTally, ScheduleMonthCheck, StoredScheduleDay,
 } from "@bt/domain";
 import type { ReplayPatchEntry } from "@bt/mlb-api";
 
@@ -343,7 +343,7 @@ export type PlayerFactsGameRecord = {
 	triedAt: string | null;
 };
 
-/** One game's write (S233 AC 4): its record and its facts, replaced together. Further per-game rows (S230's) join it here. */
+/** One game's write (S233 AC 4): its record, its facts and (S230 AC 2) its results by pitch type, replaced together. */
 export type PlayerFactsWrite = {
 	gamePk: number;
 	season: number;
@@ -358,6 +358,11 @@ export type PlayerFactsWrite = {
 	at: string;
 	/** Rows to store; none for a game that isn't extracted (not regular season, or of unknown type). */
 	facts: readonly PlayerGameFacts[];
+	/**
+	 * The game's results by pitch type (S230 AC 2: `playerGamePitchTypeFacts`), replaced in the same statement as `facts`
+	 * and the record, all or none; none whenever `facts` is none.
+	 */
+	pitchTypeFacts: readonly PlayerGamePitchTypeFacts[];
 	/** Set `triedAt` to `at` (an unknown type, retried a day later); otherwise it is cleared. */
 	rest: boolean;
 };
@@ -470,6 +475,173 @@ export interface PlayerFactsRepository {
 	gameRecord(gamePk: number): Promise<PlayerFactsGameRecord | null>;
 	/** A game's stored facts, in no order. */
 	factsOf(gamePk: number): Promise<PlayerGameFacts[]>;
+	/** A game's stored results by pitch type (S230 AC 2), in no order. */
+	pitchTypeFactsOf(gamePk: number): Promise<PlayerGamePitchTypeFacts[]>;
 	/** The sweep's cursor, or null before the first run. */
 	sweep(): Promise<PlayerFactsSweep | null>;
+}
+
+/** Which of a season's results-by-pitch-type state rows (S230 AC 4): the current season's per-game totals, or an earlier season's full totals. */
+export type PitchTypeAggregationKind = "current" | "earlier";
+
+/**
+ * A season's state row for its results by pitch type (S230 AC 4, `player_pitch_type_aggregations`): the facts
+ * watermark it last ran at (the season's newest `extractedAt` then), when it ran, and, for `current`, the today step's
+ * watermark and date. Every instant is a `toISOString` one (a CHECK in Postgres), so text order is time order.
+ */
+export type PitchTypeAggregationState = {
+	season: number;
+	kind: PitchTypeAggregationKind;
+	watermark: string;
+	ranAt: string;
+	/** `current` only: the facts watermark the today step (or the daily pass) last rewrote today's rows at; null for `earlier`. */
+	todayWatermark: string | null;
+	/** `current` only: the date it rewrote them for; null for `earlier`. */
+	todayDate: string | null;
+};
+
+/** What the cron step's check is told (S230 AC 4): MLB's today, its year, and the claim lease's start. */
+export type PitchTypeCheckQuery = {
+	/** `mlbToday`. */
+	today: string;
+	/** `today`'s year: the candidate seasons are it and the year before (S233's window). */
+	year: number;
+	/** A claim made after this still holds. */
+	leaseAfter: string;
+};
+
+/**
+ * What the check (statement 1, S230 AC 4) read, in one statement: which season the facts serve (`servedSeason` over
+ * the newest season with pitch-type facts), both candidate seasons' state rows by key, S233's sweep cursor, each
+ * candidate season's newest `extractedAt` (the watermark a write then uses), and whether today's rows of `year` need
+ * the today step (read through `PITCH_TYPE_TOTALS_GAMES`).
+ */
+export type PitchTypeCheckReading = {
+	/** The newest season holding pitch-type facts, or null when none is stored. */
+	newestFactsSeason: number | null;
+	/** The state rows of `year` and the year before (up to four: each season's `current` and `earlier`). */
+	states: PitchTypeAggregationState[];
+	passesFinished: number;
+	passExtractorVersion: number | null;
+	/** Each candidate season's newest `extractedAt` (season → instant or null). */
+	newestExtractedAt: Record<number, string | null>;
+	/**
+	 * For season `year`: a kept game dated today with no row dated today (none, or one for another date), a row dated
+	 * today whose game left the set, or (when today lists a kept game) a game of the season dated before today extracted
+	 * after the `current` state row's today watermark. False when `year` has no state row.
+	 */
+	todayDue: boolean;
+};
+
+/** One player's counts with one pitch type in one role, as a game's totals or a season's hold them. */
+export type PitchTypeEntry = PitchTypeCounts & {
+	role: PlayerFactsRole;
+	pitchType: string;
+};
+
+/** One player's entries in a game's totals or a season's: every key (role, pitch type) the player has; none before his first game. */
+export type PitchTypePlayerTotals = {
+	playerId: number;
+	entries: PitchTypeEntry[];
+};
+
+/**
+ * One write of the cron step (statement 3, S230 AC 3–4): the daily pass (every kept game's row from the earliest date
+ * changed since the state row's watermark through today, the earlier season's totals when due, the other seasons'
+ * per-game rows and the seasons before the window deleted) or the today step (today's rows only).
+ */
+export type PitchTypeWrite = {
+	kind: "daily" | "today";
+	/** The current season (`servedSeason`). */
+	season: number;
+	/** `mlbToday`'s year: the seasons before the year before it are deleted. */
+	year: number;
+	today: string;
+	/** When it runs: `computedAt` of each row it writes and the state row's `ranAt`. */
+	at: string;
+	/** The current season's newest `extractedAt` as the check read it. */
+	watermark: string;
+	/** A game of the season claimed after this holds the write back. */
+	leaseAfter: string;
+	/** The `current` state row as the check read it (compare-and-set); null for the season's first run (insert). */
+	read: PitchTypeAggregationState | null;
+	/** The daily pass only: the earlier season's totals to write (its newest `extractedAt` and state row as read), or null. */
+	earlier: {
+		season: number;
+		watermark: string;
+		read: PitchTypeAggregationState | null;
+	} | null;
+};
+
+/** What a write did: whether its state row was won, the first date it rewrote, and its rows written and deleted. */
+export type PitchTypeWriteResult = {
+	written: boolean;
+	/** The first date whose rows it rewrote; null when it didn't write. */
+	from: string | null;
+	rows: number;
+	/** Rows of the covered dates whose game left the set. */
+	moved: number;
+	/** The daily pass: the other seasons' per-game rows. */
+	otherSeasons: number;
+	/** The daily pass: the earlier season's totals rows written and deleted. */
+	earlierRows: number;
+	earlierRemoved: number;
+	/** The daily pass: rows of seasons before the year before `year` deleted (facts, totals and state rows). */
+	retired: number;
+};
+
+/** A game's row in `game_pitch_type_totals` (S230 AC 3). */
+export type PitchTypeGameTotals = {
+	gamePk: number;
+	season: number;
+	/** The official date it was computed for: the totals count the player's games before it. */
+	officialDate: string;
+	watermark: string;
+	computedAt: string;
+	players: PitchTypePlayerTotals[];
+};
+
+/** What the pitch-types route reads about a game (S230 AC 6), in one statement. */
+export type PitchTypeGameReading = {
+	/** The game's shared state row's official date, or null when BT holds no state row for it. */
+	stateDate: string | null;
+	/** The game's player-facts record, or null. */
+	record: {
+		season: number;
+		officialDate: string;
+		gameType: string | null;
+		/** Whether its results by pitch type are stored. */
+		extracted: boolean;
+	} | null;
+	/** The game's own listing's type on its stored schedule day, as `factsGameType` reads it; null when unknown. */
+	listedType: string | null;
+	/** Its row in `game_pitch_type_totals`, or null. */
+	totals: PitchTypeGameTotals | null;
+	/** The newest season with pitch-type facts (`servedSeason`'s input), or null. */
+	newestFactsSeason: number | null;
+};
+
+/**
+ * BT's results by pitch type kept from the stored facts (S230 AC 3–6): one row a game in `game_pitch_type_totals` (the
+ * current season's totals before each game), an earlier season's full totals in `player_pitch_type_results`, and their
+ * state rows in `player_pitch_type_aggregations`. Written only by the cron's pitch-type-results step and the seed; read
+ * by the pitch-types route.
+ */
+export interface PitchTypeResultsRepository {
+	/** The check (statement 1, S230 AC 4): one statement, keyed and index reads only. */
+	check(query: PitchTypeCheckQuery): Promise<PitchTypeCheckReading>;
+	/**
+	 * Statement 3 (S230 AC 3–4): the daily pass or the today step, one statement, written only when its state row's
+	 * compare-and-set (or first insert) wins and no game of the season is claimed inside its lease; a per-game row is
+	 * overwritten only from a watermark at least as new (ADR-022).
+	 */
+	write(write: PitchTypeWrite): Promise<PitchTypeWriteResult>;
+	/** The route's read of a game (S230 AC 6). */
+	gameReading(gamePk: number): Promise<PitchTypeGameReading>;
+	/** An earlier season's totals for the players with pitch-type facts in `gamePk` (S230 AC 6, `full-season`), every such player listed. */
+	seasonTotals(season: number, gamePk: number): Promise<PitchTypePlayerTotals[]>;
+	/** A state row, or null. */
+	state(season: number, kind: PitchTypeAggregationKind): Promise<PitchTypeAggregationState | null>;
+	/** A game's row, or null. */
+	gameTotals(gamePk: number): Promise<PitchTypeGameTotals | null>;
 }

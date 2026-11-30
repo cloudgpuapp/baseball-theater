@@ -142,3 +142,11 @@ export const PLAYER_PROFILES_CACHE_CONTROL = "public, max-age=86400, s-maxage=86
  * figures change at most once a day (the daily batch over the player facts) for reasons of their own, not the profiles'.
  */
 export const PLAYER_DAILY_FIGURES_CACHE_CONTROL = PLAYER_PROFILES_CACHE_CONTROL;
+
+/**
+ * A pitch-types answer that may still change (S230 AC 6: a game dated today, or `unavailable` for a game that may yet get
+ * a row): kept no longer than the edge floor `CACHE_LIFETIME_FLOOR_MS`, by the browser and the edge alike, with no stale
+ * window, so a row the cron writes shows within that floor. An answer that can't change gets
+ * {@link PLAYER_DAILY_FIGURES_CACHE_CONTROL}.
+ */
+export const PITCH_TYPES_PENDING_CACHE_CONTROL = `public, max-age=${CACHE_LIFETIME_FLOOR_MS / 1000}, s-maxage=${CACHE_LIFETIME_FLOOR_MS / 1000}`;

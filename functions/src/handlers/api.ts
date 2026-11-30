@@ -5,7 +5,8 @@ import type {
 } from "@bt/domain";
 import type { ClipEngagementRepository, SettingsRepository } from "@bt/ports";
 import {
-	API_VERSIONS, clipViewDay, DEFAULT_SETTINGS, entitlementsForTier, parsePersonIds, PLAYER_PROFILES_MAX_IDS, playerProfileUrl, SEARCH_QUERY_MAX_LENGTH, STATS_PROVIDERS,
+	API_VERSIONS, CLIP_VIEW_GAME_PK_MAX, clipViewDay, DEFAULT_SETTINGS, entitlementsForTier, parsePersonIds, PLAYER_PROFILES_MAX_IDS, playerProfileUrl,
+	SEARCH_QUERY_MAX_LENGTH, STATS_PROVIDERS,
 	SEASON_PHASES, STANDINGS_CACHE_LIFETIME_LADDER, apiVersionOf, deprecationHeaders, isCalendarDate,
 	isCalendarMonth, isPastFinishedGame, latestScheduleMonth, scheduleMonthAnswer, scheduleMonthVersion,
 	isPatronTier, mlbDayEndsAt, mlbToday, parseAccountSettings, parseClipViewRequest, parseSearchFilters, seasonSettling,
@@ -35,8 +36,9 @@ import type { StandingsRead } from "../services/standings.js";
 import { getStandings, standingsNothingYet } from "../services/standings.js";
 import type { IngestDeps } from "../services/ingest.js";
 import { getOrRefreshGame, getScheduleRead } from "../services/ingest.js";
+import { readGamePitchTypes } from "../services/pitch-type-results.js";
 import {
-	edgeCacheControl, PARTIAL_PAST_DIGEST_CACHE_CONTROL, PAST_CACHE_CONTROL, PLAYER_PROFILES_CACHE_CONTROL,
+	edgeCacheControl, PARTIAL_PAST_DIGEST_CACHE_CONTROL, PAST_CACHE_CONTROL, PITCH_TYPES_PENDING_CACHE_CONTROL, PLAYER_DAILY_FIGURES_CACHE_CONTROL, PLAYER_PROFILES_CACHE_CONTROL,
 	RELEASES_CACHE_CONTROL, SCHEDULE_MONTH_VERSIONS_CACHE_CONTROL, VENUE_FIELD_CACHE_CONTROL,
 	versionedMonthCacheControl,
 } from "./cache-control.js";
@@ -759,6 +761,26 @@ export const API_ROUTER: readonly RouteEntry[] = [
 				lifetime: isPastFinishedGame(game, ctx.ingest.now?.() ?? new Date()) ? "past" : "ladder",
 				force,
 			}, game, ctx);
+		},
+	},
+	{
+		route: "GET /api/v1/games/:gamePk/pitch-types",
+		params: {
+			gamePk: /^\d+$/,
+		},
+		handle: async (_url, params, ctx) =>
+		{
+			// S230 AC 6: BT's own results by pitch type, read from what the cron stored (one row, or for an earlier season the
+			// game's players' totals); it never totals. A game BT knows nothing of, or an id past Postgres's integer range
+			// (`CLIP_VIEW_GAME_PK_MAX`, the same top), is a 404, as the game route answers an unknown game.
+			const gamePk = Number(params.gamePk);
+			const repo = ctx.ingest.pitchTypes;
+			if (!repo || gamePk > CLIP_VIEW_GAME_PK_MAX) return notFound();
+			const answer = await readGamePitchTypes(repo, gamePk, ctx.ingest.now?.() ?? new Date());
+			if (!answer) return notFound();
+			const response = sendJson(200, "GET /api/v1/games/:gamePk/pitch-types", answer.body);
+			response.headers.set("Cache-Control", answer.lifetime === "settled" ? PLAYER_DAILY_FIGURES_CACHE_CONTROL : PITCH_TYPES_PENDING_CACHE_CONTROL);
+			return response;
 		},
 	},
 	{

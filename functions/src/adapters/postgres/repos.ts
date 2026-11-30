@@ -12,15 +12,15 @@
  */
 import type {
 	AccountSettings, ClipViewEvent, Entitlements, ExtrasHeld, ExtrasRepairState, GameProjection, GameRecheckCandidate, GameSnapshot, GameStateFields, GameStateRow,
-	GameStateSource, PatronTier, Role,
-	PlayerGameFacts,
+	GameStateSource, PatronTier, PitchTypeCounts, Role,
+	PlayerGameFacts, PlayerGamePitchTypeFacts,
 	ScheduleDayTally,
 	ScheduleMonthCheck,
 	StoredScheduleDay, UserProfile,
 } from "@bt/domain";
 import {
-	dayRegularSeason, dayRegularSeasonTeamIds, distinctTeamIds, entitlementsForTier, GAME_RECHECK_CLAIM_LEASE_MS, LATE_ASKS_CLAIM_LEASE_MS, PERSON_ID_MAX,
-	SCHEDULE_MONTH_CLAIM_LEASE_MS, SCHEDULE_MONTH_REFRESH_INTERVAL_MS, storedGameType,
+	dayRegularSeason, dayRegularSeasonTeamIds, distinctTeamIds, entitlementsForTier, factsGameType, GAME_RECHECK_CLAIM_LEASE_MS, LATE_ASKS_CLAIM_LEASE_MS, PERSON_ID_MAX,
+	PITCH_TYPE_COUNT_FIELDS, SCHEDULE_MONTH_CLAIM_LEASE_MS, SCHEDULE_MONTH_REFRESH_INTERVAL_MS, storedGameType,
 } from "@bt/domain";
 import type {
 	ClipEngagementRepository,
@@ -34,6 +34,17 @@ import type {
 	GameStateRepository,
 	OwedEdgePurge,
 	OwedEdgePurgeRepository,
+	PitchTypeAggregationKind,
+	PitchTypeAggregationState,
+	PitchTypeCheckQuery,
+	PitchTypeCheckReading,
+	PitchTypeEntry,
+	PitchTypeGameReading,
+	PitchTypeGameTotals,
+	PitchTypePlayerTotals,
+	PitchTypeResultsRepository,
+	PitchTypeWrite,
+	PitchTypeWriteResult,
 	PlayerFactsClaim,
 	PlayerFactsDueQuery,
 	PlayerFactsGameRecord,
@@ -1368,6 +1379,27 @@ const FACT_COLUMNS: readonly (readonly [keyof PlayerGameFacts, string, "integer"
 ];
 
 /**
+ * `PitchTypeCounts`' fields and their columns (S230 AC 2–4), in `PITCH_TYPE_COUNT_FIELDS`' order: the columns of
+ * `player_game_pitch_type_facts` and `player_pitch_type_results`, and the order of each entry's counts in a per-game
+ * totals blob. Built from the domain's one list, so the write, the reads and the blob can't drift apart.
+ */
+const PITCH_TYPE_COUNT_COLUMNS: readonly (readonly [keyof PitchTypeCounts, string])[] = PITCH_TYPE_COUNT_FIELDS.map((field) => [field, field.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`)] as const);
+
+/** A results-by-pitch-type row's key columns and counts, with their `json_to_recordset` types (S230 AC 2). */
+const PITCH_TYPE_FACT_COLUMNS: readonly (readonly [keyof PlayerGamePitchTypeFacts, string, "integer" | "text"])[] = [
+	["playerId", "player_id", "integer"],
+	["role", "role", "text"],
+	["pitchType", "pitch_type", "text"],
+	...PITCH_TYPE_COUNT_COLUMNS.map(([field, column]) => [field, column, "integer"] as const),
+];
+
+/** A row's counts as `PitchTypeCounts` (an integer a driver hands as a string read through `Number`). */
+function countsFromRow(row: Record<string, unknown>): PitchTypeCounts
+{
+	return Object.fromEntries(PITCH_TYPE_COUNT_COLUMNS.map(([field, column]) => [field, Number(row[column])])) as PitchTypeCounts;
+}
+
+/**
  * Whether a recorded game is due (S233 AC 5), on `r` (its `player_facts_games` row, maybe absent) and `version` (the
  * game's stored version): never claimed inside its lease, and either its version is newer than its facts' or its
  * extractor version is old (and it isn't resting), or it was recorded with an unknown type a day or more ago (whatever
@@ -1526,9 +1558,10 @@ export class PostgresPlayerFactsRepository implements PlayerFactsRepository
 	 * version), its claim cleared; only then the facts upserted and the game's rows the write doesn't hold deleted (keys
 	 * disjoint, so the two never touch one row); a refused write still clears the claim. `extracted_at` moves only when
 	 * the write stores rows or the game has stored rows to remove (`touches`, read on the statement's snapshot before
-	 * any write), so a factless re-record (an unknown type's daily retry) leaves the batch gate's watermark. Further
-	 * per-game tables (S230) join as more CTEs gated on `rec`. A failing row (a role the CHECK refuses, a null in a NOT
-	 * NULL column) fails the statement, so nothing lands.
+	 * any write), so a factless re-record (an unknown type's daily retry) leaves the batch gate's watermark. S230 AC 2: the
+	 * game's results by pitch type are replaced the same way, by two more CTEs gated on `rec` (an upsert and a delete of
+	 * the keys the write doesn't hold), and count toward `touches`, so a write that changes only them moves `extracted_at`
+	 * too. A failing row (a role the CHECK refuses, a null in a NOT NULL column) fails the statement, so nothing lands.
 	 */
 	async replaceGameFacts(write: PlayerFactsWrite): Promise<boolean>
 	{
@@ -1536,8 +1569,13 @@ export class PostgresPlayerFactsRepository implements PlayerFactsRepository
 		const recordType = sql.raw(FACT_COLUMNS.map(([, column, type]) => `${column} ${type}`).join(", "));
 		const columns = sql.raw(FACT_COLUMNS.map(([, column]) => column).join(", "));
 		const updates = sql.raw(FACT_COLUMNS.filter(([, column]) => column !== "player_id" && column !== "role").map(([, column]) => `${column} = excluded.${column}`).join(", "));
+		const pitchTypes = JSON.stringify(write.pitchTypeFacts.map((row) => Object.fromEntries(PITCH_TYPE_FACT_COLUMNS.map(([field, column]) => [column, row[field]]))));
+		const pitchTypeRecord = sql.raw(PITCH_TYPE_FACT_COLUMNS.map(([, column, type]) => `${column} ${type}`).join(", "));
+		const pitchTypeColumns = sql.raw(PITCH_TYPE_FACT_COLUMNS.map(([, column]) => column).join(", "));
+		const pitchTypeUpdates = sql.raw(PITCH_TYPE_COUNT_COLUMNS.map(([, column]) => `${column} = excluded.${column}`).join(", "));
 		const result = await this.db.execute(sql`WITH touches AS (
-			SELECT ${write.facts.length > 0} OR EXISTS (SELECT 1 FROM player_game_facts f WHERE f.game_pk = ${write.gamePk}) AS facts
+			SELECT ${write.facts.length > 0 || write.pitchTypeFacts.length > 0} OR EXISTS (SELECT 1 FROM player_game_facts f WHERE f.game_pk = ${write.gamePk})
+				OR EXISTS (SELECT 1 FROM player_game_pitch_type_facts p WHERE p.game_pk = ${write.gamePk}) AS facts
 		), rec AS (
 			INSERT INTO player_facts_games (game_pk, season, official_date, game_type, home_team_id, away_team_id, status_code, extracted_version, extractor_version,
 				extracted_at, claimed_at, tried_at)
@@ -1566,11 +1604,25 @@ export class PostgresPlayerFactsRepository implements PlayerFactsRepository
 			DELETE FROM player_game_facts f WHERE f.game_pk = ${write.gamePk} AND EXISTS (SELECT 1 FROM rec)
 				AND NOT EXISTS (SELECT 1 FROM incoming i WHERE i.player_id = f.player_id AND i.role = f.role)
 			RETURNING 1
+		), incoming_types AS (
+			SELECT * FROM json_to_recordset(${pitchTypes}::json) AS r(${pitchTypeRecord})
+		), pitch_types AS (
+			-- S230 AC 2: the game's results by pitch type, replaced with its facts and record (all or none), as facts are.
+			INSERT INTO player_game_pitch_type_facts (season, game_pk, ${pitchTypeColumns})
+			SELECT ${write.season}, ${write.gamePk}, ${pitchTypeColumns} FROM incoming_types WHERE EXISTS (SELECT 1 FROM rec)
+			ON CONFLICT (game_pk, player_id, role, pitch_type) DO UPDATE SET season = excluded.season, ${pitchTypeUpdates}
+			RETURNING 1
+		), pitch_types_removed AS (
+			-- The keys the write doesn't hold, disjoint from those it upserts (the same overlap note as removed's applies).
+			DELETE FROM player_game_pitch_type_facts p WHERE p.game_pk = ${write.gamePk} AND EXISTS (SELECT 1 FROM rec)
+				AND NOT EXISTS (SELECT 1 FROM incoming_types i WHERE i.player_id = p.player_id AND i.role = p.role AND i.pitch_type = p.pitch_type)
+			RETURNING 1
 		), unclaimed AS (
 			UPDATE player_facts_games SET claimed_at = NULL WHERE game_pk = ${write.gamePk} AND NOT EXISTS (SELECT 1 FROM rec) RETURNING 1
 		)
 		SELECT (SELECT count(*) FROM rec)::integer AS written, (SELECT count(*) FROM facts)::integer AS facts,
-			(SELECT count(*) FROM removed)::integer AS removed, (SELECT count(*) FROM unclaimed)::integer AS unclaimed`) as unknown as { rows: { written: number }[] };
+			(SELECT count(*) FROM removed)::integer AS removed, (SELECT count(*) FROM pitch_types)::integer AS pitch_types,
+			(SELECT count(*) FROM pitch_types_removed)::integer AS pitch_types_removed, (SELECT count(*) FROM unclaimed)::integer AS unclaimed`) as unknown as { rows: { written: number }[] };
 		return Number(result.rows[0]?.written ?? 0) > 0;
 	}
 
@@ -1635,6 +1687,17 @@ export class PostgresPlayerFactsRepository implements PlayerFactsRepository
 		return rows.map(factsFromRow);
 	}
 
+	async pitchTypeFactsOf(gamePk: number): Promise<PlayerGamePitchTypeFacts[]>
+	{
+		const { rows } = await this.db.execute(sql`SELECT * FROM player_game_pitch_type_facts WHERE game_pk = ${gamePk}`) as unknown as { rows: Record<string, unknown>[] };
+		return rows.map((row) => ({
+			playerId: Number(row.player_id),
+			role: row.role as PlayerGamePitchTypeFacts["role"],
+			pitchType: row.pitch_type as string,
+			...countsFromRow(row),
+		}));
+	}
+
 	async sweep(): Promise<PlayerFactsSweep | null>
 	{
 		const { rows } = await this.db.execute(sql`SELECT * FROM player_facts_sweep WHERE id = 1`) as unknown as { rows: Record<string, unknown>[] };
@@ -1646,5 +1709,383 @@ export class PostgresPlayerFactsRepository implements PlayerFactsRepository
 			passStartedAt: row.pass_started_at as string,
 			restUntil: row.rest_until as string | null,
 		} : null;
+	}
+}
+
+/** A value the driver hands back as JSON text (node-postgres for `json`) or already parsed (PGlite, `jsonb`), parsed. */
+function parsedJson<T>(value: unknown): T
+{
+	return (typeof value === "string" ? JSON.parse(value) : value) as T;
+}
+
+/**
+ * The games that should have a row in `game_pitch_type_totals` on the dates `from` through `to` (S230 AC 3), one SQL
+ * fragment the check and both writes use, so the check never fires for a game a write can't cover: each game listed
+ * on a date's `schedule_days` row (read by its primary key), joined to `game_states` on `game_pk` with its
+ * `official_date` equal to that date (so a game listed on two days, suspended or postponed, counts once, on its
+ * current date, and a listed game with no state row has no row yet), of `season` (its date's year), regular season by
+ * the listing's own type, else `R` when the day lists an `R` game (`factsGameType`'s rule: `storedGameType`,
+ * `dayRegularSeason`), and its two teams from the same listing. The caller keeps `to` on or before `mlbToday`.
+ * Columns: `game_pk`, `official_date`, `home_team_id`, `away_team_id`.
+ */
+export const PITCH_TYPE_TOTALS_GAMES = (season: number, from: SQL, to: SQL): SQL => sql`SELECT gs.game_pk, sd.date AS official_date,
+		CASE WHEN jsonb_typeof(x->'teams'->'home'->'id') = 'number' THEN (x->'teams'->'home'->>'id')::integer END AS home_team_id,
+		CASE WHEN jsonb_typeof(x->'teams'->'away'->'id') = 'number' THEN (x->'teams'->'away'->>'id')::integer END AS away_team_id
+	FROM schedule_days sd
+	CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(sd.document->'games') = 'array' THEN sd.document->'games' ELSE '[]'::jsonb END) x
+	JOIN game_states gs ON gs.game_pk = CASE WHEN jsonb_typeof(x->'gamePk') = 'number' THEN (x->>'gamePk')::integer END AND gs.official_date = sd.date
+	WHERE sd.date BETWEEN ${from} AND ${to} AND substr(sd.date, 1, 4) = ${String(season)}
+		AND CASE WHEN jsonb_typeof(x->'gameType') = 'string' THEN x->>'gameType'
+			WHEN EXISTS (SELECT 1 FROM jsonb_array_elements(sd.document->'games') y WHERE y->>'gameType' = 'R') THEN 'R' END = 'R'`;
+
+/** `count` columns of `alias` summed (`sum(alias.c)::integer AS c`, …), in `PITCH_TYPE_COUNT_FIELDS`' order. */
+function summedCounts(alias: string, as = true): SQL
+{
+	return sql.raw(PITCH_TYPE_COUNT_COLUMNS.map(([, column]) => `sum(${alias}.${column})::integer${as ? ` AS ${column}` : ""}`).join(", "));
+}
+
+/** The count columns, optionally prefixed by `alias`. */
+function countColumns(alias?: string): SQL
+{
+	return sql.raw(PITCH_TYPE_COUNT_COLUMNS.map(([, column]) => (alias ? `${alias}.${column}` : column)).join(", "));
+}
+
+/** The per-game upsert's `SET` list. */
+const TOTALS_UPDATES = sql.raw("season = excluded.season, official_date = excluded.official_date, watermark = excluded.watermark, computed_at = excluded.computed_at, totals = excluded.totals");
+
+/**
+ * The check (statement 1, S230 AC 4), exported so the cost test can `EXPLAIN` the very statement the adapter runs: the
+ * newest season with pitch-type facts (`max(season)` on the season index, one row at any size: never `EXISTS … WHERE
+ * season = …` or `DISTINCT season`, which a measured plan showed scanning every season), both candidate seasons' state
+ * rows by key, S233's sweep cursor, each candidate season's newest `extracted_at` (a backward scan of S233's
+ * `(season, extracted_at)` index) and the today step's conditions for `year` through {@link PITCH_TYPE_TOTALS_GAMES}
+ * for today: a kept game with no row dated today, a row dated today (the `(season, official_date)` index) whose game
+ * left the set, or, when today lists a kept game, a game of the season dated before today extracted after the today
+ * watermark (a range of S233's index from it). Every read is keyed or an index range a date bounds.
+ */
+export function pitchTypeCheckStatement(q: PitchTypeCheckQuery): SQL
+{
+	return sql`WITH listed AS MATERIALIZED (
+		${PITCH_TYPE_TOTALS_GAMES(q.year, sql`${q.today}`, sql`${q.today}`)}
+	), dated AS MATERIALIZED (
+		SELECT game_pk FROM game_pitch_type_totals WHERE season = ${q.year} AND official_date = ${q.today}
+	), cur AS MATERIALIZED (
+		SELECT today_watermark FROM player_pitch_type_aggregations WHERE season = ${q.year} AND kind = 'current'
+	)
+	SELECT (SELECT max(season) FROM player_game_pitch_type_facts) AS newest_season,
+		(SELECT coalesce(jsonb_agg(jsonb_build_object('season', a.season, 'kind', a.kind, 'watermark', a.watermark, 'ranAt', a.ran_at,
+			'todayWatermark', a.today_watermark, 'todayDate', a.today_date)), '[]'::jsonb)
+			FROM player_pitch_type_aggregations a WHERE a.season BETWEEN ${q.year - 1} AND ${q.year}) AS states,
+		w.passes_finished, w.pass_extractor_version,
+		(SELECT max(extracted_at) FROM player_facts_games WHERE season = ${q.year}) AS newest_this,
+		(SELECT max(extracted_at) FROM player_facts_games WHERE season = ${q.year - 1}) AS newest_before,
+		EXISTS (SELECT 1 FROM cur) AND (
+			EXISTS (SELECT 1 FROM listed l WHERE NOT EXISTS (SELECT 1 FROM dated d WHERE d.game_pk = l.game_pk))
+			OR EXISTS (SELECT 1 FROM dated d WHERE NOT EXISTS (SELECT 1 FROM listed l WHERE l.game_pk = d.game_pk))
+			OR (EXISTS (SELECT 1 FROM listed) AND EXISTS (SELECT 1 FROM player_facts_games p
+				WHERE p.season = ${q.year} AND p.extracted_at > (SELECT today_watermark FROM cur) AND p.official_date < ${q.today}))
+		) AS today_due
+	FROM (SELECT 1) one LEFT JOIN player_facts_sweep w ON w.id = 1`;
+}
+
+/**
+ * Statement 3 (S230 AC 3–4): the daily pass or the today step, one statement of data-modifying CTEs, exported so the
+ * cost tests can `EXPLAIN` it.
+ *
+ * - `guard`: the `current` state row's compare-and-set on the values the check read (or, for the season's first run,
+ *   an `INSERT … ON CONFLICT DO NOTHING`), held back while a game of the season is claimed inside its lease (S233's
+ *   partial `claimed_at` index, as the gate reads it). Every other CTE joins its `RETURNING`, so a run that lost a race
+ *   or that a claim holds back changes nothing, its state row included.
+ * - `span`: the dates rewritten. The today step: today. The daily pass: from the earliest official date among the
+ *   season's games extracted since the state row's watermark (the season's first day on its first run), through today,
+ *   inside the season.
+ * - `facts`, `daily`: the season's pitch-type facts with their dates (S233's `player_facts_games.official_date`),
+ *   summed per player, role, pitch type and date. Every season-bounded read starts from the season's games in
+ *   `player_facts_games` and takes each game's rows by key, so a pass reads its own season's rows only, however large
+ *   a share of the table that season is (a plain `WHERE season = …` let the planner scan both seasons' rows).
+ * - `members`: each kept game's players ({@link PITCH_TYPE_TOTALS_GAMES}): an extracted game's, those with pitch-type
+ *   facts in it; any other's, every player whose latest facts this season (`player_game_facts`, read only when such a
+ *   game is listed) are for either of its teams.
+ * - `timeline`, `running`: one probe row per member and each of his keys at the game's date, ordered before that
+ *   date's facts, so the running sum (`SUM(…) OVER (… ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)`) at a probe is
+ *   that key's latest running row dated before the game; the game's own facts are taken out (`own`) when they are filed
+ *   under an earlier date.
+ * - `written`: one `jsonb` row per kept game, overwritten only from a watermark at least as new (ADR-022); `moved`:
+ *   rows of the covered dates whose game left the set.
+ * - The daily pass also: the other seasons' per-game rows deleted; the earlier season's totals when due (its state row
+ *   compared and set, an upsert of the new keys and a delete of the keys absent from them, disjoint); and the
+ *   pitch-type facts, totals and state rows of seasons before the year before `year` deleted.
+ *
+ * Games of an earlier date whose game moved to a date before the span keep their old row until a pass covers it (the
+ * agent's reading: a game is postponed to a later date, rarely an earlier one).
+ */
+export function pitchTypeWriteStatement(w: PitchTypeWrite): SQL
+{
+	const season = w.season;
+	if (w.kind === "today" && w.read === null) throw new Error("the today step runs only after the season's first daily pass");
+	const claimed = sql`EXISTS (SELECT 1 FROM player_facts_games WHERE claimed_at IS NOT NULL AND claimed_at > ${w.leaseAfter} AND season = ${season})`;
+	const daily = w.kind === "daily";
+	const guard = w.read === null
+		? sql`INSERT INTO player_pitch_type_aggregations (season, kind, watermark, ran_at, today_watermark, today_date)
+			SELECT ${season}, 'current', ${w.watermark}, ${w.at}, ${w.watermark}, ${w.today} WHERE NOT ${claimed}
+			ON CONFLICT DO NOTHING RETURNING 1`
+		: sql`UPDATE player_pitch_type_aggregations SET ${daily ? sql`watermark = ${w.watermark}, ran_at = ${w.at}, ` : sql``}today_watermark = ${w.watermark}, today_date = ${w.today}
+			WHERE season = ${season} AND kind = 'current' AND watermark = ${w.read.watermark} AND ran_at = ${w.read.ranAt}
+				AND today_watermark IS NOT DISTINCT FROM ${w.read.todayWatermark}::text AND today_date IS NOT DISTINCT FROM ${w.read.todayDate}::text AND NOT ${claimed}
+			RETURNING 1`;
+	const seasonStart = `${season}-01-01`;
+	const seasonEnd = `${season}-12-31`;
+	const from = !daily ? sql`${w.today}::text`
+		: w.read === null ? sql`${seasonStart}::text`
+			: sql`GREATEST(LEAST(COALESCE((SELECT min(official_date) FROM player_facts_games WHERE season = ${season} AND extracted_at > ${w.read.watermark}), ${w.today}), ${w.today}), ${seasonStart})`;
+	const gated = sql`EXISTS (SELECT 1 FROM guard)`;
+	const zeros = sql.raw(PITCH_TYPE_COUNT_COLUMNS.map(([, column]) => `0 AS ${column}`).join(", "));
+	const runningSums = sql.raw(PITCH_TYPE_COUNT_COLUMNS.map(([, column]) => `sum(${column}) OVER w AS ${column}`).join(", "));
+	const net = sql.raw(PITCH_TYPE_COUNT_COLUMNS.map(([, column]) => `r.${column} - coalesce(o.${column}, 0) AS ${column}`).join(", "));
+	const entry = sql.raw(`jsonb_build_array(e.role, e.pitch_type, ${PITCH_TYPE_COUNT_COLUMNS.map(([, column]) => `e.${column}`).join(", ")})`);
+	const earlier = daily && w.earlier !== null ? w.earlier : null;
+	const earlierParts = earlier === null ? sql`` : sql`, earlier_guard AS (
+		INSERT INTO player_pitch_type_aggregations (season, kind, watermark, ran_at) SELECT ${earlier.season}, 'earlier', ${earlier.watermark}, ${w.at} WHERE ${gated}
+		${earlier.read === null ? sql`ON CONFLICT DO NOTHING` : sql`ON CONFLICT (season, kind) DO UPDATE SET watermark = excluded.watermark, ran_at = excluded.ran_at
+			WHERE player_pitch_type_aggregations.watermark = ${earlier.read.watermark} AND player_pitch_type_aggregations.ran_at = ${earlier.read.ranAt}`}
+		RETURNING 1
+	), earlier_new AS (
+		SELECT f.player_id, f.role, f.pitch_type, ${summedCounts("f")}
+		FROM player_facts_games g CROSS JOIN LATERAL (SELECT * FROM player_game_pitch_type_facts p WHERE p.game_pk = g.game_pk OFFSET 0) f
+		WHERE g.season = ${earlier.season} AND EXISTS (SELECT 1 FROM earlier_guard) GROUP BY f.player_id, f.role, f.pitch_type
+	), earlier_upsert AS (
+		INSERT INTO player_pitch_type_results (season, player_id, role, pitch_type, ${countColumns()})
+		SELECT ${earlier.season}, player_id, role, pitch_type, ${countColumns()} FROM earlier_new
+		ON CONFLICT (season, player_id, role, pitch_type) DO UPDATE SET ${sql.raw(PITCH_TYPE_COUNT_COLUMNS.map(([, column]) => `${column} = excluded.${column}`).join(", "))}
+		RETURNING 1
+	), earlier_removed AS (
+		DELETE FROM player_pitch_type_results r WHERE r.season = ${earlier.season} AND EXISTS (SELECT 1 FROM earlier_guard)
+			AND NOT EXISTS (SELECT 1 FROM earlier_new n WHERE n.player_id = r.player_id AND n.role = r.role AND n.pitch_type = r.pitch_type)
+		RETURNING 1
+	)`;
+	const dailyParts = !daily ? sql`` : sql`, other_seasons AS (
+		DELETE FROM game_pitch_type_totals t WHERE ${gated} AND (t.season < ${season} OR t.season > ${season}) RETURNING 1
+	), retired_facts AS (
+		DELETE FROM player_game_pitch_type_facts WHERE ${gated} AND season < ${w.year - 1} RETURNING 1
+	), retired_results AS (
+		DELETE FROM player_pitch_type_results WHERE ${gated} AND season < ${w.year - 1} RETURNING 1
+	), retired_states AS (
+		DELETE FROM player_pitch_type_aggregations WHERE ${gated} AND season < ${w.year - 1} RETURNING 1
+	)${earlierParts}`;
+	return sql`WITH guard AS (
+		${guard}
+	), span AS (
+		SELECT ${from} AS from_date, LEAST(${w.today}::text, ${seasonEnd}::text) AS to_date
+	), listed AS MATERIALIZED (
+		${PITCH_TYPE_TOTALS_GAMES(season, sql`(SELECT from_date FROM span)`, sql`(SELECT to_date FROM span)`)}
+	), facts AS MATERIALIZED (
+		-- Each of the season's games, then its rows by the key's game_pk prefix (OFFSET 0 keeps the lateral a keyed lookup a
+		-- game, never a scan of every season's rows, whatever share of the table the season is).
+		SELECT f.game_pk, f.player_id, f.role, f.pitch_type, g.official_date AS d, ${countColumns("f")}
+		FROM player_facts_games g CROSS JOIN LATERAL (SELECT * FROM player_game_pitch_type_facts p WHERE p.game_pk = g.game_pk OFFSET 0) f
+		WHERE g.season = ${season} AND ${gated}
+	), daily AS MATERIALIZED (
+		SELECT player_id, role, pitch_type, d, ${summedCounts("f")} FROM facts f GROUP BY player_id, role, pitch_type, d
+	), extracted AS MATERIALIZED (
+		SELECT DISTINCT game_pk, player_id FROM facts WHERE game_pk IN (SELECT game_pk FROM listed)
+	), latest AS (
+		SELECT DISTINCT ON (pf.player_id) pf.player_id, pf.team_id
+		FROM player_facts_games g CROSS JOIN LATERAL (SELECT player_id, team_id, game_pk FROM player_game_facts f WHERE f.game_pk = g.game_pk OFFSET 0) pf
+		WHERE g.season = ${season} AND EXISTS (SELECT 1 FROM listed l WHERE NOT EXISTS (SELECT 1 FROM extracted e WHERE e.game_pk = l.game_pk))
+		ORDER BY pf.player_id, g.official_date DESC, pf.game_pk DESC
+	), members AS MATERIALIZED (
+		SELECT l.game_pk, l.official_date, e.player_id FROM listed l JOIN extracted e ON e.game_pk = l.game_pk
+		UNION ALL
+		SELECT l.game_pk, l.official_date, p.player_id FROM listed l JOIN latest p ON p.team_id = l.home_team_id OR p.team_id = l.away_team_id
+		WHERE NOT EXISTS (SELECT 1 FROM extracted e WHERE e.game_pk = l.game_pk)
+	), keys AS (
+		SELECT DISTINCT player_id, role, pitch_type FROM daily
+	), timeline AS (
+		SELECT player_id, role, pitch_type, d, 1 AS seq, NULL::integer AS game_pk, ${countColumns()} FROM daily
+		UNION ALL
+		SELECT k.player_id, k.role, k.pitch_type, m.official_date, 0, m.game_pk, ${zeros} FROM members m JOIN keys k ON k.player_id = m.player_id
+	), running AS (
+		SELECT game_pk, player_id, role, pitch_type, d, seq, ${runningSums} FROM timeline
+		WINDOW w AS (PARTITION BY player_id, role, pitch_type ORDER BY d, seq ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)
+	), own AS (
+		SELECT * FROM facts WHERE game_pk IN (SELECT game_pk FROM listed)
+	), entries AS (
+		SELECT r.game_pk, r.player_id, r.role, r.pitch_type, ${net}
+		FROM running r LEFT JOIN own o ON o.game_pk = r.game_pk AND o.player_id = r.player_id AND o.role = r.role AND o.pitch_type = r.pitch_type AND o.d < r.d
+		WHERE r.seq = 0
+	), per_player AS (
+		SELECT m.game_pk, m.player_id,
+			coalesce(jsonb_agg(${entry} ORDER BY e.role COLLATE "C", e.pitch_type COLLATE "C") FILTER (WHERE e.role IS NOT NULL), '[]'::jsonb) AS arr
+		FROM members m LEFT JOIN entries e ON e.game_pk = m.game_pk AND e.player_id = m.player_id AND (e.pitches > 0 OR e.plate_appearances > 0)
+		GROUP BY m.game_pk, m.player_id
+	), blobs AS (
+		SELECT l.game_pk, l.official_date, coalesce(jsonb_object_agg(p.player_id::text, p.arr) FILTER (WHERE p.player_id IS NOT NULL), '{}'::jsonb) AS totals
+		FROM listed l LEFT JOIN per_player p ON p.game_pk = l.game_pk GROUP BY l.game_pk, l.official_date
+	), written AS (
+		INSERT INTO game_pitch_type_totals (game_pk, season, official_date, watermark, computed_at, totals)
+		SELECT game_pk, ${season}, official_date, ${w.watermark}, ${w.at}, totals FROM blobs WHERE ${gated}
+		ON CONFLICT (game_pk) DO UPDATE SET ${TOTALS_UPDATES} WHERE excluded.watermark >= game_pitch_type_totals.watermark
+		RETURNING 1
+	), moved AS (
+		DELETE FROM game_pitch_type_totals t WHERE ${gated} AND t.season = ${season}
+			AND t.official_date BETWEEN (SELECT from_date FROM span) AND (SELECT to_date FROM span)
+			AND NOT EXISTS (SELECT 1 FROM listed l WHERE l.game_pk = t.game_pk)
+		RETURNING 1
+	)${dailyParts}
+	SELECT (SELECT count(*) FROM guard)::integer AS won, (SELECT from_date FROM span) AS from_date,
+		(SELECT count(*) FROM written)::integer AS rows, (SELECT count(*) FROM moved)::integer AS moved,
+		${daily ? sql`(SELECT count(*) FROM other_seasons)::integer` : sql`0`} AS other_seasons,
+		${earlier !== null ? sql`(SELECT count(*) FROM earlier_upsert)::integer` : sql`0`} AS earlier_rows,
+		${earlier !== null ? sql`(SELECT count(*) FROM earlier_removed)::integer` : sql`0`} AS earlier_removed,
+		${daily ? sql`((SELECT count(*) FROM retired_facts) + (SELECT count(*) FROM retired_results) + (SELECT count(*) FROM retired_states))::integer` : sql`0`} AS retired`;
+}
+
+/** A totals blob (player id → `[role, pitchType, …counts]`) as `PitchTypePlayerTotals`, players by id, entries as stored. */
+function playersFromBlob(blob: Record<string, (string | number)[][]>): PitchTypePlayerTotals[]
+{
+	return Object.entries(blob).map(([playerId, entries]) => ({
+		playerId: Number(playerId),
+		entries: entries.map(([role, pitchType, ...counts]) => ({
+			role: role as PitchTypeEntry["role"],
+			pitchType: String(pitchType),
+			...Object.fromEntries(PITCH_TYPE_COUNT_COLUMNS.map(([field], i) => [field, Number(counts[i])])) as PitchTypeCounts,
+		})),
+	})).sort((a, b) => a.playerId - b.playerId);
+}
+
+/** A `game_pitch_type_totals` row as `PitchTypeGameTotals`. */
+function gameTotalsFromRow(row: Record<string, unknown>): PitchTypeGameTotals
+{
+	return {
+		gamePk: Number(row.game_pk),
+		season: Number(row.season),
+		officialDate: row.official_date as string,
+		watermark: row.watermark as string,
+		computedAt: row.computed_at as string,
+		players: playersFromBlob(parsedJson(row.totals)),
+	};
+}
+
+/** A `player_pitch_type_aggregations` row as `PitchTypeAggregationState`. */
+function stateFromRow(row: Record<string, unknown>): PitchTypeAggregationState
+{
+	return {
+		season: Number(row.season),
+		kind: row.kind as PitchTypeAggregationState["kind"],
+		watermark: row.watermark as string,
+		ranAt: (row.ran_at ?? row.ranAt) as string,
+		todayWatermark: (row.today_watermark ?? row.todayWatermark ?? null) as string | null,
+		todayDate: (row.today_date ?? row.todayDate ?? null) as string | null,
+	};
+}
+
+/**
+ * BT's results by pitch type in Postgres (S230 AC 3–6): the check ({@link pitchTypeCheckStatement}), the one-statement
+ * daily pass and today step ({@link pitchTypeWriteStatement}), and the route's reads.
+ */
+export class PostgresPitchTypeResultsRepository implements PitchTypeResultsRepository
+{
+	constructor(private readonly db: PostgresDb) {}
+
+	async check(query: PitchTypeCheckQuery): Promise<PitchTypeCheckReading>
+	{
+		const { rows } = await this.db.execute(pitchTypeCheckStatement(query)) as unknown as { rows: Record<string, unknown>[] };
+		const row = rows[0]!;
+		return {
+			newestFactsSeason: row.newest_season === null ? null : Number(row.newest_season),
+			states: parsedJson<Record<string, unknown>[]>(row.states).map(stateFromRow),
+			passesFinished: Number(row.passes_finished ?? 0),
+			passExtractorVersion: row.pass_extractor_version === null ? null : Number(row.pass_extractor_version),
+			newestExtractedAt: {
+				[query.year]: row.newest_this as string | null,
+				[query.year - 1]: row.newest_before as string | null,
+			},
+			todayDue: row.today_due === true,
+		};
+	}
+
+	async write(write: PitchTypeWrite): Promise<PitchTypeWriteResult>
+	{
+		const { rows } = await this.db.execute(pitchTypeWriteStatement(write)) as unknown as { rows: Record<string, unknown>[] };
+		const row = rows[0]!;
+		const written = Number(row.won) > 0;
+		return {
+			written,
+			from: written ? row.from_date as string : null,
+			rows: Number(row.rows),
+			moved: Number(row.moved),
+			otherSeasons: Number(row.other_seasons),
+			earlierRows: Number(row.earlier_rows),
+			earlierRemoved: Number(row.earlier_removed),
+			retired: Number(row.retired),
+		};
+	}
+
+	async gameReading(gamePk: number): Promise<PitchTypeGameReading>
+	{
+		const { rows } = await this.db.execute(sql`WITH st AS (
+			SELECT official_date FROM game_states WHERE game_pk = ${gamePk}
+		), rec AS (
+			SELECT season, official_date, game_type, EXISTS (SELECT 1 FROM player_game_pitch_type_facts p WHERE p.game_pk = ${gamePk}) AS extracted
+			FROM player_facts_games WHERE game_pk = ${gamePk}
+		)
+		SELECT (SELECT official_date FROM st) AS state_date,
+			(SELECT jsonb_build_object('season', season, 'officialDate', official_date, 'gameType', game_type, 'extracted', extracted) FROM rec) AS record,
+			CASE WHEN NOT EXISTS (SELECT 1 FROM rec WHERE game_type IS NOT NULL) THEN
+				(SELECT jsonb_agg(jsonb_build_object('gamePk', x->'gamePk', 'gameType', x->'gameType'))
+					FROM schedule_days sd, jsonb_array_elements(sd.document->'games') x
+					WHERE sd.date = coalesce((SELECT official_date FROM st), (SELECT official_date FROM rec))) END AS day_games,
+			(SELECT to_jsonb(t) FROM game_pitch_type_totals t WHERE t.game_pk = ${gamePk}) AS totals,
+			(SELECT max(season) FROM player_game_pitch_type_facts) AS newest_season`) as unknown as { rows: Record<string, unknown>[] };
+		const row = rows[0]!;
+		const record = row.record === null ? null : parsedJson<{ season: number;
+			officialDate: string;
+			gameType: string | null;
+			extracted: boolean; }>(row.record);
+		const dayGames = row.day_games === null || row.day_games === undefined ? null : parsedJson<{ gamePk: unknown;
+			gameType?: unknown; }[]>(row.day_games);
+		return {
+			stateDate: (row.state_date ?? null) as string | null,
+			record,
+			listedType: record?.gameType ?? factsGameType(gamePk, dayGames),
+			totals: row.totals === null ? null : gameTotalsFromRow(parsedJson(row.totals)),
+			newestFactsSeason: row.newest_season === null ? null : Number(row.newest_season),
+		};
+	}
+
+	async seasonTotals(season: number, gamePk: number): Promise<PitchTypePlayerTotals[]>
+	{
+		const { rows } = await this.db.execute(sql`SELECT p.player_id, r.role, r.pitch_type, ${countColumns("r")}
+			FROM (SELECT DISTINCT player_id FROM player_game_pitch_type_facts WHERE game_pk = ${gamePk}) p
+			LEFT JOIN player_pitch_type_results r ON r.season = ${season} AND r.player_id = p.player_id
+			ORDER BY p.player_id, r.role COLLATE "C", r.pitch_type COLLATE "C"`) as unknown as { rows: Record<string, unknown>[] };
+		const players = new Map<number, PitchTypePlayerTotals>();
+		for (const row of rows)
+		{
+			const playerId = Number(row.player_id);
+			const found = players.get(playerId) ?? {
+				playerId,
+				entries: [],
+			};
+			players.set(playerId, found);
+			if (row.role !== null) found.entries.push({
+				role: row.role as PitchTypeEntry["role"],
+				pitchType: row.pitch_type as string,
+				...countsFromRow(row),
+			});
+		}
+		return [...players.values()];
+	}
+
+	async state(season: number, kind: PitchTypeAggregationKind): Promise<PitchTypeAggregationState | null>
+	{
+		const { rows } = await this.db.execute(sql`SELECT * FROM player_pitch_type_aggregations WHERE season = ${season} AND kind = ${kind}`) as unknown as { rows: Record<string, unknown>[] };
+		return rows[0] ? stateFromRow(rows[0]) : null;
+	}
+
+	async gameTotals(gamePk: number): Promise<PitchTypeGameTotals | null>
+	{
+		const { rows } = await this.db.execute(sql`SELECT * FROM game_pitch_type_totals WHERE game_pk = ${gamePk}`) as unknown as { rows: Record<string, unknown>[] };
+		return rows[0] ? gameTotalsFromRow(rows[0]) : null;
 	}
 }

@@ -15,8 +15,10 @@ import {
 import { migratedPglite } from "../adapters/postgres/migrate.js";
 import type { PostgresDb } from "../adapters/postgres/repos.js";
 import {
-	PostgresGameProjectionRepository, PostgresGameStateRepository, PostgresGameRepository, PostgresPlayerFactsRepository, PostgresScheduleRepository,
+	PostgresGameProjectionRepository, PostgresGameStateRepository, PostgresGameRepository, PostgresPitchTypeResultsRepository, PostgresPlayerFactsRepository,
+	PostgresScheduleRepository,
 } from "../adapters/postgres/repos.js";
+import { readGamePitchTypes } from "./pitch-type-results.js";
 import { factsBatchDue } from "./player-facts.js";
 import { seedFromFixtures } from "./seed.js";
 
@@ -92,5 +94,40 @@ describe("seedFromFixtures (S51)", () =>
 		});
 		const season = (await playerFacts.gameRecord(823823))!.season;
 		expect((await factsBatchDue(playerFacts, season, null, new Date())).due).toBe(true);
+	});
+
+	it("S230 AC 7: runs the daily pass after the facts, taking the seeded games' season as the current one, so local dev has before-game rows", async () =>
+	{
+		const { db } = await migratedPglite();
+		const games = new PostgresGameRepository(db);
+		const pitchTypes = new PostgresPitchTypeResultsRepository(db);
+		const playerFacts = new PostgresPlayerFactsRepository(db);
+		const deps = {
+			mlb: new FixtureMlbStatsClient(),
+			schedules: new PostgresScheduleRepository(db),
+			games,
+			projections: new PostgresGameProjectionRepository(db),
+			gameStates: new PostgresGameStateRepository(db),
+			playerFacts,
+			pitchTypes,
+		};
+		const days = await seedFromFixtures(deps, nodeFixtureFiles(FIXTURES_ROOT));
+		const season = Number([...days].sort().at(-1)!.slice(0, 4));
+		expect(await pitchTypes.state(season, "current")).toMatchObject({
+			season,
+			kind: "current",
+		});
+		expect((await playerFacts.pitchTypeFactsOf(823823)).length).toBeGreaterThan(0);
+		const row = await pitchTypes.gameTotals(823823);
+		expect(row).toMatchObject({
+			season: 2026,
+			officialDate: "2026-09-05",
+		});
+		const answer = await readGamePitchTypes(pitchTypes, 823823, new Date());
+		expect(answer?.body.kind).toBe("before-game");
+		expect(answer?.body.players.length).toBeGreaterThan(20);
+		// Seeding again compares and sets the state row, as the cron does, and keeps the rows.
+		await seedFromFixtures(deps, nodeFixtureFiles(FIXTURES_ROOT));
+		expect(await pitchTypes.gameTotals(823823)).not.toBeNull();
 	});
 });

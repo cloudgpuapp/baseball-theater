@@ -9,7 +9,7 @@ import {
 	wholeFetchedGame,
 } from "@bt/domain";
 import type {
-	BackgroundWork, ExtrasRepairRepository, GameProjectionRepository, GameRepository, GameStateRepository, MlbStatsClient, PlayerFactsRepository,
+	BackgroundWork, ExtrasRepairRepository, GameProjectionRepository, GameRepository, GameStateRepository, MlbStatsClient, PitchTypeResultsRepository, PlayerFactsRepository,
 	PlayerIdRepository, PlayerRegister, PlayerXrefSource,
 	ScheduleRepository, VenueFieldRepository,
 } from "@bt/ports";
@@ -91,6 +91,12 @@ export type IngestDeps = {
 	 * (`extractDuePlayerFacts`) and `pnpm db:seed` extracts every seeded game. Absent (most tests), neither runs.
 	 */
 	playerFacts?: PlayerFactsRepository;
+	/**
+	 * BT's results by pitch type (S230): the cron's pitch-type-results step keeps them from the player facts
+	 * (`runPitchTypeResults`), `pnpm db:seed` runs its daily pass, and the pitch-types route reads them. Absent (most
+	 * tests), the step never runs and the route answers 404.
+	 */
+	pitchTypes?: PitchTypeResultsRepository;
 	/**
 	 * The player-id job's sources (S209 AC 1): the Chadwick register and MLB's cross-references, both set with live MLB
 	 * data only (`createWorkerApp`), so local fixture runs and tests never fetch the register; absent, the job never runs.

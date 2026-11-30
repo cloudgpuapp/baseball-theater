@@ -153,6 +153,24 @@ export const ROUTE_DESCRIPTIONS: Record<ApiRoute, RouteDescription> = {
 			404: "No game with that id.",
 		},
 	},
+	"GET /api/v1/games/:gamePk/pitch-types": {
+		operationId: "getGamePitchTypes",
+		summary: "BT's own results by pitch type for a game's players (S230): for each player, role (batter, pitcher) and pitch type, every count (pitches, swings, whiffs, batted balls, hard-hit balls, two-strike pitches, put-aways, plate appearances, at-bats, hits, total bases, strikeouts, walks) beside its rates (usage, batting average, slugging, whiff, strikeout, put-away and hard-hit rates; null when a rate's denominator is 0). The figures are BT's own, computed from the pitches it stores, not fetched from Baseball Savant, so they may differ slightly from Savant's (`source: \"bt\"`). `kind` says which: `before-game`, the current season's totals of the game's players before the game's date (never the game's own result); `full-season`, an earlier season's full totals for the game's players, which include the game shown and the games after it; `unavailable`, no players (no row yet, a season BT has no figures for, or a game that isn't regular season). An answer that can't change is cacheable for a day; one that may (a game dated today, or one that may yet get a row) for at most the edge floor.",
+		parameters: [
+			{
+				name: "gamePk",
+				in: "path",
+				required: true,
+				description: "MLB game id.",
+				schema: {
+					type: "integer",
+				},
+			},
+		],
+		errors: {
+			404: "No game with that id.",
+		},
+	},
 	"GET /api/v1/venues/:venueId/field.svg": {
 		operationId: "getVenueField",
 		summary: "A ballpark's field outline: Baseball Savant's 250×250 SVG drawing of the park, for MLB's venue id (a game's `venue.id`), as BT keeps it. BT asks Savant for a park's drawing when it first stores a game there and removes anything that could run or load from elsewhere (scripts, event handlers, outside links) before keeping it; the browser never asks Savant. Cacheable for a day in the browser and 30 days at the edge.",
