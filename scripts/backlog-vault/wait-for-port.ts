@@ -1,5 +1,5 @@
 /**
- * `node scripts/wait-for-port.ts <port> [timeoutMs]`: exits 0 once something accepts TCP
+ * `node scripts/backlog-vault/wait-for-port.ts <port> [timeoutMs]`: exits 0 once something accepts TCP
  * connections on localhost:<port>, or 1 after the timeout (default 60 s).
  *
  * `pnpm lighthouse:serve` starts the web preview only after the API is listening, so the
@@ -15,7 +15,7 @@ const timeoutMs = Number(process.argv[3] ?? 60_000);
 
 if (!Number.isInteger(port) || port <= 0)
 {
-	console.error("usage: node scripts/wait-for-port.ts <port> [timeoutMs]");
+	console.error("usage: node scripts/backlog-vault/wait-for-port.ts <port> [timeoutMs]");
 	process.exit(2);
 }
 

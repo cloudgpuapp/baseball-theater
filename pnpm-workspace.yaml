@@ -2,7 +2,9 @@ packages:
     - "packages/*"
     - "functions"
     - "web"
-    # ADR-030 rule 1: every area with its own code and tests is a unit.
-    - "scripts"
+    # ADR-030 rule 1: every area with its own code and tests is a unit. scripts/ is two (S225, rule 4):
+    # the backlog tool and the law tests, since Turborepo does not support a unit nested inside another.
+    - "scripts/backlog-vault"
+    - "scripts/laws"
     - "tools"
     - "e2e"

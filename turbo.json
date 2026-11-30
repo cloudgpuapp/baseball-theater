@@ -144,10 +144,24 @@
 			"outputs": ["coverage/**"],
 			"env": ["BT_FUNCTIONS_SHARDED", "BT_COVERAGE_SHARD"]
 		},
-		// The law-test unit (rule 4): its tests read the whole repository's structure, so every file
-		// outside scripts/ they read is named here, each unit's manifest by name (law (c)), and the
-		// configs worktree-ports.test.ts imports with every file they import in turn.
-		"@bt/scripts#test": {
+		// The law tests (ADR-030 rule 4 as amended by S225; owner, 2026-11-28: "Yes, their own unit
+		// (Recommended)"): scripts/laws/ holds every test that enforces a row of docs/v3/LAWS.md or reads files
+		// outside scripts/ to check a property of the product tree. Each file outside the unit they read is
+		// named here, so a change to one reruns them and any other change replays them: every unit's manifest
+		// by name (law L16) and the root's, the workspace list; the units' Vitest configs test-load.test.ts
+		// imports; the workflows (laws P11, L12, ci-law, release-order, build-label-workflow); the docs under
+		// docs/v3/ and changelog.d/ (the laws registry, the ADR's settings, the backlog notes, the ledger and
+		// its frozen AUDIT.md, which check-at-commit, merge-safety, worktree-for and product-tree.test.ts read
+		// or archive); the skills, agents and CLAUDE.md (law L18, the pnpm commands the rules name); the
+		// shell scripts beside the units they run or read (verify.sh's task list, audit.sh and lib/ in
+		// merge-safety, plan-review.py, which the recorded scope_files' barrier tests ask, the non-grader
+		// scripts the pnpm-commands test reads, all but the graders' runner, which
+		// law L12 keeps out of this file); web/vite.config.ts with each
+		// file it imports, e2e/playwright.config.ts and lighthouserc.json (worktree-ports.test.ts); the files
+		// laws.test.ts finds each enforced law's check in (.size-limit.json, .jscpd.json, codegen.test.ts); and
+		// functions/src/** (test-load.test.ts reads every file there). The backlog tool's modules they
+		// import reach their hash through the workspace dependency on @bt/backlog-vault (rule 5).
+		"@bt/laws#test": {
 			"dependsOn": ["^typecheck"],
 			"inputs": [
 				"$TURBO_DEFAULT$",
@@ -158,40 +172,74 @@
 				"$TURBO_ROOT$/packages/ports/package.json",
 				"$TURBO_ROOT$/functions/package.json",
 				"$TURBO_ROOT$/web/package.json",
-				"$TURBO_ROOT$/scripts/package.json",
+				"$TURBO_ROOT$/scripts/backlog-vault/package.json",
 				"$TURBO_ROOT$/tools/package.json",
 				"$TURBO_ROOT$/e2e/package.json",
-				"$TURBO_ROOT$/packages/domain/vitest.config.ts",
-				"$TURBO_ROOT$/packages/mlb-api/vitest.config.ts",
-				"$TURBO_ROOT$/packages/ports/vitest.config.ts",
 				"$TURBO_ROOT$/functions/vitest.config.ts",
 				"$TURBO_ROOT$/web/vitest.config.ts",
-				"$TURBO_ROOT$/tools/vitest.config.js",
-				"$TURBO_ROOT$/e2e/vitest.config.ts",
 				"$TURBO_ROOT$/.github/**",
 				"$TURBO_ROOT$/.claude/skills/**",
 				"$TURBO_ROOT$/.claude/agents/**",
-				"$TURBO_ROOT$/.claude/settings.json",
-				"$TURBO_ROOT$/.husky/**",
-				"$TURBO_ROOT$/docs/**",
+				"$TURBO_ROOT$/docs/v3/**",
 				"$TURBO_ROOT$/changelog.d/**",
-				"$TURBO_ROOT$/releases/**",
 				"$TURBO_ROOT$/CLAUDE.md",
-				"$TURBO_ROOT$/CHANGELOG.md",
 				"$TURBO_ROOT$/.gitignore",
-				"$TURBO_ROOT$/.size-limit.json",
-				"$TURBO_ROOT$/.jscpd.json",
+				"$TURBO_ROOT$/scripts/verify.sh",
+				"$TURBO_ROOT$/scripts/audit.sh",
+				"$TURBO_ROOT$/scripts/lib/**",
+				"$TURBO_ROOT$/scripts/claude-review/**",
+				"$TURBO_ROOT$/scripts/build-release.sh",
+				"$TURBO_ROOT$/scripts/ci-changes.sh",
+				"$TURBO_ROOT$/scripts/goal.sh",
+				"$TURBO_ROOT$/scripts/milestone-recheck.sh",
+				"$TURBO_ROOT$/scripts/parity-debt.sh",
+				"$TURBO_ROOT$/scripts/preview-pr-open.sh",
+				"$TURBO_ROOT$/scripts/release-order.sh",
+				"$TURBO_ROOT$/scripts/review-debt.sh",
+				"$TURBO_ROOT$/scripts/review-gate.sh",
+				"$TURBO_ROOT$/scripts/with-verify-lock.sh",
+				"$TURBO_ROOT$/scripts/worktree-for.sh",
 				"$TURBO_ROOT$/web/vite.config.ts",
 				"$TURBO_ROOT$/web/src/layout/version.ts",
 				"$TURBO_ROOT$/web/src/pwa/**",
 				"$TURBO_ROOT$/packages/domain/src/release-notes.ts",
 				"$TURBO_ROOT$/packages/domain/src/calendar-date.ts",
 				"$TURBO_ROOT$/e2e/playwright.config.ts",
-				"$TURBO_ROOT$/functions/src/**",
-				"$TURBO_ROOT$/web/src/api/codegen.test.ts"
+				"$TURBO_ROOT$/lighthouserc.json",
+				"$TURBO_ROOT$/.size-limit.json",
+				"$TURBO_ROOT$/.jscpd.json",
+				"$TURBO_ROOT$/web/src/api/codegen.test.ts",
+				"$TURBO_ROOT$/functions/src/**"
 			],
-			// Its Vitest root is backlog-vault/, where the coverage summary lands.
-			"outputs": ["backlog-vault/coverage/**"]
+			"outputs": []
+		},
+		// The backlog tool's own tests (rule 4 as amended by S225): the ledger, text records, claims, run
+		// journal, debt scripts' helpers, the local check's narrowing and stamp, and the commit hook, run on
+		// this unit's code and temporary repositories. They read no product file, so a product change replays
+		// them; the files they declare are the shell scripts beside the unit that they copy into those
+		// repositories and run (audit.sh and lib/, the debt and review-gate scripts, the release and CI-change
+		// scripts, the entry point verify.sh and the lock, the hook's entry), the Python plan-review.test.ts
+		// runs, and the root package.json, whose one-script change claims.test.ts replays (S224 AC 5).
+		"@bt/backlog-vault#test": {
+			"dependsOn": ["^typecheck"],
+			"inputs": [
+				"$TURBO_DEFAULT$",
+				"$TURBO_ROOT$/package.json",
+				"$TURBO_ROOT$/scripts/audit.sh",
+				"$TURBO_ROOT$/scripts/lib/**",
+				"$TURBO_ROOT$/scripts/claude-review/**",
+				"$TURBO_ROOT$/scripts/build-release.sh",
+				"$TURBO_ROOT$/scripts/ci-changes.sh",
+				"$TURBO_ROOT$/scripts/milestone-recheck.sh",
+				"$TURBO_ROOT$/scripts/parity-debt.sh",
+				"$TURBO_ROOT$/scripts/pre-commit-tests.ts",
+				"$TURBO_ROOT$/scripts/review-debt.sh",
+				"$TURBO_ROOT$/scripts/review-gate.sh",
+				"$TURBO_ROOT$/scripts/verify.sh",
+				"$TURBO_ROOT$/scripts/with-verify-lock.sh"
+			],
+			"outputs": ["coverage/**"],
+			"env": ["BT_FUNCTIONS_SHARDED", "BT_COVERAGE_SHARD"]
 		},
 		// Repo-wide root tasks (rule 3): each reads files of every unit at once and runs no ESLint, tsc
 		// or Vitest. No edge joins them to a unit's task. Each names the root package.json, which holds

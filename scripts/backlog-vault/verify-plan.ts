@@ -147,7 +147,7 @@ export function changedFiles(root: string): string[]
 
 if (process.argv[1] === fileURLToPath(import.meta.url))
 {
-	const root = fileURLToPath(new URL("..", import.meta.url));
+	const root = fileURLToPath(new URL("../..", import.meta.url));
 	const all = process.argv.includes("--all");
 	let changed: string[];
 	try { changed = changedFiles(root); }

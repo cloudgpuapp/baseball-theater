@@ -29,12 +29,12 @@ import { fileURLToPath } from "node:url";
 import {
 	afterAll, beforeAll, describe, expect, it,
 } from "vitest";
-import { FROZEN_AUDIT_SHA256, readLedger } from "./ledger.ts";
+import { FROZEN_AUDIT_SHA256, readLedger } from "../backlog-vault/ledger.ts";
 import {
 	parseFields, readRecords, renderFields, renderRecord,
-} from "./text-records.ts";
-import { renderRunEntry, summarizeRun } from "./runs.ts";
-import { featureNames } from "./source.ts";
+} from "../backlog-vault/text-records.ts";
+import { renderRunEntry, summarizeRun } from "../backlog-vault/runs.ts";
+import { featureNames } from "../backlog-vault/source.ts";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const CLI = join(ROOT, "scripts/backlog-vault/cli.ts");

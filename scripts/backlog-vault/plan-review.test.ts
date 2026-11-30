@@ -1,6 +1,7 @@
 /**
  * scripts/claude-review/test_plan_review.py (S156 AC 2: plan-review.py's `is_reviewer_path` and its grader
- * carve-out, which `/run-backlog`'s barrier reads through claims.ts), run in the law-test unit's `test` task (`@bt/scripts#test`) so `pnpm verify` and CI run them too. The
+ * carve-out, which `/run-backlog`'s barrier reads through claims.ts), run in the backlog tool's `test` task
+ * (`@bt/backlog-vault#test` since S225) so `pnpm verify` and CI run them too. The
  * environment is built from scratch with PYTHONDONTWRITEBYTECODE=1: importing plan-review.py must not rewrite its tracked __pycache__
  * or add an untracked one.
  */

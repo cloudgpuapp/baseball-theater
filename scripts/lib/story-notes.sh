@@ -130,7 +130,8 @@ json_report() {
 # verify_changed <base> — prints each part of the gate (`pnpm verify`) that differs between <base> and HEAD, one
 # path a line, and is true when any did: the `verify` or `verify:run` line of package.json (`verify` runs the gate
 # through the one-at-a-time lock, scripts/with-verify-lock.sh, and `verify:run` was the gate itself before S168);
-# since ADR-030, the entry point and its narrowing (scripts/verify.sh, scripts/verify-plan.ts) and the lock; and
+# since ADR-030, the entry point and its narrowing (scripts/verify.sh, scripts/backlog-vault/verify-plan.ts, which
+# S225 moved from scripts/verify-plan.ts, so both paths count) and the lock; and
 # turbo.json when what it runs changes: its globalDependencies, the set of task keys or any task's dependsOn.
 # A task's inputs never count, since ADR-030 rule 6 has stories add them as they find new reads.
 verify_changed()
@@ -142,7 +143,7 @@ verify_changed()
   fi
   while IFS= read -r path; do
     [ -n "$path" ] && echo "$path" && changed=1
-  done < <(git diff --name-only "$1" HEAD -- scripts/verify.sh scripts/verify-plan.ts scripts/with-verify-lock.sh)
+  done < <(git diff --name-only "$1" HEAD -- scripts/verify.sh scripts/verify-plan.ts scripts/backlog-vault/verify-plan.ts scripts/with-verify-lock.sh)
   if [ "$(turbo_gate_shape "$1")" != "$(turbo_gate_shape HEAD)" ]; then
     echo turbo.json
     changed=1
@@ -151,7 +152,7 @@ verify_changed()
 }
 
 # turbo_gate_shape <rev> — the parts of <rev>'s turbo.json that decide what the gate runs (its whole-line `//`
-# comments stripped, as scripts/verify-plan.ts readTurbo does), as one JSON line; empty when it has none.
+# comments stripped, as scripts/backlog-vault/verify-plan.ts readTurbo does), as one JSON line; empty when it has none.
 turbo_gate_shape()
 {
   git show "$1:turbo.json" 2>/dev/null | node -e '

@@ -27,7 +27,7 @@
  */
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { entryTasks } from "./build-graph.ts";
+import { entryTasks } from "../backlog-vault/build-graph.ts";
 import { fileURLToPath } from "node:url";
 import {
 	describe, expect, it,

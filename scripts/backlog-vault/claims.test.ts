@@ -16,7 +16,7 @@ import {
 } from "vitest";
 import type { Claim, RunEvent } from "./claims.ts";
 import {
-	branchesNaming, claimBarrierFlags, ClaimsError, compareClaim, hotKeys, isBarrierPath, lockDir, makeClaim, mergeFindings, normalizeEntries, orderQuestions, outsideClaim,
+	branchesNaming, ClaimsError, compareClaim, hotKeys, isBarrierPath, lockDir, makeClaim, mergeFindings, orderQuestions, outsideClaim,
 	parseFindings, parseQuestions, readClaims, reviewEditsToInFlight, reviewerFlags, rootScriptChange, uncoveredBlocked, withClaimsLock, writeClaim,
 	INSTALL_HOOKS,
 } from "./claims.ts";
@@ -209,44 +209,6 @@ describe("barrier paths", () =>
 		const flags = reviewerFlags(paths);
 		expect(flags).toEqual([false, false, true, true]);
 		expect(paths.map((p, i) => isBarrierPath(p, flags[i] ?? false))).toEqual([false, false, true, false]);
-	});
-
-	it("S224 AC 5: S151's recorded scope_files are not a barrier", () =>
-	{
-		// Its newest text record's fields block, decided against this repository's tracked files (directory entries expand).
-		const repo = join(dirname(CLI), "../..");
-		const text = spawnSync(process.execPath, [join(dirname(CLI), "text-records.ts"), "newest", "S151"], {
-			cwd: repo,
-			encoding: "utf8",
-		}).stdout;
-		const block = /^scope_files:\n((?:\s+- .*\n)+)/m.exec(text)?.[1] ?? "";
-		const files = normalizeEntries(repo, [...block.matchAll(/- "?([^"\n]+)"?/g)].map((m) => m[1] ?? ""));
-		// It ran alone for these two, files only web builds with.
-		expect(files).toEqual(expect.arrayContaining(["web/vite.config.ts", "web/tsconfig*.json", "web/src/", "packages/domain/"]));
-		expect(claimBarrierFlags(repo, files).some(Boolean)).toBe(false);
-	});
-
-	it("S224 AC 5: other stories' recorded scope_files keep the barriers they should", () =>
-	{
-		// Each story's text record as it was read for this test (records are never edited, so a later edit can't move it).
-		const repo = join(dirname(CLI), "../..");
-		const cases: [string, string, boolean][] = [
-			["S222", "docs/v3/audit/2026-11-28/20261128T183055Z-S222-edit.md", true],
-			["S223", "docs/v3/audit/2026-11-30/20261130T025524Z-S223-edit.md", true],
-			["S204", "docs/v3/audit/2026-11-30/20261130T005420Z-S204-edit.md", false],
-			["S269", "docs/v3/audit/2026-11-29/20261129T233927Z-S269-edit.md", false],
-		];
-		for (const [id, record, barrier] of cases)
-		{
-			const text = spawnSync(process.execPath, [join(dirname(CLI), "text-records.ts"), "body", record], {
-				cwd: repo,
-				encoding: "utf8",
-			}).stdout;
-			const block = /^scope_files:\n((?:\s+- .*\n)+)/m.exec(text)?.[1] ?? "";
-			const files = normalizeEntries(repo, [...block.matchAll(/- "?([^"\n]+)"?/g)].map((m) => m[1] ?? ""));
-			expect(files.length, id).toBeGreaterThan(3);
-			expect(claimBarrierFlags(repo, files).some(Boolean), id).toBe(barrier);
-		}
 	});
 
 	it("S224 AC 2: a package's build config is a hot file keyed by its own path", () =>

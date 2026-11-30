@@ -1,26 +1,36 @@
-import { resolve } from "node:path";
 import { coverageConfigDefaults, defineConfig } from "vitest/config";
 
+/**
+ * The backlog tool's own tests (`@bt/backlog-vault#test`, ADR-030 rule 4 as amended by S225; owner,
+ * 2026-11-28: "Yes, their own unit (Recommended)"): the ledger, text records, claims, run journal, debt
+ * scripts, the local check's narrowing and stamp and the commit hook, each run against this unit's code,
+ * the shell scripts beside it and temporary repositories, never the product tree. The tests that read
+ * the product tree to check one of its properties are the law tests, `scripts/laws/` (`@bt/laws#test`);
+ * turbo.json names every file outside this folder these tests read, so a product change replays them.
+ */
 export default defineConfig({
 	test: {
 		coverage: {
-			// The unit's root is backlog-vault/, so the entry-point modules beside it (the local check's
-			// narrowing and its ledger record, ADR-030 rules 7 and 9, and the finishing gate's stamp, S222)
-			// are named here to fall under the floors.
-			// With allowExternal, files are matched by absolute path, so each pattern is absolute, and the
-			// default exclude's dot-folder pattern is dropped: a worktree lives under .claude/worktrees/, so
-			// it would exclude every file and report 0/0, which passes any floor.
+			// Files are matched by absolute path (allowExternal), so the pattern is absolute, and the default
+			// exclude's dot-folder pattern is dropped: a worktree lives under .claude/worktrees/, so it would
+			// exclude every file and report 0/0, which passes any floor. Since S225 the local check's narrowing,
+			// ledger record and stamp live in this folder, so the include names no file outside it.
 			allowExternal: true,
-			include: [`${import.meta.dirname}/**/*.ts`, resolve(import.meta.dirname, "../verify-plan.ts"), resolve(import.meta.dirname, "../verify-record.ts"), resolve(import.meta.dirname, "../verify-stamp.ts")],
-			exclude: coverageConfigDefaults.exclude.filter((p) => p !== "**/[.]**"),
+			include: [`${import.meta.dirname}/**/*.ts`],
+			// The commit hook and the port waiter moved in with S225 from outside the floors' files (they run as
+			// processes, which the worker's coverage doesn't see); they stay out, so the floors keep measuring
+			// the files they were measured on (rule 21's ratchet compares like with like).
+			exclude: [...coverageConfigDefaults.exclude.filter((p) => p !== "**/[.]**"), "**/pre-commit-tests.ts", "**/wait-for-port.ts"],
 			// Floors (law L6; S168 made this a unit): the measured value rounded down, ratchet only.
 			// Measured 2026-11-26: lines 76.53, branches 89.57, functions 88, statements 76.53; with verify-plan.ts
 			// and verify-record.ts counted (S168 pre-PR review): lines 76.56, branches 89.62, functions 88.16.
+			// Measured 2026-11-30, after S225 moved the law tests to scripts/laws/: lines 77.67, branches 89.05,
+			// functions 88.61, statements 77.67.
 			thresholds: {
-				lines: 76,
+				lines: 77,
 				branches: 89,
 				functions: 88,
-				statements: 76,
+				statements: 77,
 			},
 		},
 		root: import.meta.dirname,

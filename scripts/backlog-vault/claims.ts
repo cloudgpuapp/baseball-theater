@@ -185,9 +185,12 @@ const TURBO_JSON = /(^|\/)turbo\.json$/;
  * speed review's tooling stories T1–T7 in the backlog?": "Yes, all seven"). Running them beside other
  * items is safe because each item's worktree isolates the edit, the claims fix the merge order of a config two items
  * share (a hot file, {@link hotKeys}), and CI checks each pull request's merge result. `is_reviewer_path` itself
- * is unchanged, so the pre-PR review still re-reads them. The root configs (`turbo.json` among them, {@link BARRIER_FILES}),
- * `scripts/` (review tooling, `scripts/backlog-vault/` among it), `tools/`, `e2e/` (not a workspace package: its
- * vitest.config.ts runs the selector tests inside `pnpm verify`) and any config nested below a package's root stay barriers.
+ * is unchanged, so the pre-PR review still re-reads them. The exception covers only the product units,
+ * `packages/<name>/`, `functions/` and `web/`. Every other workspace unit stays a barrier by choice, since its configs change
+ * how the tooling or the checks run for every item: `scripts/backlog-vault/` (the backlog tool) and `scripts/laws/` (the law
+ * tests; S225 split them from one `scripts` unit), `tools/` and `e2e/` (a unit since S168, whose vitest.config.ts runs the
+ * selector tests inside `pnpm verify`), with the rest of `scripts/` (review tooling). So do the root configs (`turbo.json`
+ * among them, {@link BARRIER_FILES}) and any config nested below a package's root.
  */
 const PACKAGE_OWN_CONFIG = /^(packages\/[^/]+|functions|web)\/(package\.json|tsconfig[a-z.]*\.json|[a-z.-]+\.config\.[a-z]+)$/;
 /** The {@link PACKAGE_OWN_CONFIG} files that are hot, each keyed by its own path: all but package.json (pnpm-lock.yaml orders those). */

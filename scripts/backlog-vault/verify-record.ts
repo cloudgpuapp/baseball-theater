@@ -4,7 +4,7 @@
  * those replayed from the cache, and those in the full graph it didn't touch (not affected), so a
  * narrowed or replayed run is never recorded as the whole gate.
  *
- *   node scripts/verify-record.ts --since <epoch ms> [--graph <dry-run.json>] [--root <dir>]
+ *   node scripts/backlog-vault/verify-record.ts --since <epoch ms> [--graph <dry-run.json>] [--root <dir>]
  *
  * Prints Markdown table rows. `--graph` names a saved dry run of the full task list (else it runs one).
  */
@@ -58,7 +58,7 @@ export function gateRows(r: { ran: string[];
 if (process.argv[1] === fileURLToPath(import.meta.url))
 {
 	const arg = (name: string): string | undefined => { const i = process.argv.indexOf(name); return i === -1 ? undefined : process.argv[i + 1]; };
-	const root = arg("--root") ?? fileURLToPath(new URL("..", import.meta.url));
+	const root = arg("--root") ?? fileURLToPath(new URL("../..", import.meta.url));
 	const since = Number(arg("--since") ?? 0);
 	const runs = join(root, ".turbo/runs");
 	let files: string[] = [];
@@ -68,6 +68,6 @@ if (process.argv[1] === fileURLToPath(import.meta.url))
 	const graphFile = arg("--graph");
 	let graph: string[];
 	if (graphFile) graph = (JSON.parse(readFileSync(graphFile, "utf8")) as { tasks: SummaryTask[] }).tasks.filter((t) => t.command !== "<NONEXISTENT>").map((t) => t.taskId);
-	else graph = (await import("./backlog-vault/build-graph.ts")).dryRun(root).map((t) => t.taskId);
+	else graph = (await import("./build-graph.ts")).dryRun(root).map((t) => t.taskId);
 	console.log(gateRows(gateRecord(summaries, graph)));
 }

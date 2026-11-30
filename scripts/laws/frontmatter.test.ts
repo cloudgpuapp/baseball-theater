@@ -8,7 +8,7 @@
  * whose frontmatter fails to parse without any error, so the Agent tool silently stops listing that
  * agent. PR #668 left two apostrophes unescaped inside `pre-pr-reviewer`'s single-quoted description
  * ("the diff's risk", "note 00's review log"); every session after it found no `pre-pr-reviewer` to
- * dispatch until #672. `@bt/scripts#test` declares `.claude/agents/**` and `.claude/skills/**` as
+ * dispatch until #672. `@bt/laws#test` declares `.claude/agents/**` and `.claude/skills/**` as
  * inputs (turbo.json), so an edit to either re-runs this test instead of replaying it.
  *
  * Assumes the `yaml` package parses as strictly as Claude Code's loader: the negative cases below show

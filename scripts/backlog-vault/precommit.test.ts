@@ -12,7 +12,7 @@ import { FIXTURE, notesFor } from "./fixture.ts";
 import { buildFromNotes } from "./assemble.ts";
 import { readNotes } from "./notes-dir.ts";
 import {
-	BUILT_DOCS, FROZEN_AUDIT, NOTES_DIR, RETIRED_BACKLOG, runPrecommit,
+	BUILT_DOCS, NOTES_DIR, RETIRED_BACKLOG, runPrecommit,
 } from "./precommit.ts";
 
 /** The repository root (this file is scripts/backlog-vault/precommit.test.ts). */
@@ -176,32 +176,6 @@ describe("runPrecommit", () =>
 			expect(result.message).toContain(`${path}: built by pnpm backlog:build and git-ignored`);
 			git("rm", "-q", "--cached", path);
 		}
-	});
-
-	it("refuses any staged content for the frozen AUDIT.md but its frozen bytes, and its deletion (law L13)", () =>
-	{
-		const frozen = readFileSync(join(REPO_ROOT, FROZEN_AUDIT));
-		mkdirSync(join(repo, "docs/v3"), {
-			recursive: true,
-		});
-		writeFileSync(join(repo, FROZEN_AUDIT), frozen);
-		git("add", FROZEN_AUDIT);
-		// Staging exactly the frozen bytes passes: a merge from stage that resolves AUDIT.md to them.
-		expect(runPrecommit(repo).ok).toBe(true);
-		git("commit", "-qm", "frozen ledger");
-
-		writeFileSync(join(repo, FROZEN_AUDIT), Buffer.concat([frozen, Buffer.from("\n## 2026-11-21 — S9 completed\n")]));
-		git("add", FROZEN_AUDIT);
-		expect(runPrecommit(repo)).toMatchObject({
-			ok: false,
-			message: expect.stringContaining("is frozen history (S156, law L13)"),
-		});
-
-		git("rm", "-q", "-f", FROZEN_AUDIT);
-		expect(runPrecommit(repo)).toMatchObject({
-			ok: false,
-			message: expect.stringContaining("may not be deleted or moved"),
-		});
 	});
 
 	it("the real repository tracks none of the built docs or the retired BACKLOG.md (works in a shallow clone)", () =>

@@ -61,7 +61,7 @@
     story to `done`, or inserts, removes, or re-scopes a story (including inside a backlog review), updates
     the baseline in the same commit: the area rows its change reaches, in
     `docs/v3/backlog/frame/01 Current baseline.md` (each row's **State** citing the story ID and the
-    concrete path/command that now exists; two stories that edit rows with an unchanged row between them merge cleanly; git merges by line, so edits to adjacent rows conflict and are resolved by keeping both, `scripts/backlog-vault/merge-safety.test.ts`), and, for
+    concrete path/command that now exists; two stories that edit rows with an unchanged row between them merge cleanly; git merges by line, so edits to adjacent rows conflict and are resolved by keeping both, `scripts/laws/merge-safety.test.ts`), and, for
     a `done` story, a one-paragraph `**Baseline:**` line in its text (`scripts/audit.sh edit`, before its snapshot) saying what it changed in the
     baseline, as the **As of** prose did (S156); it starts with what changed, never with "**S<N>** landed:", which the build already writes before it (S156's own line did, so the generated As of line reads "**S156** landed: **S156** landed: …"). The **As of** line (date, HEAD it describes, the newest
     story landed by ledger stamp and its `**Baseline:**` text) is never hand-edited: `pnpm backlog:build`

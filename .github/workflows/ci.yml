@@ -81,7 +81,8 @@ jobs:
                   esac
 
     # What a docs-only change can break: the generated backlog (pnpm backlog:check, the graph's
-    # //#backlog:check task in a code run), the law-test unit's own tests (ledger, laws, index) and the
+    # //#backlog:check task in a code run), the law tests (@bt/laws: the laws registry, the ledger, the
+    # backlog notes, the skills and agents; the backlog tool's own tests read no docs, S225) and the
     # format of the Markdown Prettier checks (outside docs/, which .prettierignore leaves out). The
     # verify job checks the same Markdown for code changes, as the graph's //#format:md task.
     docs:
@@ -115,8 +116,8 @@ jobs:
                   GH_TOKEN: ${{ github.token }}
               run: pnpm backlog:sync && pnpm backlog:check --live
 
-            - name: Backlog vault and law tests (the law-test unit's test task, ADR-030)
-              run: pnpm --filter @bt/scripts test
+            - name: Law tests (the law-test unit's test task, @bt/laws#test, ADR-030 rule 4)
+              run: pnpm --filter @bt/laws test
 
             - name: Markdown format
               run: pnpm format:md

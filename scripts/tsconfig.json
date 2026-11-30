@@ -1,10 +1,13 @@
 {
+	// scripts/ is no unit since S225 (its units are backlog-vault/ and laws/, each with its own tsconfig).
+	// This covers only the hook's entry beside them, so ESLint's typed rules find a project for it.
 	"extends": "../tsconfig.base.json",
 	"compilerOptions": {
 		"types": ["node"],
 		"lib": ["ES2022"],
 		"allowImportingTsExtensions": true,
-		"erasableSyntaxOnly": true
+		"erasableSyntaxOnly": true,
+		"noEmit": true
 	},
-	"include": ["*.ts", "backlog-vault/**/*.ts"]
+	"include": ["pre-commit-tests.ts"]
 }

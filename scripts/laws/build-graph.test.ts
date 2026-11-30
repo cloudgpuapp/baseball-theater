@@ -20,10 +20,10 @@ import {
 } from "vitest";
 import {
 	inputCovers, plan, readTurbo, readUnits, unitOf,
-} from "../verify-plan.ts";
+} from "../backlog-vault/verify-plan.ts";
 import {
 	copyTree, dryRun, ROOT, type GraphTask,
-} from "./build-graph.ts";
+} from "../backlog-vault/build-graph.ts";
 
 const units = readUnits(ROOT);
 const turbo = readTurbo(ROOT);
