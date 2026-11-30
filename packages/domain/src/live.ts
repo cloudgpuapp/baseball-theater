@@ -5,7 +5,7 @@
  */
 import { pitchOutcome } from "./pitch-outcome.js";
 import {
-	isAtBat, isHit, isPlateAppearance,
+	isAtBat, isHit, isPlateAppearance, totalBases,
 } from "./play-predicates.js";
 import type { AtBat, PitchBreaks } from "./plays.js";
 import type { GameLive } from "./types.js";
@@ -130,7 +130,7 @@ export function batterLine(plays: readonly AtBat[], batterId: number, throughAtB
 	return {
 		atBats: done.filter((play) => isAtBat(play)).length,
 		hits: done.filter((play) => isHit(play)).length,
-		homeRuns: done.filter((play) => play.result.eventType === "home_run").length,
+		homeRuns: done.filter((play) => totalBases(play) === 4).length,
 		rbi: done.reduce((sum, play) => sum + play.result.rbi, 0),
 	};
 }

@@ -224,6 +224,10 @@ export function playerGameFacts(snapshot: Pick<GameSnapshot, "plays" | "teams" |
  * `gameType` ({@link storedGameType}); when it has none, `R` if the day holds a regular-season game
  * ({@link dayRegularSeason} true); else null, unknown, as on a day stored before S167 or a game its day doesn't list
  * (`dayGames` null when no day is stored). Only an `R` game is extracted; an unknown one is tried again later.
+ *
+ * An untyped game beside a typed `R` game is `R` here, though `dayRegularSeasonTeamIds` counts such a day as unproven
+ * for its teams' seasons: AC 5 defines unknown as the game's own type and the day's both null, so the day's answer
+ * stands for a game that carries none.
  */
 export function factsGameType(gamePk: number, dayGames: readonly { gamePk: unknown;
 	gameType?: unknown; }[] | null): string | null
@@ -231,4 +235,24 @@ export function factsGameType(gamePk: number, dayGames: readonly { gamePk: unkno
 	const own = dayGames?.find((game) => game.gamePk === gamePk);
 	if (dayGames === null || own === undefined) return null;
 	return storedGameType(own.gameType) ?? (dayRegularSeason(dayGames.map((game) => game.gameType)) ? "R" : null);
+}
+
+/**
+ * A game's team ids as the player-facts step records them without reading its document (S233 AC 5: a game that isn't
+ * extracted is recorded from its schedule day alone): the home and away `id` of the game's own listing in its stored
+ * schedule day. Each is the number when it is an integer (`distinctTeamIds`' test of a team id; the values come out of
+ * a stored document), else null; both are null when no day is stored or the day doesn't list the game. An extracted
+ * game takes its teams from its snapshot instead.
+ */
+export function factsGameTeams(gamePk: number, dayGames: readonly { gamePk: unknown;
+	homeTeamId?: unknown;
+	awayTeamId?: unknown; }[] | null): { homeTeamId: number | null;
+	awayTeamId: number | null; }
+{
+	const own = dayGames?.find((game) => game.gamePk === gamePk);
+	const id = (value: unknown) => (Number.isInteger(value) ? value as number : null);
+	return {
+		homeTeamId: id(own?.homeTeamId),
+		awayTeamId: id(own?.awayTeamId),
+	};
 }

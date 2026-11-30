@@ -13,9 +13,8 @@
  * unknown type is recorded, logged and retried a day later from its schedule day alone.
  */
 import {
-	factsGameType, FINAL_STATUS_CODES, GAME_RECHECK_CLAIM_LEASE_MS, mlbToday, PLAYER_FACTS_EXTRACTOR_VERSION, playerGameFacts,
+	addDays, factsGameTeams, factsGameType, FINAL_STATUS_CODES, GAME_RECHECK_CLAIM_LEASE_MS, mlbToday, PLAYER_FACTS_EXTRACTOR_VERSION, playerGameFacts,
 } from "@bt/domain";
-import type { GameSnapshot } from "@bt/domain";
 import type {
 	GameRepository, PlayerFactsClaimedGame, PlayerFactsDueQuery, PlayerFactsRepository,
 } from "@bt/ports";
@@ -46,7 +45,13 @@ export const PLAYER_FACTS_SWEEP_INTERVAL_MS = 7 * DAY_MS;
 /** How long a game of unknown type waits before its schedule day is read again (a day). */
 export const PLAYER_FACTS_UNKNOWN_TYPE_RETRY_MS = DAY_MS;
 
-/** The most statements a run makes (S233 AC 6): the due-and-claim statement, then one read and one write a game. */
+/**
+ * The most statements a run makes (S233 AC 6): the due-and-claim statement, then one read and one write a game (a
+ * failed read's failure record takes the write's place). A write the database refuses is logged, and its game rested by
+ * one more statement only while that still fits in this count; a game whose statements no longer fit, or a refused one
+ * that can't be rested, is left claimed: a recent game is taken again after its lease, and one from the sweep's date,
+ * like a failed one, on the sweep's next pass.
+ */
 export const PLAYER_FACTS_STATEMENTS_PER_RUN = 1 + 2 * PLAYER_FACTS_GAMES_PER_RUN;
 
 /**
@@ -75,20 +80,18 @@ export type PlayerFactsDeps = {
 	extractorVersion?: number;
 };
 
-/** What one run did, game by game: extracted (with its rows), recorded without facts (and why), or failed. */
+/**
+ * What one run did, game by game: extracted (with its rows), recorded without facts (and why), refused as not newer,
+ * failed (rested), or deferred (left claimed when its statements no longer fit in {@link PLAYER_FACTS_STATEMENTS_PER_RUN}:
+ * a recent game is taken again after its lease, one from the sweep's date on the sweep's next pass).
+ */
 export type PlayerFactsRunResult = {
 	from: "recent" | "sweep" | "none";
 	sweepMoved: boolean;
 	games: { gamePk: number;
-		outcome: "extracted" | "not-regular-season" | "unknown-type" | "failed" | "refused";
+		outcome: "extracted" | "not-regular-season" | "unknown-type" | "failed" | "refused" | "deferred";
 		rows?: number; }[];
 };
-
-/** A `YYYY-MM-DD` date `days` before `date`. */
-function daysBefore(date: string, days: number): string
-{
-	return new Date(Date.parse(`${date}T00:00:00Z`) - days * DAY_MS).toISOString().slice(0, 10);
-}
 
 /**
  * The due statement's inputs for a run at `now` (S233 AC 5): the recent dates are `mlbToday` and the
@@ -99,12 +102,12 @@ export function playerFactsDueQuery(now: Date, extractorVersion = PLAYER_FACTS_E
 {
 	const today = mlbToday(now);
 	const at = now.getTime();
-	const recentFrom = daysBefore(today, PLAYER_FACTS_LOOKBACK_DAYS);
+	const recentFrom = addDays(today, -PLAYER_FACTS_LOOKBACK_DAYS);
 	return {
 		at: now.toISOString(),
 		recentFrom,
 		recentTo: today,
-		sweepEdge: daysBefore(recentFrom, 1),
+		sweepEdge: addDays(recentFrom, -1),
 		seasonFloor: `${Number(today.slice(0, 4)) - 1}-01-01`,
 		finalCodes: FINAL_STATUS_CODES,
 		extractorVersion,
@@ -116,15 +119,19 @@ export function playerFactsDueQuery(now: Date, extractorVersion = PLAYER_FACTS_E
 	};
 }
 
-/** The record fields every write of a claimed game shares. */
+/**
+ * The record fields every write of a claimed game shares. Its teams come from its schedule day's listing
+ * (`factsGameTeams`), since a game that isn't extracted is recorded without its document: this reads AC 5's "reads a
+ * game's document only to extract it" over its "both team ids (from the snapshot)" for those records. An extracted
+ * game's write overrides them from the snapshot it reads.
+ */
 function recordOf(game: PlayerFactsClaimedGame, at: string, extractorVersion: number)
 {
 	return {
 		gamePk: game.gamePk,
 		season: Number(game.officialDate.slice(0, 4)),
 		officialDate: game.officialDate,
-		homeTeamId: game.homeTeamId,
-		awayTeamId: game.awayTeamId,
+		...factsGameTeams(game.gamePk, game.dayGames),
 		statusCode: game.statusCode,
 		version: game.version,
 		extractorVersion,
@@ -136,9 +143,12 @@ function recordOf(game: PlayerFactsClaimedGame, at: string, extractorVersion: nu
  * One run of the player-facts step: the due-and-claim statement, then for each claimed game its type (as recorded, else
  * from its schedule day, `factsGameType`); a regular-season game's document read and its facts extracted and stored in
  * one write; any other recorded without facts (an unknown type logged and rested a day) without reading its document.
- * A game whose document can't be read or extracted keeps its old facts, rests for {@link PLAYER_FACTS_RETRY_MS} and is
- * logged with the reason; the run goes on with the next game. A database failure rejects the run (the Worker logs the
- * job's error), and the claims it made lapse with their lease.
+ * A game whose document can't be read or extracted, or whose write the database refuses (a row it can't hold), keeps
+ * its old facts, is logged with the reason and rests for {@link PLAYER_FACTS_RETRY_MS}; the run goes on with the next
+ * game. The run never makes more than {@link PLAYER_FACTS_STATEMENTS_PER_RUN} statements: a game that no longer fits,
+ * or a refused one whose failure record doesn't, is left claimed; a recent game is taken again after its lease, and one
+ * from the sweep's date, like a failed one, on the sweep's next pass. A failure of the due-and-claim statement, or of
+ * any failure record, rejects the run (the Worker logs the job's error), and the claims it made lapse with their lease.
  */
 export async function extractDuePlayerFacts(deps: PlayerFactsDeps): Promise<PlayerFactsRunResult>
 {
@@ -146,61 +156,91 @@ export async function extractDuePlayerFacts(deps: PlayerFactsDeps): Promise<Play
 	const at = now.toISOString();
 	const extractorVersion = deps.extractorVersion ?? PLAYER_FACTS_EXTRACTOR_VERSION;
 	const claim = await deps.playerFacts.claimDueGames(playerFactsDueQuery(now, extractorVersion));
+	let statements = 1;
 	const result: PlayerFactsRunResult = {
 		from: claim.from,
 		sweepMoved: claim.sweepMoved,
 		games: [],
 	};
+	// When a game left claimed is taken again: the cursor moves past the sweep's date while it is claimed.
+	const retaken = claim.from === "sweep" ? "taken again on the sweep's next pass" : "taken again after its lease";
 	for (const game of claim.games)
 	{
 		const gameType = game.recordedType ?? factsGameType(game.gamePk, game.dayGames);
-		if (gameType !== "R")
+		// A regular-season game takes a read and a write; any other, the write alone.
+		if (statements + (gameType === "R" ? 2 : 1) > PLAYER_FACTS_STATEMENTS_PER_RUN)
 		{
-			if (gameType === null) console.warn(`player facts: game ${game.gamePk} (${game.officialDate}) has no known game type; recorded without facts, retried in a day`);
-			const written = await deps.playerFacts.replaceGameFacts({
-				...recordOf(game, at, extractorVersion),
-				gameType,
-				facts: [],
-				rest: gameType === null,
-			});
+			console.warn(`player facts: game ${game.gamePk} (${game.officialDate}) left claimed: no statements left in this run; ${retaken}`);
 			result.games.push({
 				gamePk: game.gamePk,
-				outcome: !written ? "refused" : gameType === null ? "unknown-type" : "not-regular-season",
+				outcome: "deferred",
 			});
 			continue;
 		}
-		let snapshot: GameSnapshot | null;
-		let facts;
+		// Set as the write starts: a throw after it is the database refusing the write, not a failed read.
+		let writing = false;
 		try
 		{
-			snapshot = await deps.games.getByPk(game.gamePk);
+			if (gameType !== "R")
+			{
+				if (gameType === null) console.warn(`player facts: game ${game.gamePk} (${game.officialDate}) has no known game type; recorded without facts, retried in a day`);
+				statements++;
+				writing = true;
+				const written = await deps.playerFacts.replaceGameFacts({
+					...recordOf(game, at, extractorVersion),
+					gameType,
+					facts: [],
+					rest: gameType === null,
+				});
+				result.games.push({
+					gamePk: game.gamePk,
+					outcome: !written ? "refused" : gameType === null ? "unknown-type" : "not-regular-season",
+				});
+				continue;
+			}
+			statements++;
+			const snapshot = await deps.games.getByPk(game.gamePk);
 			if (snapshot === null) throw new Error("no stored document");
-			facts = playerGameFacts(snapshot);
+			const facts = playerGameFacts(snapshot);
+			statements++;
+			writing = true;
+			const written = await deps.playerFacts.replaceGameFacts({
+				...recordOf(game, at, extractorVersion),
+				version: snapshot.version,
+				homeTeamId: snapshot.teams.home.id,
+				awayTeamId: snapshot.teams.away.id,
+				gameType,
+				facts,
+				rest: false,
+			});
+			result.games.push({
+				gamePk: game.gamePk,
+				outcome: written ? "extracted" : "refused",
+				rows: facts.length,
+			});
 		}
 		catch (error)
 		{
-			console.warn(`player facts: game ${game.gamePk} (${game.officialDate}) not extracted: ${error instanceof Error ? error.message : String(error)}; retried in an hour`);
-			await deps.playerFacts.failGame(game.gamePk, at);
+			const reason = error instanceof Error ? error.message : String(error);
+			// A failed read (or extraction) records its failure in the write's place, kept for it above; a refused write
+			// needs one more statement, made only while it fits.
+			if (writing && statements + 1 > PLAYER_FACTS_STATEMENTS_PER_RUN)
+			{
+				console.warn(`player facts: game ${game.gamePk} (${game.officialDate}) not ${gameType === "R" ? "extracted" : "recorded"}: ${reason}; left claimed (no statements left in this run), ${retaken}`);
+				result.games.push({
+					gamePk: game.gamePk,
+					outcome: "deferred",
+				});
+				continue;
+			}
+			console.warn(`player facts: game ${game.gamePk} (${game.officialDate}) not ${gameType === "R" ? "extracted" : "recorded"}: ${reason}; retried in an hour`);
+			statements++;
+			await deps.playerFacts.failGame(game.gamePk, at, gameType);
 			result.games.push({
 				gamePk: game.gamePk,
 				outcome: "failed",
 			});
-			continue;
 		}
-		const written = await deps.playerFacts.replaceGameFacts({
-			...recordOf(game, at, extractorVersion),
-			version: snapshot.version,
-			homeTeamId: snapshot.teams.home.id,
-			awayTeamId: snapshot.teams.away.id,
-			gameType,
-			facts,
-			rest: false,
-		});
-		result.games.push({
-			gamePk: game.gamePk,
-			outcome: written ? "extracted" : "refused",
-			rows: facts.length,
-		});
 	}
 	return result;
 }

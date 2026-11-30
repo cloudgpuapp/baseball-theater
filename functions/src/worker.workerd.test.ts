@@ -513,7 +513,7 @@ describe("the cron's round-trip lines (S220)", () =>
 			// S260 review: the pass reaches Postgres (its marked-game lookup at least), so the Worker composes its cursor.
 			expect(lines.find((line) => line.job === "extras-repair")!.roundTrips).toBeGreaterThanOrEqual(1);
 			// S233 AC 5: the player-facts step is its due-and-claim statement, one round trip with nothing due.
-			expect(lines.find((line) => line.job === "player-facts")!.roundTrips).toBeGreaterThanOrEqual(1);
+			expect(lines.find((line) => line.job === "player-facts")!.roundTrips).toBe(1);
 		}
 		finally
 		{

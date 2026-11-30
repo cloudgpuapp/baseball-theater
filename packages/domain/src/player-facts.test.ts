@@ -6,7 +6,7 @@ import {
 	HARD_HIT_MIN_MPH, isAtBat, isBattedBall, isHardHit, isHit, isPlateAppearance, isStrikeout, isWalk, totalBases,
 } from "./play-predicates.js";
 import {
-	CURVEBALL_CODES, factsGameType, playerGameFacts,
+	CURVEBALL_CODES, factsGameTeams, factsGameType, playerGameFacts,
 } from "./player-facts.js";
 import type { PlayerGameFacts } from "./player-facts.js";
 import type {
@@ -381,6 +381,42 @@ describe("the game's type (S233 AC 5)", () =>
 			gameType: "R",
 		}])).toBeNull();
 		expect(factsGameType(1, null)).toBeNull();
+	});
+
+	it("S233 AC 5: a record's team ids come from the game's own listing; anything but an integer, or no listing, is null", () =>
+	{
+		expect(factsGameTeams(1, [{
+			gamePk: 2,
+			homeTeamId: 9,
+			awayTeamId: 8,
+		}, {
+			gamePk: 1,
+			homeTeamId: 147,
+			awayTeamId: 111,
+		}])).toEqual({
+			homeTeamId: 147,
+			awayTeamId: 111,
+		});
+		expect(factsGameTeams(1, [{
+			gamePk: 1,
+			homeTeamId: "119",
+			awayTeamId: 119.5,
+		}])).toEqual({
+			homeTeamId: null,
+			awayTeamId: null,
+		});
+		expect(factsGameTeams(1, [{
+			gamePk: 2,
+			homeTeamId: 147,
+			awayTeamId: 111,
+		}])).toEqual({
+			homeTeamId: null,
+			awayTeamId: null,
+		});
+		expect(factsGameTeams(1, null)).toEqual({
+			homeTeamId: null,
+			awayTeamId: null,
+		});
 	});
 
 	it("S233 AC 5: FINAL_STATUS_CODES are exactly the codes isFinalStatus reads as final", () =>

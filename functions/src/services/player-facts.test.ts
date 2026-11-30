@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import type { GameSnapshot, PlayerGameFacts } from "@bt/domain";
 import {
-	mergeSavantPitches, PLAYER_FACTS_EXTRACTOR_VERSION, playerGameFacts,
+	addDays, mergeSavantPitches, PLAYER_FACTS_EXTRACTOR_VERSION, playerGameFacts,
 } from "@bt/domain";
 import { parseSavantGameFeedResponse } from "@bt/mlb-api";
 import { sql } from "drizzle-orm";
@@ -29,7 +29,8 @@ import { contractGame } from "../adapters/storage-contract.js";
 import { mapSavantGameFeed } from "../mappers/savant.js";
 import {
 	extractDuePlayerFacts, FACTS_BATCH_GATE_MAX_ROWS_READ, FACTS_BATCH_INTERVAL_MS, factsBatchDue, PLAYER_FACTS_CLAIM_LEASE_MS, PLAYER_FACTS_DUE_MAX_ROWS_READ,
-	PLAYER_FACTS_GAMES_PER_RUN, PLAYER_FACTS_LOOKBACK_DAYS, PLAYER_FACTS_RETRY_MS, PLAYER_FACTS_STATEMENTS_PER_RUN, PLAYER_FACTS_SWEEP_INTERVAL_MS, playerFactsDueQuery,
+	PLAYER_FACTS_GAMES_PER_RUN, PLAYER_FACTS_LOOKBACK_DAYS, PLAYER_FACTS_RETRY_MS, PLAYER_FACTS_STATEMENTS_PER_RUN, PLAYER_FACTS_SWEEP_INTERVAL_MS,
+	PLAYER_FACTS_UNKNOWN_TYPE_RETRY_MS, playerFactsDueQuery,
 } from "./player-facts.js";
 
 const FIXTURES = fileURLToPath(new URL("../../../fixtures/", import.meta.url));
@@ -44,14 +45,18 @@ type RunCount = {
 	bytes: number;
 };
 
-/** A world of stores, with the run counted, a way to fail one game's read, and the clock. */
+/** A world of stores, with the run counted, a way to fail one game's read or have the database refuse its write, and the clock. */
 type World = PlayerFactsStores & {
 	count: RunCount;
 	failing: Set<number>;
+	refusing: Set<number>;
 	run: (at: number, extractorVersion?: number) => ReturnType<typeof extractDuePlayerFacts>;
 };
 
-/** `stores` wrapped so a run's statements, documents and bytes are counted, and a game in `failing` can't be read. */
+/**
+ * `stores` wrapped so a run's statements, documents and bytes are counted, a game in `failing` can't be read, and a game
+ * in `refusing` has its write refused as the database refuses a row it can't hold (a NOT NULL or CHECK violation).
+ */
 function world(stores: PlayerFactsStores): World
 {
 	const count: RunCount = {
@@ -60,14 +65,19 @@ function world(stores: PlayerFactsStores): World
 		bytes: 0,
 	};
 	const failing = new Set<number>();
+	const refusing = new Set<number>();
 	const playerFacts = new Proxy(stores.playerFacts, {
 		get(target, key, receiver)
 		{
 			const value = Reflect.get(target, key, receiver) as unknown;
 			if (typeof value !== "function") return value;
-			return (...args: unknown[]) =>
+			return async (...args: unknown[]) =>
 			{
 				count.statements++;
+				if (key === "replaceGameFacts" && refusing.has((args[0] as { gamePk: number }).gamePk))
+				{
+					throw new Error("null value in column \"team_id\" of relation \"player_game_facts\" violates not-null constraint");
+				}
 				return (value as (...a: unknown[]) => unknown).apply(target, args);
 			};
 		},
@@ -87,6 +97,7 @@ function world(stores: PlayerFactsStores): World
 		...stores,
 		count,
 		failing,
+		refusing,
 		run: (at, extractorVersion) =>
 		{
 			count.statements = 0;
@@ -319,7 +330,13 @@ describe.each(ADAPTERS)("the player-facts step on %s (S233 AC 5)", (_label, open
 		}]);
 		expect(w.count.documents).toBe(0);
 		expect(await w.playerFacts.factsOf(601)).toEqual([]);
-		expect((await w.playerFacts.gameRecord(601))?.gameType).toBe("S");
+		// Its teams from its schedule day's listing (147 and 111), not its unread document (120 and 121).
+		expect(await w.playerFacts.gameRecord(601)).toMatchObject({
+			gameType: "S",
+			homeTeamId: 147,
+			awayTeamId: 111,
+			extractedAt: null,
+		});
 		for (let i = 1; i <= 3; i++)
 		{
 			expect((await w.run(noon("2026-03-11") + i * DAY)).games).toEqual([]);
@@ -379,6 +396,122 @@ describe.each(ADAPTERS)("the player-facts step on %s (S233 AC 5)", (_label, open
 		expect((await w.run(t + PLAYER_FACTS_RETRY_MS + MINUTE)).games.map((game) => game.outcome)).toEqual(["extracted"]);
 	});
 
+	it("S233 AC 5: a game whose write the database refuses is rested and logged, and the run goes on to the next game", async () =>
+	{
+		const w = world(await open());
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+		for (const gamePk of [1601, 1602]) await storeFactsGame(w, contractGame, gamePk, "2026-07-09", {
+			gameType: "R",
+		});
+		w.refusing.add(1601);
+		const t = noon("2026-07-10");
+		const result = await w.run(t);
+		expect(result.games.map((game) => [game.gamePk, game.outcome])).toEqual([[1601, "failed"], [1602, "extracted"]]);
+		// The claim, then a read, a refused write and the failure record, then a read and a write.
+		expect(w.count.statements).toBe(6);
+		expect(warn).toHaveBeenCalledWith(expect.stringMatching(/game 1601 .*not-null constraint/));
+		expect(await w.playerFacts.gameRecord(1601)).toMatchObject({
+			claimedAt: null,
+			triedAt: new Date(t).toISOString(),
+			extractedVersion: null,
+		});
+		w.refusing.delete(1601);
+		expect((await w.run(t + 30 * MINUTE)).games).toEqual([]);
+		expect((await w.run(t + PLAYER_FACTS_RETRY_MS + MINUTE)).games.map((game) => game.outcome)).toEqual(["extracted"]);
+	});
+
+	it("S233 AC 5: five refused writes stay within PLAYER_FACTS_STATEMENTS_PER_RUN (S233 AC 6): the games that no longer fit are left claimed, and a run after their lease rests them", async () =>
+	{
+		const w = world(await open());
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+		const pks = [1611, 1612, 1613, 1614, 1615];
+		for (const gamePk of pks) await storeFactsGame(w, contractGame, gamePk, "2026-07-09", {
+			gameType: "R",
+		});
+		for (const gamePk of pks) w.refusing.add(gamePk);
+		const t = noon("2026-07-10");
+		const first = await w.run(t);
+		expect(w.count.statements).toBeLessThanOrEqual(PLAYER_FACTS_STATEMENTS_PER_RUN);
+		// 1 + 3 × (read, refused write, failure record) = 10; a fourth game's read and write would make 12.
+		expect(first.games.map((game) => [game.gamePk, game.outcome])).toEqual([[1611, "failed"], [1612, "failed"], [1613, "failed"], [1614, "deferred"], [1615, "deferred"]]);
+		expect(w.count.statements).toBe(10);
+		for (const gamePk of [1611, 1612, 1613]) expect((await w.playerFacts.gameRecord(gamePk))?.triedAt).toBe(new Date(t).toISOString());
+		for (const gamePk of [1614, 1615]) expect((await w.playerFacts.gameRecord(gamePk))?.claimedAt).toBe(new Date(t).toISOString());
+		for (const gamePk of pks.slice(0, 3)) expect(warn).toHaveBeenCalledWith(expect.stringMatching(new RegExp(`game ${gamePk} .*not-null constraint`)));
+		// Inside the lease nothing is due; after it, the two left over are claimed and rested, and the three rested wait their hour.
+		expect((await w.run(t + MINUTE)).games).toEqual([]);
+		const later = await w.run(t + PLAYER_FACTS_CLAIM_LEASE_MS + MINUTE);
+		expect(later.games.map((game) => [game.gamePk, game.outcome])).toEqual([[1614, "failed"], [1615, "failed"]]);
+		expect(w.count.statements).toBe(7);
+		for (const gamePk of [1614, 1615]) expect(await w.playerFacts.gameRecord(gamePk)).toMatchObject({
+			claimedAt: null,
+			triedAt: new Date(t + PLAYER_FACTS_CLAIM_LEASE_MS + MINUTE).toISOString(),
+		});
+	});
+
+	it("S233 AC 5: a game recorded with an unknown type whose read then fails rests an hour, not a day", async () =>
+	{
+		const w = world(await open());
+		vi.spyOn(console, "warn").mockImplementation(() => undefined);
+		await storeFactsGame(w, contractGame, 1701, "2026-07-09");
+		const t = noon("2026-07-10");
+		expect((await w.run(t)).games.map((game) => game.outcome)).toEqual(["unknown-type"]);
+		await w.schedules.upsert(factsScheduleDay("2026-07-09", [{
+			gamePk: 1701,
+			gameType: "R",
+		}], 9));
+		w.failing.add(1701);
+		const retried = t + DAY + MINUTE;
+		expect((await w.run(retried)).games.map((game) => game.outcome)).toEqual(["failed"]);
+		expect(await w.playerFacts.gameRecord(1701)).toMatchObject({
+			gameType: "R",
+			extractedVersion: null,
+			triedAt: new Date(retried).toISOString(),
+		});
+		w.failing.delete(1701);
+		expect((await w.run(retried + 30 * MINUTE)).games).toEqual([]);
+		expect((await w.run(retried + PLAYER_FACTS_RETRY_MS + MINUTE)).games.map((game) => game.outcome)).toEqual(["extracted"]);
+	});
+
+	it("S233 AC 5: a games row with no state row is no candidate and nothing is logged, until its state row is written", async () =>
+	{
+		const w = world(await open());
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+		const game = await storeFactsGame(w, contractGame, 1801, "2026-07-09", {
+			gameType: "R",
+			stateRow: false,
+		});
+		const t = noon("2026-07-10");
+		expect((await w.run(t)).games).toEqual([]);
+		expect(w.count.documents).toBe(0);
+		expect(warn).not.toHaveBeenCalled();
+		expect(await w.playerFacts.gameRecord(1801)).toBeNull();
+		await storeFactsGame(w, contractGame, 1801, "2026-07-09", {
+			version: game.version,
+			gameType: "R",
+		});
+		expect((await w.run(t + MINUTE)).games.map((g) => [g.gamePk, g.outcome])).toEqual([[1801, "extracted"]]);
+	});
+
+	it("S233 AC 5: the sweep reaches January 1 of the year before today's, and no further", async () =>
+	{
+		const w = world(await open());
+		await storeFactsGame(w, contractGame, 1501, "2025-01-01", {
+			gameType: "R",
+		});
+		await storeFactsGame(w, contractGame, 1502, "2024-12-31", {
+			gameType: "R",
+		});
+		await untilPassEnds(w, noon("2026-01-20"));
+		expect((await w.playerFacts.gameRecord(1501))?.extractedVersion).toBe(1);
+		expect(await w.playerFacts.gameRecord(1502)).toBeNull();
+		expect(await w.playerFacts.sweep()).toMatchObject({
+			sweepDate: null,
+			passesFinished: 1,
+			restUntil: expect.any(String),
+		});
+	});
+
 	it("S233 AC 5: a resting game on the sweep's date doesn't pin the cursor", async () =>
 	{
 		const w = world(await open());
@@ -433,6 +566,38 @@ describe.each(ADAPTERS)("the player-facts step on %s (S233 AC 5)", (_label, open
 	});
 });
 
+describe("the step's clock and rests (S233 AC 5, AC 7)", () =>
+{
+	it("S233 AC 5: the dates follow mlbToday in New York: at 03:00 UTC on 2027-01-01 it is still 2026-12-31", async () =>
+	{
+		const now = new Date("2027-01-01T03:00:00.000Z");
+		expect(playerFactsDueQuery(now)).toMatchObject({
+			recentFrom: "2026-12-29",
+			recentTo: "2026-12-31",
+			sweepEdge: "2026-12-28",
+			seasonFloor: "2025-01-01",
+		});
+		const stores = memoryStores();
+		await storeFactsGame(stores, contractGame, 1901, "2026-12-31", {
+			gameType: "R",
+		});
+		const claim = await stores.playerFacts.claimDueGames(playerFactsDueQuery(now));
+		expect([claim.from, claim.games.map((game) => game.gamePk)]).toEqual(["recent", [1901]]);
+	});
+
+	it("S233 AC 5: a failed game rests an hour, the sweep a week after a pass, an unknown type a day", () =>
+	{
+		expect(PLAYER_FACTS_RETRY_MS).toBe(3_600_000);
+		expect(PLAYER_FACTS_SWEEP_INTERVAL_MS).toBe(604_800_000);
+		expect(PLAYER_FACTS_UNKNOWN_TYPE_RETRY_MS).toBe(86_400_000);
+	});
+
+	it("S233 AC 7: a daily batch runs at most once a day", () =>
+	{
+		expect(FACTS_BATCH_INTERVAL_MS).toBe(86_400_000);
+	});
+});
+
 describe("two racing runs (S233 AC 5)", () =>
 {
 	it("S233 AC 5: on the memory double, which interleaves them: each game is read once, and the cursor moved once", async () =>
@@ -452,18 +617,33 @@ describe("two racing runs (S233 AC 5)", () =>
 		expect((await stores.playerFacts.sweep())?.sweepDate).toBe(new Date(Date.parse(`${edge}T00:00:00Z`) - DAY).toISOString().slice(0, 10));
 	});
 
-	it("S233 AC 5: on PGlite (one connection, so the statements run one after the other): each game is read once", async () =>
+	/**
+	 * PGlite has one connection, so the two runs' due statements execute one after the other: this proves Postgres's
+	 * claim re-check (`ON CONFLICT … WHERE playerFactsDue`) and the cursor's compare-and-set only sequentially. Under
+	 * real concurrency they rest on READ COMMITTED's rule, which the S233 database review confirmed: an `ON CONFLICT DO
+	 * UPDATE` that meets a row another transaction is changing waits for its lock, then re-evaluates its `WHERE` on the
+	 * committed row, so the loser of a claim or a cursor move writes nothing. The interleaved case runs on the memory
+	 * double above.
+	 */
+	it("S233 AC 5: on PGlite (one connection, so the statements run one after the other): each game is read once, and the cursor never skips a date", async () =>
 	{
 		const stores = await postgresStores();
 		const a = world(stores);
 		const b = world(stores);
 		const t = noon("2026-07-10");
-		for (const gamePk of [1201, 1202, 1203]) await storeFactsGame(stores, contractGame, gamePk, "2026-07-09", {
+		const edge = playerFactsDueQuery(new Date(t)).sweepEdge;
+		for (const gamePk of [1201, 1202, 1203]) await storeFactsGame(stores, contractGame, gamePk, edge, {
 			gameType: "R",
 		});
 		const [first, second] = await Promise.all([a.run(t), b.run(t)]);
 		expect(a.count.documents + b.count.documents).toBe(3);
-		expect([...first.games, ...second.games].map((game) => game.gamePk).sort()).toEqual([1201, 1202, 1203]);
+		const results = [first, second].sort((x, y) => y.games.length - x.games.length);
+		expect(results[0]!.games.map((game) => game.gamePk)).toEqual([1201, 1202, 1203]);
+		expect(results[1]!.games).toEqual([]);
+		// One after the other, each run moves the cursor once: the first past the edge it emptied, the second past the
+		// date before it, which holds nothing. No date with a due game is skipped.
+		expect([first.sweepMoved, second.sweepMoved]).toEqual([true, true]);
+		expect((await stores.playerFacts.sweep())?.sweepDate).toBe(addDays(edge, -2));
 	});
 });
 
@@ -568,6 +748,72 @@ describe("cost, counted (S233 AC 6)", () =>
 		expect(reads[0]).toBeGreaterThan(0);
 	});
 
+	/** Every node of a plan, depth first. */
+	function nodes(plan: Record<string, unknown>): Record<string, unknown>[]
+	{
+		return [plan, ...((plan.Plans as Record<string, unknown>[] | undefined) ?? []).flatMap(nodes)];
+	}
+
+	it("S233 AC 5: the due statement never reads a game's document: no plan node outputs games.document, however many games are due", async () =>
+	{
+		await pg.execute(sql.raw(`TRUNCATE ${TABLES}`));
+		const stores = await postgresStores();
+		// Ten due final games on one recent date, each document padded with about 200 KB of hex digits (which, unlike a
+		// repeated letter, barely compress), so each lies in TOAST pages as a stored game's does.
+		for (let i = 0; i < 10; i++)
+		{
+			const game = await storeFactsGame(stores, contractGame, 2001 + i, "2026-09-29", {
+				gameType: "R",
+			});
+			await pg.execute(sql`UPDATE games SET document = document || jsonb_build_object('padding', (SELECT string_agg(md5((${game.gamePk} * 10000 + n)::text), '') FROM generate_series(1, 6250) n))
+				WHERE game_pk = ${game.gamePk}`);
+		}
+		await pg.execute(sql`ANALYZE`);
+		const statement = playerFactsDueStatement(playerFactsDueQuery(NOW));
+		const verbose = await pg.execute(sql`EXPLAIN (VERBOSE, FORMAT JSON) ${statement}`) as unknown as { rows: Record<string, unknown>[] };
+		const cell = Object.values(verbose.rows[0]!)[0];
+		const plan = ((typeof cell === "string" ? JSON.parse(cell) : cell) as { Plan: Record<string, unknown> }[])[0]!.Plan;
+		const all = nodes(plan);
+		const scans = all.filter((node) => node["Relation Name"] === "games");
+		expect(scans.length).toBeGreaterThan(0);
+		// A scan may pass its whole row up as it lies on the page (the bare column, its TOAST pointer unread); no node may
+		// apply anything to the document, which is what reads and decompresses it, nor carry it above the scan.
+		for (const alias of scans.map((node) => node.Alias as string))
+		{
+			const document = new RegExp(`(^|[^\\w])${alias}\\.document\\b`);
+			const used = all.flatMap((node) => ((node.Output as string[] | undefined) ?? [])
+				.filter((output) => document.test(output) && !(scans.includes(node) && output === `${alias}.document`)));
+			expect(used).toEqual([]);
+		}
+		// The buffers it touches, recorded (never asserted): the documents' TOAST pages would show here.
+		const analyzed = await explain(statement);
+		const blocks = Number(analyzed["Shared Hit Blocks"] ?? 0) + Number(analyzed["Shared Read Blocks"] ?? 0);
+		console.info(`S233 AC 5: the due statement claiming 5 of 10 due games of about 200 KB: ${blocks} shared blocks`);
+	});
+
+	it("S233 AC 4: player_game_facts has a season index for S237's and S230's season reads", async () =>
+	{
+		const { rows } = await pg.execute(sql`SELECT indexdef FROM pg_indexes WHERE tablename = 'player_game_facts' AND indexname = 'player_game_facts_season'`) as unknown as { rows: { indexdef: string }[] };
+		expect(rows.map((row) => row.indexdef)).toEqual([expect.stringMatching(/USING btree \(season\)$/)]);
+	});
+
+	it("S233 AC 4: every instant column refuses text that isn't a toISOString instant, so text order stays time order", async () =>
+	{
+		await pg.execute(sql.raw(`TRUNCATE ${TABLES}`));
+		const good = "2026-07-10T16:00:00.000Z";
+		await pg.execute(sql`INSERT INTO player_facts_games (game_pk, season, official_date, extracted_at, claimed_at, tried_at) VALUES (1, 2026, '2026-07-09', ${good}, ${good}, ${good})`);
+		await pg.execute(sql`INSERT INTO player_facts_sweep (id, sweep_date, pass_extractor_version, passes_finished, pass_started_at, rest_until) VALUES (1, NULL, 1, 0, ${good}, ${good})`);
+		for (const [table, column] of [["player_facts_games", "extracted_at"], ["player_facts_games", "claimed_at"], ["player_facts_games", "tried_at"],
+			["player_facts_sweep", "pass_started_at"], ["player_facts_sweep", "rest_until"]] as const)
+		{
+			for (const value of ["now()::text", "'2026-07-10 16:00:00+00'"])
+			{
+				const refused = await pg.execute(sql.raw(`UPDATE ${table} SET ${column} = ${value}`)).then(() => "", (error: unknown) => String((error as { cause?: unknown }).cause ?? error));
+				expect(refused).toContain(`${table}_${column}_instant`);
+			}
+		}
+	});
+
 	it("S233 AC 7: the gate's statement reads the same rows at 2,430 and 4,860 games, through both indexes, within FACTS_BATCH_GATE_MAX_ROWS_READ", async () =>
 	{
 		expect(FACTS_BATCH_GATE_MAX_ROWS_READ).toBe(3 + PLAYER_FACTS_GAMES_PER_RUN * Math.ceil(PLAYER_FACTS_CLAIM_LEASE_MS / MINUTE));
@@ -666,6 +912,44 @@ describe.each(ADAPTERS)("the batch gate on %s (S233 AC 7)", (_label, open) =>
 		expect((await factsBatchDue(w.playerFacts, 2026, null, new Date(t + MINUTE + PLAYER_FACTS_CLAIM_LEASE_MS + 1000))).due).toBe(true);
 	});
 
+	it("S233 AC 7: a game of unknown type retried every day, and a spring game recorded, change no facts: not due", async () =>
+	{
+		const t = noon("2026-07-10");
+		const w = await ready(t);
+		vi.spyOn(console, "warn").mockImplementation(() => undefined);
+		const ran = {
+			watermark: new Date(t).toISOString(),
+			ranAt: new Date(t + MINUTE).toISOString(),
+		};
+		// On a date with no regular-season game listed, so 1406's own missing type leaves it unknown, and recent through
+		// both retries (a game older than the recent dates is retried when the sweep reaches it).
+		await storeFactsGame(w, contractGame, 1406, "2026-07-10");
+		await storeFactsGame(w, contractGame, 1407, "2026-07-10", {
+			gameType: "S",
+		});
+		expect((await w.run(t + 2 * HOUR)).games.map((game) => game.outcome).sort()).toEqual(["not-regular-season", "unknown-type"]);
+		for (let day = 1; day <= 2; day++)
+		{
+			expect((await w.run(t + 2 * HOUR + day * DAY + MINUTE)).games.map((game) => game.outcome)).toEqual(["unknown-type"]);
+		}
+		expect(await factsBatchDue(w.playerFacts, 2026, ran, new Date(t + 3 * DAY))).toEqual({
+			due: false,
+			watermark: ran.watermark,
+		});
+	});
+
+	it("S233 AC 7: a finished pass at an older extractor version is no finished pass: not due", async () =>
+	{
+		const t = noon("2026-07-10");
+		const w = await ready(t);
+		await w.playerFacts.finishPass(PLAYER_FACTS_EXTRACTOR_VERSION - 1, new Date(t + MINUTE).toISOString());
+		expect(await w.playerFacts.sweep()).toMatchObject({
+			passesFinished: 1,
+			passExtractorVersion: PLAYER_FACTS_EXTRACTOR_VERSION - 1,
+		});
+		expect((await factsBatchDue(w.playerFacts, 2026, null, new Date(t + 2 * MINUTE))).due).toBe(false);
+	});
+
 	it("S233 AC 7: a pass unfinished at the current extractor version, not due", async () =>
 	{
 		const t = noon("2026-07-10");
@@ -696,7 +980,11 @@ describe("playerGameFacts on fixture game 823823 with S103's Savant figures (S23
 		rows = playerGameFacts(snapshot);
 	});
 
-	/** Every figure of one player, hand-counted from the raw live feed and Savant's raw feed (`fixtures/raw/`). */
+	/**
+	 * Every figure of one player, hand-counted from the raw live feed (`fixtures/raw/live-823823.json`) and Savant's raw
+	 * game feed (`fixtures/raw/savant-gf-823823.json`); the snapshot they are checked against is the fixture client's
+	 * game 823823 (`fixtures/game-823823.json` with `fixtures/plays-823823.json`), Savant's figures merged in.
+	 */
 	const HAND_COUNTED: [string, number, "batter" | "pitcher", Omit<PlayerGameFacts, "playerId" | "role">][] = [
 		["Pete Crow-Armstrong", 691718, "batter", {
 			teamId: 112,

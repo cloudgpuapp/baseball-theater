@@ -312,7 +312,8 @@ export interface SettingsRepository {
 
 /**
  * A game's state record in BT's player facts (S233 AC 4): what the player-facts step last recorded about it. Every
- * instant is an ISO string a writer formats with `toISOString`, so text order is time order.
+ * instant is an ISO string a writer formats with `toISOString`, so text order is time order; the stores refuse any
+ * other text (Postgres by a CHECK on each instant column).
  */
 export type PlayerFactsGameRecord = {
 	gamePk: number;
@@ -321,6 +322,7 @@ export type PlayerFactsGameRecord = {
 	officialDate: string;
 	/** MLB's game type as recorded (`factsGameType`): `R` is extracted; null while unknown, or before its first record. */
 	gameType: string | null;
+	/** From the snapshot when its facts were extracted; from its schedule day's listing when recorded without them. */
 	homeTeamId: number | null;
 	awayTeamId: number | null;
 	/** The game's `codedGameState` when it was recorded (a final code). */
@@ -329,6 +331,11 @@ export type PlayerFactsGameRecord = {
 	extractedVersion: number | null;
 	/** `PLAYER_FACTS_EXTRACTOR_VERSION` at that record; null before its first. */
 	extractorVersion: number | null;
+	/**
+	 * When its facts last changed: a write that stored facts rows, or removed stored ones. A record written without facts
+	 * over none (a game not regular season, or an unknown type's daily retry) leaves it, so it is null until the game has
+	 * held facts, and the batch gate's watermark moves only with the facts.
+	 */
 	extractedAt: string | null;
 	/** When a run claimed it; cleared when that run finishes or fails it. A claim holds for its lease. */
 	claimedAt: string | null;
@@ -390,20 +397,24 @@ export type PlayerFactsDueQuery = {
 	restUntil: string;
 };
 
-/** A game the due statement claimed, with its schedule day's game types (null when no day is stored), so its type needs no second read. */
+/**
+ * A game the due statement claimed, with its schedule day's listings (null when no day is stored), so its type and,
+ * for a record written without its document, its teams need no second read. The statement never reads the game's
+ * document (S233 AC 5): only a regular-season game's document is read, by the step, to extract it.
+ */
 export type PlayerFactsClaimedGame = {
 	gamePk: number;
 	officialDate: string;
 	/** The game's stored version when claimed: what a record written without reading its document is at. */
 	version: number;
-	/** The teams of the stored game (its document's `teams`, read by the statement), for a record written without reading the document. */
-	homeTeamId: number | null;
-	awayTeamId: number | null;
 	statusCode: string;
 	/** The type its record holds, when it was recorded before; null when unknown or new. */
 	recordedType: string | null;
+	/** Each listed game's id, MLB game type and team ids, as the stored day holds them (`factsGameType`, `factsGameTeams` read them). */
 	dayGames: { gamePk: unknown;
-		gameType: unknown; }[] | null;
+		gameType: unknown;
+		homeTeamId: unknown;
+		awayTeamId: unknown; }[] | null;
 };
 
 /** What the due statement did: the games it claimed (from the recent dates, or the sweep's date) and whether it moved the sweep's date back (or ended its pass). */
@@ -415,7 +426,7 @@ export type PlayerFactsClaim = {
 
 /** What the batch gate reads (S233 AC 7), in one statement. */
 export type PlayerFactsGateReading = {
-	/** The season's newest `extractedAt`, or null when nothing of it is extracted. */
+	/** The season's newest `extractedAt` (when a game's facts last changed), or null when nothing of it is extracted. */
 	newestExtractedAt: string | null;
 	/** Whether a game of the season is claimed inside its lease. */
 	claimed: boolean;
@@ -443,8 +454,14 @@ export interface PlayerFactsRepository {
 	 * no newer version (ADR-022); clears its claim. All of it or none. True when written.
 	 */
 	replaceGameFacts(write: PlayerFactsWrite): Promise<boolean>;
-	/** Records a failed extraction: `triedAt` set, the claim cleared, the old facts and versions kept. */
-	failGame(gamePk: number, at: string): Promise<void>;
+	/**
+	 * Records a failed extraction (a document that couldn't be read or extracted, or a write the database refused):
+	 * `triedAt` set, the claim cleared, the old facts kept. `gameType` is the type the run resolved: a record still
+	 * holding no type (an unknown type's record, or a new one) takes it, and when it does, an unknown type's record
+	 * forgets the versions it was recorded at (it held no facts), so it is a game of that type not yet extracted and rests
+	 * `PLAYER_FACTS_RETRY_MS` like any failure, not an unknown type's day. Otherwise its type and versions are kept.
+	 */
+	failGame(gamePk: number, at: string, gameType: string | null): Promise<void>;
 	/** Records a finished sweep pass at `extractorVersion` (the seed, which extracts every game itself). */
 	finishPass(extractorVersion: number, at: string): Promise<void>;
 	/** The batch gate's one statement (S233 AC 7) for `season`: claims made after `leaseAfter` hold it. */

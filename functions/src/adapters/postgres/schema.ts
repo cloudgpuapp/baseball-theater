@@ -171,7 +171,8 @@ export const playerRegisterFiles = pgTable("player_register_files", {
  * BT's own per-player facts from each extracted game (`PlayerFactsRepository`, S233 AC 4): a row per game, player and
  * role (`batter` or `pitcher`, held by a CHECK), the player's team and `PlayerGameFacts`' counts and sums. MLB-derived;
  * no user data. About 80,000 rows a season, so no retention: they are the season's figures. Replaced a game at a time,
- * with the game's record, in one statement.
+ * with the game's record, in one statement. The `season` index serves the reads of one season's rows (S237's ranking,
+ * S230's pass), which would otherwise scan every season.
  */
 export const playerGameFactRows = pgTable("player_game_facts", {
 	season: integer("season").notNull(),
@@ -207,12 +208,21 @@ export const playerGameFactRows = pgTable("player_game_facts", {
 		columns: [t.gamePk, t.playerId, t.role],
 	}),
 	check("player_game_facts_role", sql`${t.role} IN ('batter', 'pitcher')`),
+	index("player_game_facts_season").on(t.season),
 ]);
+
+/**
+ * The CHECK every player-facts instant column carries (S233): an ISO instant as `toISOString` writes it, so text order
+ * is time order and the lease, rest and watermark comparisons (all text) stay right; a writer formatting another way
+ * (`now()::text`) is refused, never silently mis-ordered. Bracket classes, so no backslash passes through JS or SQL.
+ */
+const ISO_INSTANT_PATTERN = sql.raw("'^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$'");
 
 /**
  * The player-facts step's record per game (S233 AC 4–5): its season, date, type and teams, the final code it was
  * recorded at, the game version and extractor version of its facts, and when it was extracted, claimed and last tried
- * (ISO instants written with `toISOString`, so text order is time order and the indexes serve the range reads). The
+ * (ISO instants written with `toISOString`, held by a CHECK each, so text order is time order and the indexes serve
+ * the range reads). `extracted_at` is when its facts last changed (a write that stored or removed rows), so the
  * `(season, extracted_at)` index serves the batch gate's newest-extraction read, and the partial `claimed_at` index its
  * live-claim read, which only ever finds the few claimed rows (S233 AC 7).
  */
@@ -232,12 +242,16 @@ export const playerFactsGames = pgTable("player_facts_games", {
 }, (t) => [
 	index("player_facts_games_season_extracted").on(t.season, t.extractedAt),
 	index("player_facts_games_claimed").on(t.claimedAt).where(sql`${t.claimedAt} IS NOT NULL`),
+	check("player_facts_games_extracted_at_instant", sql`${t.extractedAt} ~ ${ISO_INSTANT_PATTERN}`),
+	check("player_facts_games_claimed_at_instant", sql`${t.claimedAt} ~ ${ISO_INSTANT_PATTERN}`),
+	check("player_facts_games_tried_at_instant", sql`${t.triedAt} ~ ${ISO_INSTANT_PATTERN}`),
 ]);
 
 /**
  * The player-facts sweep's cursor (S233 AC 5): one row (`id` 1, held by a CHECK), made by the first run. `sweep_date` is
  * the date the pass has reached (null: start at the lookback edge), `pass_extractor_version` the extractor version the
- * pass runs at, `passes_finished` the passes completed at it, and `rest_until` until when a finished pass rests.
+ * pass runs at, `passes_finished` the passes completed at it, and `rest_until` until when a finished pass rests (both
+ * instants held by the same CHECK as the records').
  */
 export const playerFactsSweep = pgTable("player_facts_sweep", {
 	id: integer("id").primaryKey(),
@@ -246,7 +260,11 @@ export const playerFactsSweep = pgTable("player_facts_sweep", {
 	passesFinished: integer("passes_finished").notNull().default(0),
 	passStartedAt: text("pass_started_at").notNull(),
 	restUntil: text("rest_until"),
-}, (t) => [check("player_facts_sweep_one_row", sql`${t.id} = 1`)]);
+}, (t) => [
+	check("player_facts_sweep_one_row", sql`${t.id} = 1`),
+	check("player_facts_sweep_pass_started_at_instant", sql`${t.passStartedAt} ~ ${ISO_INSTANT_PATTERN}`),
+	check("player_facts_sweep_rest_until_instant", sql`${t.restUntil} ~ ${ISO_INSTANT_PATTERN}`),
+]);
 
 /** The five projected documents per game (`GameProjectionRepository`), versioned by `header.version`. */
 export const gameProjections = pgTable("game_projections", {

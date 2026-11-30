@@ -5,7 +5,7 @@ import type {
 	StoredScheduleDay, UserProfile,
 } from "@bt/domain";
 import {
-	contentHash, downloadExpired, entitlementsForTier, GAME_RECHECK_CLAIM_LEASE_MS, LATE_ASKS_CLAIM_LEASE_MS, PERSON_ID_MAX,
+	addDays, contentHash, downloadExpired, entitlementsForTier, GAME_RECHECK_CLAIM_LEASE_MS, LATE_ASKS_CLAIM_LEASE_MS, PERSON_ID_MAX,
 	SCHEDULE_MONTH_CLAIM_LEASE_MS, SCHEDULE_MONTH_REFRESH_INTERVAL_MS, scheduleDayTally,
 } from "@bt/domain";
 import type {
@@ -1053,10 +1053,45 @@ export class InMemorySettingsRepository implements SettingsRepository
 	}
 }
 
-/** The day before a `YYYY-MM-DD` date. */
-function dayBefore(date: string): string
+/**
+ * Each `PlayerGameFacts` number as its `player_game_facts` column holds it (S233 AC 4): an integer, or a double (only
+ * `launchSpeedMax` may be null). The memory double refuses a row Postgres would, before writing any of it.
+ */
+const FACT_NUMBERS: Record<Exclude<keyof PlayerGameFacts, "role">, "integer" | "double" | "double or null"> = {
+	playerId: "integer",
+	teamId: "integer",
+	plateAppearances: "integer",
+	strikeouts: "integer",
+	walks: "integer",
+	battedBalls: "integer",
+	launchSpeedSum: "double",
+	launchSpeedMax: "double or null",
+	hardHitBalls: "integer",
+	pitches: "integer",
+	swings: "integer",
+	whiffs: "integer",
+	zonePitches: "integer",
+	outOfZonePitches: "integer",
+	chases: "integer",
+	trackedSwings: "integer",
+	batSpeedSum: "double",
+	fourSeamPitches: "integer",
+	fourSeamSpeedSum: "double",
+	fourSeamSpinPitches: "integer",
+	fourSeamSpinSum: "double",
+	curveballSpinPitches: "integer",
+	curveballSpinSum: "double",
+	extensionPitches: "integer",
+	extensionSum: "double",
+};
+
+/** Postgres's `player_facts_*` instant CHECK: an instant as `toISOString` writes it, so text order is time order. */
+const ISO_INSTANT = /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$/;
+
+/** Throws as the CHECK on `column` does when `value` is set and isn't such an instant. */
+function assertInstant(column: string, value: string | null): void
 {
-	return new Date(Date.parse(`${date}T00:00:00Z`) - 86_400_000).toISOString().slice(0, 10);
+	if (value !== null && !ISO_INSTANT.test(value)) throw new Error(`${column}_instant: ${JSON.stringify(value)} is not a toISOString instant`);
 }
 
 /**
@@ -1088,6 +1123,9 @@ export class InMemoryPlayerFactsRepository implements PlayerFactsRepository
 
 	async claimDueGames(q: PlayerFactsDueQuery): Promise<PlayerFactsClaim>
 	{
+		// The instants it would write, checked as Postgres's CHECKs do, before anything is.
+		assertInstant("claimed_at", q.at);
+		assertInstant("rest_until", q.restUntil);
 		// The cursor as this call first saw it, as a statement's snapshot does: a racing call that moved it since wins the
 		// compare-and-set below.
 		const prior = this.cursor;
@@ -1144,21 +1182,23 @@ export class InMemoryPlayerFactsRepository implements PlayerFactsRepository
 				gamePk: game.gamePk,
 				officialDate: game.officialDate,
 				version: game.version,
-				homeTeamId: game.teams.home.id,
-				awayTeamId: game.teams.away.id,
 				statusCode: states.get(game.gamePk)!.state.status.codedGameState,
 				recordedType: record?.gameType ?? null,
+				// As the statement reads them from the stored day: whatever its listing holds, absent as null.
 				dayGames: dayGames ? dayGames.map((listed) => ({
 					gamePk: listed.gamePk,
 					gameType: listed.gameType ?? null,
+					homeTeamId: listed.teams?.home?.id ?? null,
+					awayTeamId: listed.teams?.away?.id ?? null,
 				})) : null,
 			});
 		}
 		const move = active && swept.length < q.limit;
 		let sweepMoved = false;
-		if ((fresh || move) && this.cursor === prior)
+		// A run at an older extractor version than the stored pass's never writes the cursor (Postgres's compare-and-set).
+		if ((fresh || move) && this.cursor === prior && (prior === null || prior.passExtractorVersion <= q.extractorVersion))
 		{
-			const movedDay = dayBefore(day);
+			const movedDay = addDays(day, -1);
 			const ends = move && movedDay < q.seasonFloor;
 			this.cursor = {
 				sweepDate: !move ? base.sweepDate : ends ? null : movedDay,
@@ -1180,6 +1220,17 @@ export class InMemoryPlayerFactsRepository implements PlayerFactsRepository
 	{
 		// The Postgres CHECK's rule, applied before anything is written, so a failing row writes none of it.
 		if (write.facts.some((row) => row.role !== "batter" && row.role !== "pitcher")) throw new Error("player_game_facts_role: a row's role is neither batter nor pitcher");
+		// Its NOT NULL and integer columns' rules too: a missing, null or fractional count is refused as Postgres refuses it.
+		for (const row of write.facts)
+		{
+			for (const [field, kind] of Object.entries(FACT_NUMBERS) as [keyof typeof FACT_NUMBERS, (typeof FACT_NUMBERS)[keyof typeof FACT_NUMBERS]][])
+			{
+				const value: unknown = row[field];
+				if (value === null && kind === "double or null") continue;
+				if (kind === "integer" ? !Number.isInteger(value) : typeof value !== "number" || !Number.isFinite(value)) throw new Error(`player_game_facts: ${field} is ${String(value)}, which its column refuses`);
+			}
+		}
+		assertInstant("extracted_at", write.at);
 		const stored = this.records.get(write.gamePk);
 		const newer = stored?.extractedVersion == null || write.version > stored.extractedVersion || (stored.extractorVersion ?? 0) < write.extractorVersion
 			|| (stored.gameType === null && write.version >= stored.extractedVersion);
@@ -1191,6 +1242,8 @@ export class InMemoryPlayerFactsRepository implements PlayerFactsRepository
 			});
 			return false;
 		}
+		// The facts change when the write stores rows or removes stored ones; only then does extractedAt move.
+		const touches = write.facts.length > 0 || (this.facts.get(write.gamePk) ?? []).length > 0;
 		this.records.set(write.gamePk, {
 			gamePk: write.gamePk,
 			season: write.season,
@@ -1201,7 +1254,7 @@ export class InMemoryPlayerFactsRepository implements PlayerFactsRepository
 			statusCode: write.statusCode,
 			extractedVersion: write.version,
 			extractorVersion: write.extractorVersion,
-			extractedAt: write.at,
+			extractedAt: touches ? write.at : stored?.extractedAt ?? null,
 			claimedAt: null,
 			triedAt: write.rest ? write.at : null,
 		});
@@ -1209,11 +1262,19 @@ export class InMemoryPlayerFactsRepository implements PlayerFactsRepository
 		return true;
 	}
 
-	async failGame(gamePk: number, at: string): Promise<void>
+	async failGame(gamePk: number, at: string, gameType: string | null): Promise<void>
 	{
+		assertInstant("tried_at", at);
 		const stored = this.records.get(gamePk);
+		// A record holding no type takes the resolved one, forgetting an unknown type's recorded versions (Postgres's rule).
+		const resolves = stored?.gameType === null && gameType !== null;
 		if (stored) this.records.set(gamePk, {
 			...stored,
+			...resolves && {
+				gameType,
+				extractedVersion: null,
+				extractorVersion: null,
+			},
 			triedAt: at,
 			claimedAt: null,
 		});
@@ -1221,6 +1282,7 @@ export class InMemoryPlayerFactsRepository implements PlayerFactsRepository
 
 	async finishPass(extractorVersion: number, at: string): Promise<void>
 	{
+		assertInstant("pass_started_at", at);
 		this.cursor = {
 			sweepDate: null,
 			passExtractorVersion: extractorVersion,

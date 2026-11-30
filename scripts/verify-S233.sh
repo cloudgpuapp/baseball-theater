@@ -139,6 +139,12 @@ done
 defs PLAYER_FACTS_LOOKBACK_DAYS | grep -qE '= 2;' || bad 5 "PLAYER_FACTS_LOOKBACK_DAYS is not 2"
 defs PLAYER_FACTS_GAMES_PER_RUN | grep -qE '= 5;' || bad 5 "PLAYER_FACTS_GAMES_PER_RUN is not 5"
 defs PLAYER_FACTS_CLAIM_LEASE_MS | grep -qE '= GAME_RECHECK_CLAIM_LEASE_MS;' || bad 5 "PLAYER_FACTS_CLAIM_LEASE_MS is not GAME_RECHECK_CLAIM_LEASE_MS"
+# The rests AC 5 names (an hour, a week, a day), pinned with the units they are written in (S233 review, R-t4).
+PF=functions/src/services/player-facts.ts
+grep -qE '^const MINUTE_MS = 60 \* 1000;' "$PF" && grep -qE '^const HOUR_MS = 60 \* MINUTE_MS;' "$PF" && grep -qE '^const DAY_MS = 24 \* HOUR_MS;' "$PF" || bad 5 "$PF does not define MINUTE_MS, HOUR_MS and DAY_MS as a minute, an hour and a day"
+defs PLAYER_FACTS_RETRY_MS | grep -qE '= HOUR_MS;' || bad 5 "PLAYER_FACTS_RETRY_MS is not an hour"
+defs PLAYER_FACTS_SWEEP_INTERVAL_MS | grep -qE '= 7 \* DAY_MS;' || bad 5 "PLAYER_FACTS_SWEEP_INTERVAL_MS is not a week"
+defs PLAYER_FACTS_UNKNOWN_TYPE_RETRY_MS | grep -qE '= DAY_MS;' || bad 5 "PLAYER_FACTS_UNKNOWN_TYPE_RETRY_MS is not a day"
 run_tagged 5 functions "S233 AC 5"
 
 # --- Check 6: cost, counted ---
@@ -152,6 +158,7 @@ grep -rqE 'export (async )?function factsBatchDue\(' functions/src --include='*.
 for c in FACTS_BATCH_INTERVAL_MS FACTS_BATCH_GATE_MAX_ROWS_READ; do
 	defs "$c" | grep -qE "export const $c\b" || bad 7 "no named constant $c"
 done
+defs FACTS_BATCH_INTERVAL_MS | grep -qE '= DAY_MS;' || bad 7 "FACTS_BATCH_INTERVAL_MS is not a day"
 grep -qE 'CREATE INDEX "[a-z_]+" ON "player_facts_games" USING btree \("season"[^)]*"extracted_at"' <<<"$m" || bad 7 "the migration has no index on player_facts_games (season, extracted_at)"
 grep -qE 'CREATE INDEX "[a-z_]+" ON "player_facts_games" USING btree \("claimed_at"[^)]*\) WHERE .*claimed_at.* IS NOT NULL' <<<"$m" || bad 7 "the migration has no partial index on player_facts_games (claimed_at) WHERE claimed_at IS NOT NULL"
 run_tagged 7 functions "S233 AC 7"
@@ -170,6 +177,7 @@ run_tagged 8 functions "S233 AC 8"
 CLS=functions/src/services/data-classification.ts
 for k in InMemoryPlayerFactsRepository PostgresPlayerFactsRepository player_game_facts player_facts_games player_facts_sweep; do
 	grep -qE "^\s*$k: \{" "$CLS" || bad 9 "$CLS does not label $k"
+	awk -v k="$k" '$0 ~ "^[[:space:]]*" k ": [{]" {f=1} f && /kind:/ {print; exit}' "$CLS" | grep -qF 'kind: "none"' || bad 9 "$CLS does not label $k kind \"none\""
 done
 COPY=functions/src/services/baseball-copy.ts
 for t in player_game_facts player_facts_games player_facts_sweep; do

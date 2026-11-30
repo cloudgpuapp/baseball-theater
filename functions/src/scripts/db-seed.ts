@@ -56,6 +56,8 @@ try
 		console.log(`[db:seed] loading the dev seed (${seed.start} through ${seed.end}, ${seed.games.length} games, recorded ${seed.recordedAt})…`);
 		const loaded = await loadDevSeed(deps, seed);
 		console.log(`[db:seed] dev seed loaded: ${loaded} days`);
+		// S233 AC 9: the dev seed's own days, which `seedFromFixtures` (it extracts the fixture days) never sees; a second
+		// finished pass is harmless (the gate needs at least one).
 		await seedPlayerFacts(deps, seed.days.map((day) => day.date));
 	}
 	else

@@ -33,10 +33,11 @@ import {
 } from "@bt/domain";
 import type {
 	ClipEngagementRepository, ClipEngagementRow, ExtrasRepairRepository,
-	GameProjectionRepository, GameRepository, GameStateRepository, OwedEdgePurge, OwedEdgePurgeRepository, PersonalDataStore, PlayerFactsDueQuery, PlayerFactsRepository,
+	GameProjectionRepository, GameRepository, GameStateRepository, OwedEdgePurge, OwedEdgePurgeRepository, PersonalDataStore, PlayerFactsRepository,
 	PlayerFactsWrite, PlayerIdRepository, PlayerIdRow,
 	ScheduleRepository, UserRepository, VenueField, VenueFieldRepository,
 } from "@bt/ports";
+import { playerFactsDueQuery } from "../services/player-facts.js";
 
 /** The reads and writes every keyed repository shares. */
 export interface ContractRepository<K, T>
@@ -1624,16 +1625,16 @@ export function factsScheduleDay(date: string, games: readonly { gamePk: number;
 			},
 			teams: {
 				home: {
-					team: {
-						id: 147,
-						name: "Home",
-					},
+					id: 147,
+					abbreviation: "HOM",
+					name: "Home",
+					teamName: "Home",
 				},
 				away: {
-					team: {
-						id: 111,
-						name: "Away",
-					},
+					id: 111,
+					abbreviation: "AWY",
+					name: "Away",
+					teamName: "Away",
 				},
 			},
 			venue: null,
@@ -1725,26 +1726,6 @@ export function factsRow(playerId: number, pitches: number, role: PlayerGameFact
 	};
 }
 
-/** A due query at `at` with the recent dates `from`..`to`, the sweep's edge the day before, and the player-facts step's rules. */
-export function factsDueQuery(at: string, from: string, to: string, extractorVersion = 1): PlayerFactsDueQuery
-{
-	const t = Date.parse(at);
-	return {
-		at,
-		recentFrom: from,
-		recentTo: to,
-		sweepEdge: new Date(Date.parse(`${from}T00:00:00Z`) - 86_400_000).toISOString().slice(0, 10),
-		seasonFloor: `${Number(to.slice(0, 4)) - 1}-01-01`,
-		finalCodes: ["F", "O", "C", "Q", "R"],
-		extractorVersion,
-		limit: 5,
-		leaseAfter: new Date(t - GAME_RECHECK_CLAIM_LEASE_MS).toISOString(),
-		retryAfter: new Date(t - 3_600_000).toISOString(),
-		unknownRetryBefore: new Date(t - 86_400_000).toISOString(),
-		restUntil: new Date(t + 7 * 86_400_000).toISOString(),
-	};
-}
-
 /**
  * Case (S233 AC 4): BT's own player facts, for any `PlayerFactsRepository` adapter over the stores it reads. A game's
  * facts and record are replaced together, only by a newer game version or a higher extractor version; a write that
@@ -1829,7 +1810,7 @@ export function describePlayerFactsContract(label: string, create: () => PlayerF
 			await storeFactsGame(stores, make, 71, "2026-07-09", {
 				gameType: "R",
 			});
-			const claimed = await stores.playerFacts.claimDueGames(factsDueQuery(T, "2026-07-08", "2026-07-10"));
+			const claimed = await stores.playerFacts.claimDueGames(playerFactsDueQuery(new Date(T)));
 			expect(claimed.games.map((game) => game.gamePk)).toEqual([71]);
 			expect((await stores.playerFacts.gameRecord(71))?.claimedAt).toBe(T);
 			await stores.playerFacts.replaceGameFacts(write(1, [factsRow(1, 4)]));
@@ -1840,8 +1821,8 @@ export function describePlayerFactsContract(label: string, create: () => PlayerF
 				gameType: "R",
 			});
 			const later = new Date(Date.parse(T) + 60_000).toISOString();
-			expect((await stores.playerFacts.claimDueGames(factsDueQuery(later, "2026-07-08", "2026-07-10"))).games.map((game) => game.gamePk)).toEqual([71]);
-			await stores.playerFacts.failGame(71, later);
+			expect((await stores.playerFacts.claimDueGames(playerFactsDueQuery(new Date(later)))).games.map((game) => game.gamePk)).toEqual([71]);
+			await stores.playerFacts.failGame(71, later, "R");
 			expect(await stores.playerFacts.gameRecord(71)).toMatchObject({
 				claimedAt: null,
 				triedAt: later,
@@ -1850,7 +1831,7 @@ export function describePlayerFactsContract(label: string, create: () => PlayerF
 			expect(await stores.playerFacts.factsOf(71)).toEqual([factsRow(1, 4)]);
 			// A refused write clears the claim too.
 			const third = new Date(Date.parse(T) + 2 * 3_600_000).toISOString();
-			expect((await stores.playerFacts.claimDueGames(factsDueQuery(third, "2026-07-08", "2026-07-10"))).games).toHaveLength(1);
+			expect((await stores.playerFacts.claimDueGames(playerFactsDueQuery(new Date(third)))).games).toHaveLength(1);
 			expect(await stores.playerFacts.replaceGameFacts(write(1, []))).toBe(false);
 			expect((await stores.playerFacts.gameRecord(71))?.claimedAt).toBeNull();
 		});
@@ -1868,26 +1849,28 @@ export function describePlayerFactsContract(label: string, create: () => PlayerF
 			await storeFactsGame(stores, make, 73, "2026-07-10", {
 				stateRow: false,
 			});
-			const claim = await stores.playerFacts.claimDueGames(factsDueQuery(T, "2026-07-08", "2026-07-10"));
+			const claim = await stores.playerFacts.claimDueGames(playerFactsDueQuery(new Date(T)));
 			expect(claim.from).toBe("recent");
 			expect(claim.games).toEqual([{
 				gamePk: 71,
 				officialDate: "2026-07-09",
 				version: 1,
-				homeTeamId: (await make(71, "2026-07-09")).teams.home.id,
-				awayTeamId: (await make(71, "2026-07-09")).teams.away.id,
 				statusCode: "F",
 				recordedType: null,
 				dayGames: [{
 					gamePk: 71,
 					gameType: "R",
+					homeTeamId: 147,
+					awayTeamId: 111,
 				}, {
 					gamePk: 72,
 					gameType: "R",
+					homeTeamId: 147,
+					awayTeamId: 111,
 				}],
 			}]);
 			// Inside its lease, nothing more is due.
-			expect((await stores.playerFacts.claimDueGames(factsDueQuery(T, "2026-07-08", "2026-07-10"))).games).toEqual([]);
+			expect((await stores.playerFacts.claimDueGames(playerFactsDueQuery(new Date(T)))).games).toEqual([]);
 		});
 
 		it("S233 AC 4: two racing claims never take one game", async () =>
@@ -1897,8 +1880,8 @@ export function describePlayerFactsContract(label: string, create: () => PlayerF
 				gameType: "R",
 			});
 			const [a, b] = await Promise.all([
-				stores.playerFacts.claimDueGames(factsDueQuery(T, "2026-07-08", "2026-07-10")),
-				stores.playerFacts.claimDueGames(factsDueQuery(T, "2026-07-08", "2026-07-10")),
+				stores.playerFacts.claimDueGames(playerFactsDueQuery(new Date(T))),
+				stores.playerFacts.claimDueGames(playerFactsDueQuery(new Date(T))),
 			]);
 			const taken = [...a.games, ...b.games].map((game) => game.gamePk).sort();
 			expect(taken).toEqual([81, 82, 83]);
@@ -1918,7 +1901,7 @@ export function describePlayerFactsContract(label: string, create: () => PlayerF
 			await storeFactsGame(stores, make, 72, "2026-07-09", {
 				gameType: "R",
 			});
-			await stores.playerFacts.claimDueGames(factsDueQuery(T, "2026-07-08", "2026-07-10"));
+			await stores.playerFacts.claimDueGames(playerFactsDueQuery(new Date(T)));
 			expect(await stores.playerFacts.gateReading(2026, new Date(Date.parse(T) - 1000).toISOString())).toEqual({
 				newestExtractedAt: T,
 				claimed: true,
@@ -1927,6 +1910,133 @@ export function describePlayerFactsContract(label: string, create: () => PlayerF
 			});
 			expect((await stores.playerFacts.gateReading(2026, T)).claimed).toBe(false);
 			expect((await stores.playerFacts.gateReading(2025, new Date(Date.parse(T) - 1000).toISOString())).newestExtractedAt).toBeNull();
+		});
+
+		it("S233 AC 4: a row missing a required fact (a null team) is refused whole, leaving the old facts and versions", async () =>
+		{
+			const { playerFacts } = create();
+			await playerFacts.replaceGameFacts(write(2, [factsRow(1, 4)]));
+			const teamless = {
+				...factsRow(2, 5),
+				teamId: null,
+			} as unknown as PlayerGameFacts;
+			await expect(playerFacts.replaceGameFacts(write(3, [factsRow(1, 9), teamless]))).rejects.toThrow();
+			expect(await playerFacts.factsOf(71)).toEqual([factsRow(1, 4)]);
+			expect((await playerFacts.gameRecord(71))?.extractedVersion).toBe(2);
+		});
+
+		it("S233 AC 4: extractedAt moves only when a write stores facts rows or removes stored ones; a factless record leaves it", async () =>
+		{
+			const { playerFacts } = create();
+			const at = (minutes: number) => new Date(Date.parse(T) + minutes * 60_000).toISOString();
+			// A factless first record (not regular season): recorded, never extracted.
+			expect(await playerFacts.replaceGameFacts(write(1, [], {
+				gameType: "S",
+				at: at(0),
+			}))).toBe(true);
+			expect(await playerFacts.gameRecord(71)).toMatchObject({
+				extractedVersion: 1,
+				extractedAt: null,
+			});
+			// Rows stored: it moves, and again for a re-extraction holding rows.
+			await playerFacts.replaceGameFacts(write(2, [factsRow(1, 4)], {
+				at: at(1),
+			}));
+			expect((await playerFacts.gameRecord(71))?.extractedAt).toBe(at(1));
+			await playerFacts.replaceGameFacts(write(3, [factsRow(1, 4)], {
+				at: at(2),
+			}));
+			expect((await playerFacts.gameRecord(71))?.extractedAt).toBe(at(2));
+			// Its stored rows removed by a factless write: it moves.
+			await playerFacts.replaceGameFacts(write(4, [], {
+				gameType: null,
+				rest: true,
+				at: at(3),
+			}));
+			expect(await playerFacts.factsOf(71)).toEqual([]);
+			expect((await playerFacts.gameRecord(71))?.extractedAt).toBe(at(3));
+			// A factless re-record with nothing stored (an unknown type's daily retry): kept.
+			await playerFacts.replaceGameFacts(write(4, [], {
+				gameType: null,
+				rest: true,
+				at: at(4),
+			}));
+			expect(await playerFacts.gameRecord(71)).toMatchObject({
+				extractedAt: at(3),
+				triedAt: at(4),
+			});
+		});
+
+		it("S233 AC 4: an instant that isn't a toISOString one is refused, writing nothing", async () =>
+		{
+			const stores = create();
+			const bad = "2026-07-10 16:00:00+00";
+			await expect(stores.playerFacts.replaceGameFacts(write(1, [factsRow(1, 4)], {
+				at: bad,
+			}))).rejects.toThrow();
+			expect(await stores.playerFacts.gameRecord(71)).toBeNull();
+			await stores.playerFacts.replaceGameFacts(write(1, [factsRow(1, 4)]));
+			await expect(stores.playerFacts.failGame(71, bad, "R")).rejects.toThrow();
+			expect((await stores.playerFacts.gameRecord(71))?.triedAt).toBeNull();
+			await expect(stores.playerFacts.finishPass(1, bad)).rejects.toThrow();
+			expect(await stores.playerFacts.sweep()).toBeNull();
+			await expect(stores.playerFacts.claimDueGames({
+				...playerFactsDueQuery(new Date(T)),
+				at: bad,
+			})).rejects.toThrow();
+			expect(await stores.playerFacts.sweep()).toBeNull();
+		});
+
+		it("S233 AC 4: a run at an older extractor version never moves a newer pass's cursor", async () =>
+		{
+			const stores = create();
+			await stores.playerFacts.finishPass(2, T);
+			const claim = await stores.playerFacts.claimDueGames(playerFactsDueQuery(new Date(T), 1));
+			expect(claim.sweepMoved).toBe(false);
+			expect(await stores.playerFacts.sweep()).toMatchObject({
+				sweepDate: null,
+				passExtractorVersion: 2,
+				passesFinished: 1,
+			});
+		});
+
+		it("S233 AC 4: failing a game recorded with an unknown type, with the type the run resolved, records that type as not yet extracted", async () =>
+		{
+			const stores = create();
+			await stores.playerFacts.replaceGameFacts(write(1, [], {
+				gameType: null,
+				rest: true,
+			}));
+			const later = new Date(Date.parse(T) + 86_400_000).toISOString();
+			await stores.playerFacts.failGame(71, later, "R");
+			expect(await stores.playerFacts.gameRecord(71)).toMatchObject({
+				gameType: "R",
+				extractedVersion: null,
+				extractorVersion: null,
+				triedAt: later,
+				claimedAt: null,
+			});
+			// A failure whose type is still unknown keeps the unknown record, resting it a day.
+			await stores.playerFacts.replaceGameFacts(write(2, [], {
+				gameType: null,
+				rest: true,
+			}));
+			await stores.playerFacts.failGame(71, later, null);
+			expect(await stores.playerFacts.gameRecord(71)).toMatchObject({
+				gameType: null,
+				extractedVersion: 2,
+				extractorVersion: 1,
+				triedAt: later,
+			});
+			// A failure on a game recorded with a known type keeps its type and versions.
+			await stores.playerFacts.replaceGameFacts(write(3, [factsRow(1, 4)]));
+			await stores.playerFacts.failGame(71, later, "R");
+			expect(await stores.playerFacts.gameRecord(71)).toMatchObject({
+				gameType: "R",
+				extractedVersion: 3,
+				extractorVersion: 1,
+				triedAt: later,
+			});
 		});
 	});
 }
