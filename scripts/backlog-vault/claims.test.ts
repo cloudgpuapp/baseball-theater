@@ -192,6 +192,22 @@ describe("barrier paths", () =>
 		// configs that stay barriers, so claims.ts lists it beside CLAUDE.md and LOOP.md (BARRIER_FILES).
 		expect(reviewerFlags(["turbo.json"])).toEqual([false]);
 		expect(isBarrierPath("turbo.json", false)).toBe(true);
+		// A workspace-level turbo.json extends the same graph, so one at any depth is a barrier too.
+		for (const p of ["web/turbo.json", "packages/domain/turbo.json", "functions/src/turbo.json"])
+		{
+			expect(isBarrierPath(p, false), p).toBe(true);
+		}
+		expect(isBarrierPath("web/src/turbo.json.ts", false)).toBe(false);
+	});
+
+	it("S224 AC 1: the exception covers exactly the root configs is_reviewer_path names", () =>
+	{
+		// Names outside REVIEWER_NAMES' tsconfig[a-z.]*.json shape are no reviewer path, so neither barrier nor excepted;
+		// the same name nested below a package's root is a reviewer path and still a barrier.
+		const paths = ["web/tsconfig-x.json", "web/tsconfig2.json", "web/sub/tsconfig.json", "web/tsconfig.sw.json"];
+		const flags = reviewerFlags(paths);
+		expect(flags).toEqual([false, false, true, true]);
+		expect(paths.map((p, i) => isBarrierPath(p, flags[i] ?? false))).toEqual([false, false, true, false]);
 	});
 
 	it("S224 AC 5: S151's recorded scope_files are not a barrier", () =>
@@ -207,6 +223,29 @@ describe("barrier paths", () =>
 		// It ran alone for these two, files only web builds with.
 		expect(files).toEqual(expect.arrayContaining(["web/vite.config.ts", "web/tsconfig*.json", "web/src/", "packages/domain/"]));
 		expect(claimBarrierFlags(repo, files).some(Boolean)).toBe(false);
+	});
+
+	it("S224 AC 5: other stories' recorded scope_files keep the barriers they should", () =>
+	{
+		// Each story's text record as it was read for this test (records are never edited, so a later edit can't move it).
+		const repo = join(dirname(CLI), "../..");
+		const cases: [string, string, boolean][] = [
+			["S222", "docs/v3/audit/2026-11-28/20261128T183055Z-S222-edit.md", true],
+			["S223", "docs/v3/audit/2026-11-30/20261130T025524Z-S223-edit.md", true],
+			["S204", "docs/v3/audit/2026-11-30/20261130T005420Z-S204-edit.md", false],
+			["S269", "docs/v3/audit/2026-11-29/20261129T233927Z-S269-edit.md", false],
+		];
+		for (const [id, record, barrier] of cases)
+		{
+			const text = spawnSync(process.execPath, [join(dirname(CLI), "text-records.ts"), "body", record], {
+				cwd: repo,
+				encoding: "utf8",
+			}).stdout;
+			const block = /^scope_files:\n((?:\s+- .*\n)+)/m.exec(text)?.[1] ?? "";
+			const files = normalizeEntries(repo, [...block.matchAll(/- "?([^"\n]+)"?/g)].map((m) => m[1] ?? ""));
+			expect(files.length, id).toBeGreaterThan(3);
+			expect(claimBarrierFlags(repo, files).some(Boolean), id).toBe(barrier);
+		}
 	});
 
 	it("S224 AC 2: a package's build config is a hot file keyed by its own path", () =>
@@ -1350,6 +1389,77 @@ describe("CLI in a temp root", () =>
 			expect(touched(["--base", "no-such-ref"]).stdout).toContain("--base no-such-ref is not a commit here");
 		});
 
+		it("S224 AC 3: a script another item merged to origin/stage after this branch was cut is not this item's", () =>
+		{
+			// This item adds `mine`; another item, cut from the same commit, adds `theirs` and merges first.
+			const base = git("rev-parse", "HEAD").stdout.trim();
+			write(pkg({
+				a: "echo a",
+				mine: "echo mine",
+			}, {
+				devDependencies: {
+					t: "1",
+				},
+			}));
+			commit("mine");
+			const mine = git("rev-parse", "HEAD").stdout.trim();
+			git("checkout", "-q", "--detach", base);
+			write(pkg({
+				a: "echo a",
+				theirs: "echo theirs",
+			}, {
+				devDependencies: {
+					t: "1",
+				},
+			}));
+			commit("theirs");
+			git("update-ref", "refs/remotes/origin/stage", "HEAD");
+			git("checkout", "-q", mine);
+			// Compared with origin/stage's tip, `theirs` would read as removed; at the point the branch left it, one script was added.
+			const r = touched();
+			expect(r.stdout).toBe("");
+			expect(r.status).toBe(0);
+			expect(touched(["--base", "refs/remotes/origin/stage"]).status).toBe(0);
+		});
+
+		it("S224 AC 3: an empty or blank --base is refused, never read as the index", () =>
+		{
+			// A dependency change, staged: `git show :package.json` would compare it with itself.
+			write(pkg({
+				a: "echo a",
+			}, {
+				devDependencies: {
+					t: "2",
+				},
+			}));
+			git("add", "-A");
+			for (const base of ["", "  "])
+			{
+				const r = touched(["--base", base]);
+				expect(r.status, JSON.stringify(base)).toBe(2);
+				expect(r.stderr).toContain("touched --base needs a ref");
+			}
+			expect(touched().status).toBe(1);
+		});
+
+		it("S224 AC 1: touched reports a turbo.json, at the root or nested, under a non-barrier claim", () =>
+		{
+			// A claim naming one would be a barrier itself; this one reaches web/turbo.json only through its directory.
+			writeClaim(root, claim("S1", {
+				files: ["web/"],
+			}));
+			const r = spawnSync(process.execPath, [CLI, "touched", "S1", "--root", root, "--file", "turbo.json", "--file", "web/turbo.json"], {
+				cwd: wt,
+				encoding: "utf8",
+				env: {
+					PATH: process.env["PATH"] ?? "/usr/bin:/bin",
+				},
+			});
+			expect(r.status).toBe(1);
+			expect(r.stdout).toContain("reviewer path under a non-barrier claim: turbo.json");
+			expect(r.stdout).toContain("reviewer path under a non-barrier claim: web/turbo.json");
+		});
+
 		it("S224 AC 5: a claim like S174's is not a barrier at claim or at commit time", () =>
 		{
 			// S174's touched files (git show 3aba127e's and its fixes'), less functions/src/scripts/, which stays a barrier (AC 1), plus the root package.json.
@@ -1407,6 +1517,28 @@ describe("CLI in a temp root", () =>
 		}
 		expect(cli(["run", "event", "tripwire", "S1", "--kind", "revert", "--ref", "#1"]).stderr).toContain("takes no ID");
 		expect(cli(["run", "event", "merged", "S1", "--ref", "#1"]).stderr).toContain("only tripwire does");
+	});
+
+	it("S224 AC 10: a tripwire's --ref is one line with no |, ( or ), so it can't break the entry's row or name a run", () =>
+	{
+		started();
+		// "(for R…)" is what ledger.ts reads as an earlier run's tripwire: a ref carrying it would mark a run it doesn't name.
+		for (const ref of ["  ", "#1\n#2", "#1 | #2", "see (for R20261120T000000Z)", "#1)"])
+		{
+			const r = cli(["run", "event", "tripwire", "--kind", "revert", "--ref", ref]);
+			expect(r.status, JSON.stringify(ref)).toBe(1);
+		}
+		expect(cli(["run", "event", "tripwire", "--kind", "revert", "--ref", "#1\n#2"]).stderr).toContain("one line");
+		expect((journal().events as RunEvent[]).filter((e) => e.kind === "tripwire")).toEqual([]);
+		expect(cli(["run", "event", "tripwire", "--kind", "red-stage", "--ref", "https://github.com/o/r/actions/runs/1"]).status).toBe(0);
+	});
+
+	it("S224 AC 10: a tripwire found between runs fails loud, naming --run and the next run's journal", () =>
+	{
+		const r = cli(["run", "event", "tripwire", "--kind", "escape", "--ref", "#7", "--run", "R20261120T000000Z"]);
+		expect(r.status).toBe(1);
+		expect(r.stderr).toContain("no run is open");
+		expect(r.stderr).toContain("next run's journal with --run <that run's ID>");
 	});
 
 	it("S224 AC 11: run event clean-verdict takes --verdict clean|not-clean and --reason, and no other kind takes --verdict", () =>

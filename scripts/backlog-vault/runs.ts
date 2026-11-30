@@ -652,8 +652,11 @@ const yesNo = (b: boolean) => (b ? "yes" : "no");
 
 /** One table cell's text: a pipe escaped and line breaks folded, so a judge's reason can't break the row. */
 const cell = (text: string) => text.replace(/\s*\n\s*/g, " ").replace(/\|/g, "\\|");
-/** Tripwires as a row's text: `<kind> <ref>`, with `(for <run>)` for an earlier run's; "none" when there are none. */
-const tripwireList = (hits: TripwireHit[]) => hits.map((h) => `${h.kind} ${h.ref}${h.run ? ` (for ${h.run})` : ""}`).join("; ") || "none";
+/**
+ * Tripwires as a row's text: `<kind> <ref>`, with `(for <run>)` for an earlier run's; "none" when there are none. The ref
+ * goes through {@link cell}: `run event tripwire` refuses a line break or `|` in one, but a journal can be edited by hand.
+ */
+const tripwireList = (hits: TripwireHit[]) => hits.map((h) => `${h.kind} ${cell(h.ref)}${h.run ? ` (for ${h.run})` : ""}`).join("; ") || "none";
 
 /**
  * The run entry's Markdown, from its heading down (`audit.sh run` writes it). Rows ledger.ts reads: C, Counted, Clean,
@@ -1082,9 +1085,9 @@ function main(argv: string[]): number
 				problems.push(...endReviewProblems(journal, readLedger(audit)));
 			}
 			problems.forEach((p) => console.error(`runs.ts check-end: ${p}`));
-			// Not a refusal: a pull request for an item this run started with no findings event leaves the run unmeasured,
-			// and a carried-over one is left out (summarizeRun); the coordinator should know before the entry is written,
-			// while it can still log the missing counts.
+			// Not a refusal: a pull request for an item this run started with no findings event leaves the run unmeasured
+			// (its findings read unknown in the judge's evidence, never a condition of clean), and a carried-over one is left
+			// out (summarizeRun); the coordinator should know before the entry is written, while it can still log the counts.
 			const findings = prePrFindingsByPr(journal);
 			const startedIds = new Set(summarizeRun(journal, findings, {
 				abandoned: false,
@@ -1097,7 +1100,7 @@ function main(argv: string[]): number
 			if (unknown.length > 0)
 			{
 				console.error(`runs.ts check-end: ${unknown.length} of ${ours.length} pull requests for items this run started have no recorded pre-PR findings (${unknown.join(", ")}): `
-					+ "the run is recorded unmeasured (findings per pull request unknown, not clean, never the bar); log run event findings <ID> --count <n> for each item first if the counts are known");
+					+ "the run is recorded unmeasured (findings per pull request unknown in the judge's evidence, runs.ts evidence); log run event findings <ID> --count <n> for each item first if the counts are known");
 			}
 			if (carried.length > 0)
 			{
