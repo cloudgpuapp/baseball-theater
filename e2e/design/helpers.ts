@@ -12,6 +12,7 @@ import {
 } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Page, TestInfo } from "@playwright/test";
+import { withWindowFitToPage } from "./__tests__/fit-window.js";
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), "../..");
 
@@ -115,9 +116,12 @@ export async function hideDevControls(page: Page): Promise<void>
  * a plain run writes nothing to the tree. Refuses a frame drawn at another pairing.
  * The whole page by default; `viewport` takes one screen as it stands, scrolled where the
  * spec left it, for a frame that draws one screen (S202: game-rooms A9's
- * `plays-picker-pinned-mobile` and `plays-picker-end-mobile`, 390 × 844 each).
+ * `plays-picker-pinned-mobile` and `plays-picker-end-mobile`, 390 × 844 each). `fitWindowToPage` takes a
+ * whole-page photograph at medium or desktop with the window made as tall as the page (`withWindowFitToPage`,
+ * which says why it is opt-in), for a frame whose state wouldn't survive the usual one (S204's open at-bat).
  */
-export async function capture(page: Page, testInfo: TestInfo, frame: string, options: { viewport?: boolean } = {}): Promise<void>
+export async function capture(page: Page, testInfo: TestInfo, frame: string, options: { viewport?: boolean;
+	fitWindowToPage?: boolean; } = {}): Promise<void>
 {
 	if (framePairing(frame) !== testInfo.project.name)
 	{
@@ -140,10 +144,13 @@ export async function capture(page: Page, testInfo: TestInfo, frame: string, opt
 	// one) and wait out the hover transitions (0.3–0.4s, styles.css) before the photograph.
 	await page.mouse.move(0, 0);
 	await page.waitForTimeout(500);
-	await page.screenshot({
+	const shoot = () => page.screenshot({
 		path,
 		fullPage: !options.viewport,
 	});
+	// A mobile capture is already at the 1 × 1 pairing Chromium lays a long page out at; see `withWindowFitToPage`.
+	if (options.fitWindowToPage === true && !options.viewport && framePairing(frame) !== "mobile") await withWindowFitToPage(page, frame, shoot);
+	else await shoot();
 }
 
 /**

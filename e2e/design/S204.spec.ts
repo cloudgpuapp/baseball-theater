@@ -85,14 +85,19 @@ for (const pairing of ["mobile", "medium", "desktop"] as const)
 	{
 		test.skip(testInfo.project.name !== pairing, `plays-atbat-${pairing} is drawn at another pairing`);
 		await plays(page);
-		await capture(page, testInfo, `plays-atbat-${pairing}`);
+		// The open at-bat must survive the whole-page photograph at medium and desktop (`capture`'s fitWindowToPage).
+		await capture(page, testInfo, `plays-atbat-${pairing}`, {
+			fitWindowToPage: true,
+		});
 	});
 
 	test(`plays-atbat-pitch-${pairing}`, async ({ page }, testInfo) =>
 	{
 		test.skip(testInfo.project.name !== pairing, `plays-atbat-pitch-${pairing} is drawn at another pairing`);
 		await plays(page, 2);
-		await capture(page, testInfo, `plays-atbat-pitch-${pairing}`);
+		await capture(page, testInfo, `plays-atbat-pitch-${pairing}`, {
+			fitWindowToPage: true,
+		});
 	});
 }
 
