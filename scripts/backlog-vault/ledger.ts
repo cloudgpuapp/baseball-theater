@@ -127,6 +127,11 @@ export interface LedgerEntry
 	/** A run entry's findings per pull request (Claude-review findings before 2026-11-26, pre-PR review findings since: runs.ts prePrFindingsByPr); null when it opened none. */
 	findingsPerPr?: number | null;
 	/**
+	 * The earlier runs a run entry's `| Tripwires for earlier runs |` row names (S224 AC 10): a revert or escape found
+	 * after that run's entry was written, which runs.ts runRecordOf reads back to mark that run not clean.
+	 */
+	lateTripwireRuns?: string[];
+	/**
 	 * Turn-cap hits (S158 AC 7): a run entry's `| Turn-cap hits |` row, or a backlog review's
 	 * `| Turn-cap hits read |` row, the hits that review read and so clears.
 	 */
@@ -377,6 +382,11 @@ export function parseFragment(text: string, file: string): LedgerEntry
 		// "none": the run opened no pull request; "unknown": it recorded no pre-PR findings for any (runs.ts renderRunEntry).
 		entry.findingsPerPr = f === undefined || f === "none" || f === "unknown" ? null : Number(f);
 		entry.turnCaps = parseHits(row("Turn-cap hits"));
+		const late = [...(row("Tripwires for earlier runs") ?? "").matchAll(/\(for (R\d{8}T\d{6}Z)\)/g)].map((m) => m[1]!);
+		if (late.length > 0)
+		{
+			entry.lateTripwireRuns = [...new Set(late)];
+		}
 	}
 	if (entry.kind === "review")
 	{

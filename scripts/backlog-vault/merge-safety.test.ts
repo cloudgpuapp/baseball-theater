@@ -173,7 +173,7 @@ function finishOnBranch(id: string, base: string, row: number): void
 		c: 2,
 		startedAt: "2026-11-21T00:00:00.000Z",
 		events: [],
-	}, {}, [], {
+	}, {}, {
 		abandoned: false,
 	}), {
 		date: "2026-11-21",
