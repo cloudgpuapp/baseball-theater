@@ -18,10 +18,10 @@ export default defineConfig({
 			allowExternal: true,
 			include: [`${import.meta.dirname}/**/*.ts`],
 			// The commit hook and the port waiter moved in with S225 from outside the floors' files (the hook's
-			// main and the waiter run as processes; only the hook's suite picker is imported, by
-			// pre-commit-tests.test.ts), and review-debt-fixture.ts is a test helper S225's split made; all three
-			// stay out, so the floors keep measuring the files they were measured on (rule 21's ratchet compares
-			// like with like).
+			// main and the waiter run as processes), and review-debt-fixture.ts is a test helper S225's split made;
+			// all three stay out. Since S226 the hook's test selection (test-selection.ts) and the shadow gate
+			// (verify-shadow.ts) are measured like any module, so the floors from S226's measurement on include
+			// them (rule 21's ratchet compares like with like from there).
 			exclude: [...coverageConfigDefaults.exclude.filter((p) => p !== "**/[.]**"), "**/pre-commit-tests.ts", "**/wait-for-port.ts", "**/review-debt-fixture.ts"],
 			// Floors (law L6; S168 made this a unit): the measured value rounded down, ratchet only.
 			// Measured 2026-11-26: lines 76.53, branches 89.57, functions 88, statements 76.53; with verify-plan.ts
@@ -29,12 +29,15 @@ export default defineConfig({
 			// Measured 2026-11-30, after S225 moved the law tests to scripts/laws/: lines 77.67, branches 89.05,
 			// functions 88.61, statements 77.67; with review-debt-fixture.ts left out and the hook's suite picker
 			// reading dependencies (S225's pre-PR review): lines 77.38, branches 89.03, functions 88.38,
-			// statements 77.38.
+			// statements 77.38. Measured 2026-11-30 with S226's shared test selection and shadow gate: lines 78.68,
+			// branches 89.08, functions 89.21, statements 78.68; after its pre-PR review's fixes (the shadow's time
+			// limit, unreadable summaries, the report's pull requests): lines 79.02, branches 89.22, functions 89.81,
+			// statements 79.02.
 			thresholds: {
-				lines: 77,
+				lines: 79,
 				branches: 89,
-				functions: 88,
-				statements: 77,
+				functions: 89,
+				statements: 79,
 			},
 		},
 		root: import.meta.dirname,

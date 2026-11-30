@@ -98,6 +98,7 @@ import {
 } from "./github.ts";
 import type { LedgerEntry, TurnCapHit } from "./ledger.ts";
 import { formatHits, readLedger } from "./ledger.ts";
+import { shadowRow, type ShadowResult } from "./shadow-result.ts";
 
 /** S156's Phase 2 exit criteria: a counted run started at least this many items. (Its drain under 3 hours went with the fixed bar, S224: evidence now.) */
 export const MIN_ITEMS = 4;
@@ -255,6 +256,14 @@ export interface RunSummary extends RunRecord
 	 * Anything but `read` makes the run not clean.
 	 */
 	stageCi: StageCiRecord | null;
+	/**
+	 * The run's shadow gate results (S226 AC 4), from its `shadow` events in journal order: one per finishing gate an item
+	 * ran under the run, a bug's included, so the result outlives the item's worktree. The run entry gives each its
+	 * `Shadow gate` row (shadow-result.ts shadowRow); they move no figure. Each whose item opened a pull request in the
+	 * run (its first `pr-open`) carries that `pullRequest`, which counts the item toward the trial's pull requests
+	 * observed (verify-shadow.ts shadowReport); one whose item opened none here carries none.
+	 */
+	shadows: ShadowResult[];
 }
 
 /** A run's end-check CI result, as {@link summarizeRun} reads it from the journal (S281). */
@@ -438,7 +447,8 @@ export function summarizeRun(journal: RunJournal, findingsByPr: Record<number, n
 	let verdict: RunEvent | undefined;
 	for (const e of events)
 	{
-		if (e.id && RUN_ITEM_KINDS.includes(e.kind))
+		// A `shadow` (S226) records a gate, not a step of the item, so it never makes a held item look picked up again.
+		if (e.id && RUN_ITEM_KINDS.includes(e.kind) && e.kind !== "shadow")
 		{
 			newest.set(e.id, e.kind);
 		}
@@ -557,8 +567,9 @@ export function summarizeRun(journal: RunJournal, findingsByPr: Record<number, n
 				break;
 			default:
 				// claim, needs-lead, interrupted, run-resume, plan (runProgress reads it), the review tracker's review-score and
-				// review-start, findings (read by prePrFindingsByPr, whose result comes in as findingsByPr) and check-end's CI
-				// records (read by stageCiOf below) move no figure here.
+				// review-start, findings (read by prePrFindingsByPr, whose result comes in as findingsByPr), check-end's CI
+				// records (read by stageCiOf below) and shadow (S226: a finishing gate's shadow result, gathered into shadows
+				// below for the entry's rows) move no figure here.
 				break;
 		}
 		peak = Math.max(peak, [...open].filter((i) => !barrier.has(i)).length);
@@ -626,6 +637,16 @@ export function summarizeRun(journal: RunJournal, findingsByPr: Record<number, n
 		verdict: verdict?.verdict ?? null,
 		verdictReason: verdict?.reason ?? null,
 		stageCi,
+		shadows: events.filter((e) => e.kind === "shadow" && e.shadow !== undefined).map((e) =>
+		{
+			// The pull request is the run's own word (the item's first `pr-open`), never one the event carried.
+			const { pullRequest: _carried, ...gate } = e.shadow!;
+			const pr = [...prItem].find(([, item]) => item === gate.item)?.[0];
+			return pr === undefined ? gate : {
+				...gate,
+				pullRequest: pr,
+			};
+		}),
 		counted,
 		clean,
 	};
@@ -1167,6 +1188,8 @@ const tripwireList = (hits: TripwireHit[]) => hits.map((h) => `${h.kind} ${cell(
  * Findings per pull request ("none" with no pull request, "unknown" with no recorded findings), Turn-cap hits, and
  * Tripwires for earlier runs (S224). The judge's verdict and reason and the evidence rows sit beside the older figures,
  * and Stage CI (S281, {@link stageCiText}): what the end check read of `stage`'s CI, "—" for a run recorded before it.
+ * Last, one `Shadow gate` row per finishing gate the run's items ran (S226, shadow-result.ts shadowRow), which ledger.ts
+ * reads back for the shadow trial's report (verify-shadow.ts); none when no gate logged one.
  */
 export function renderRunEntry(s: RunSummary, meta: { date: string;
 	stamp: string;
@@ -1210,6 +1233,7 @@ export function renderRunEntry(s: RunSummary, meta: { date: string;
 		`| Abandoned | ${yesNo(s.abandoned)} |`,
 		`| Counted | ${yesNo(s.counted)} |`,
 		`| Clean | ${yesNo(s.clean)} |`,
+		...s.shadows.map(shadowRow),
 		"",
 		"**Items** (active minutes)",
 		"",
@@ -1327,7 +1351,9 @@ const UNPARK = ["resume", "item-start", "merged", "held"];
  * **Finished** is an item whose newest item event is `merged`. Only item events set an item's state: `claim`,
  * `claim-refused` and the review tracker's `review-score` and `review-start` also carry an item's ID, but the journal logs a
  * `review-score` for an item right after its `merged` (and a `claim` can follow a `resume`), so reading them as the item's
- * newest event would move a finished item back to in flight. The one exception is a **park**, which holds until a `resume`,
+ * newest event would move a finished item back to in flight. Nor does a `shadow` (S226): verify.sh logs it for whatever
+ * item branch ran a finishing gate while the run was open, a record of the gate rather than a step of the item, so it
+ * neither plans an item nor moves one. The one exception is a **park**, which holds until a `resume`,
  * `item-start`, `merged` or `held`: a parked design match is reviewed, its `findings` logged and its checkpoint's pull
  * request opened (`pr-open`) after the park (run-backlog step 4), and a `turn-cap`, `needs-lead`, `ready`, `conflict` or
  * `duplicate` can follow one too, none of which means work has restarted. A `resume` moves the item back to in flight; a `held` item
@@ -1351,7 +1377,7 @@ export function runProgress(journal: RunJournal): RunProgress
 		{
 			(e.items ?? []).forEach(plan);
 		}
-		else if (e.id && RUN_ITEM_KINDS.includes(e.kind))
+		else if (e.id && RUN_ITEM_KINDS.includes(e.kind) && e.kind !== "shadow")
 		{
 			plan(e.id);
 			if (state.get(e.id) !== "park" || UNPARK.includes(e.kind))
