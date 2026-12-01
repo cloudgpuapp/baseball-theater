@@ -41,7 +41,7 @@ If a visual choice doesn’t serve one of these, cut it.
 | D6 | **Insight is visible product** | G2, G4 | Impact order and inning notes are modules with rank/label — not a wall of equal rows |
 | D7 | **Respect attention** | G5 | Live updates patch in place; motion is rare; presentation settings (spoilers, emphasis, entry room, …) are obeyed |
 | D8 | **Patronage is power, not a lock screen** | G3 | Free experience is complete; paid depth is extra, not a greyed-out homepage |
-| D9 | **Honest about data** | FEATURES principle 6 | Freshness and source are readable; we don’t costume ourselves as MLB.com. Freshness is shown by a Live marker (a glowing, slowly blinking red dot and "Live Data · Active", centred in a slightly darker strip at the top of the footer) on any page with an open live WebSocket, not by a "Fetched … ago" label, and no footer reads "baseball.theater" (owner, 2026-11-16: *"Remove the fetch label and replace it with a red dot and Live at the bottom of any page that has an active websocket, with the red dot glowing and slowly blinking"*; 2026-11-19: *"baseball.theater is supposed to be removed"*; shell-scoreboard [A13](./visual/shell-scoreboard/amendments/A13.md), ratified 2026-11-19) |
+| D9 | **Honest about data** | FEATURES principle 6 | Freshness and source are readable; we don’t costume ourselves as MLB.com. Freshness is shown by a Live marker (a glowing, slowly blinking red dot and "Live Data · Active", centred in a slightly darker strip, the page's last row, where the footer was until shell-scoreboard A20) on any page with an open live WebSocket, not by a "Fetched … ago" label, and no footer reads "baseball.theater" (owner, 2026-11-16: *"Remove the fetch label and replace it with a red dot and Live at the bottom of any page that has an active websocket, with the red dot glowing and slowly blinking"*; 2026-11-19: *"baseball.theater is supposed to be removed"*; shell-scoreboard [A13](./visual/shell-scoreboard/amendments/A13.md), ratified 2026-11-19) |
 | D10 | **Three host pairings** | G5 | **mobile** (compact status, no box on Live) · **medium** (standalone) · **desktop** (medium + nav rail). Design mobile first. Do not invent a fourth pairing |
 | D11 | **Presentation is personal** | Settings | Views read settings they care about (sort, default tab, hide scores, game-row slot, collapse non-favorites, …). Don’t invent a second store between settings and the view |
 
@@ -285,12 +285,12 @@ Mantine `AppShell` stays as chrome, not as a content metaphor.
 
 Drop `v3 · local fixtures` on public builds.
 
-**Footer:** every page the shell draws ends in the site footer ([shell-scoreboard A14](./visual/shell-scoreboard/amendments/A14.md), ratified 2026-11-19): on a page with an open live WebSocket, A13's Live strip first; then a 12% Light hairline, two columns of links under muted uppercase headings, "Baseball Theater" (About, Changelog, Support & Community) and "Legal" (Privacy policy, Terms of use, and Your data for a signed-in fan), and a centred, muted "© {year} Baseball Theater". Just links and the copyright: no "Fetched" age, no "baseball.theater" mark, no offline line. It sits right after the content, never pinned to the screen's bottom. Not a second nav, not headlines.
+**Footer:** no page the shell draws ends in a footer ([shell-scoreboard A20](./visual/shell-scoreboard/amendments/A20.md), ratified 2026-12-01, repealing [A14](./visual/shell-scoreboard/amendments/A14.md)'s site footer): its links are in the menu, under **More** below the nav list (About, Support & Community, Changelog, and Your Data for a signed-in fan; always starting collapsed) and in the menu's foot, centred at the very bottom of the rail and the drawer, three small lines: the version link to the change log, a muted "© {year} Baseball Theater", then Attributions, Privacy and Terms of Use between decorative pipes. On a page with an open live WebSocket, A13's Live strip is the page's last row, alone, flush with the window's bottom edge on a short page, never pinned over content; other pages end with their content. No "Fetched" age, no "baseball.theater" mark, no offline line. Not a second nav, not headlines.
 
 ### Scoreboard (summary)
 
 - Date control (prev / today / next / picker) first — not buried.
-- Quiet meta: date and window mode; freshness is the footer's Live marker (D9, shell-scoreboard A13), and no page shows the data's age (A14).
+- Quiet meta: date and window mode; freshness is the Live strip's marker (D9, shell-scoreboard A13, A20), and no page shows the data's age (A14).
 - Each game is a **module-as-link** (the matchup/score side opens the game).
 - Anatomy: away (color, **abbr + record when scores show** — e.g. `NYY (91-71)`) · score · home (same) · time · **right-hand slot** (see below). **No logo, no photo hero, no headline.** Do not use city + full name as the scoreboard subheader under the score.
 - **Venue / game location on the list only while scheduled (pre-game).** Once live or final, location leaves the scoreboard row — it appears on **Box** (and only there among list vs rooms for location).
@@ -529,7 +529,7 @@ Tooltips are extra; accordion rows carry the same facts.
 | Allowed | Disallowed |
 |---------|------------|
 | Pitch / batted-ball flight (user-started) | Auto-animating lists, parallax, gradient motion |
-| Slow live-indicator blink (Accent 2 dot only; label has no colored bg/pill); the footer's Live marker dot (`Primary Light`, a 2s fade cycle, steady under reduced motion; shell-scoreboard A13) | Module throb, staggered entrances, live status pill fills |
+| Slow live-indicator blink (Accent 2 dot only; label has no colored bg/pill); the Live strip's marker dot (`Primary Light`, a 2s fade cycle, steady under reduced motion; shell-scoreboard A13) | Module throb, staggered entrances, live status pill fills |
 | Hover: 0.3s border/lift, 0.4s still zoom, on Material's standard curve (owner, 2026-11-12) | Springy overshoot |
 | Tab / accordion height | Layout thrash on every live tick |
 
