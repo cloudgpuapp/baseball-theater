@@ -14,6 +14,7 @@ import * as gameIngest from "./services/game-ingest.js";
 import * as edgePurge from "./services/edge-purge.js";
 import * as extrasRepair from "./services/extras-repair.js";
 import * as gameRecheck from "./services/game-recheck.js";
+import * as pitchTypeResultsModule from "./services/pitch-type-results.js";
 import * as playerFactsModule from "./services/player-facts.js";
 import * as scheduleRefresh from "./services/schedule-refresh.js";
 import { useNodeDatabase } from "./test/node-database.js";
@@ -188,8 +189,8 @@ describe("the Worker entry (S45)", () =>
 		}, ctx);
 		const settled = await Promise.allSettled(waits);
 		// The third is S212's re-check, which has no due game here, the fourth its owed-purge retry, which has none, and
-		// the sixth S233's player-facts step, with nothing due.
-		expect(settled.map((s) => s.status).sort()).toEqual(["fulfilled", "fulfilled", "fulfilled", "fulfilled", "fulfilled", "rejected"]);
+		// the sixth S233's player-facts step, with nothing due, and the seventh S230's pitch-type-results step, idle.
+		expect(settled.map((s) => s.status).sort()).toEqual(["fulfilled", "fulfilled", "fulfilled", "fulfilled", "fulfilled", "fulfilled", "rejected"]);
 		expect(ensured).toEqual(["game-ingest:1", "game-ingest:2"]);
 		refresh.mockRestore();
 		ingest.mockRestore();
@@ -205,8 +206,8 @@ describe("the Worker entry (S45)", () =>
 		}, ctx);
 		const settled = await Promise.allSettled(waits);
 		// The third is S212's re-check, which has no due game here, the fourth its owed-purge retry, which has none, and
-		// the sixth S233's player-facts step, with nothing due.
-		expect(settled.map((s) => s.status).sort()).toEqual(["fulfilled", "fulfilled", "fulfilled", "fulfilled", "fulfilled", "rejected"]);
+		// the sixth S233's player-facts step, with nothing due, and the seventh S230's pitch-type-results step, idle.
+		expect(settled.map((s) => s.status).sort()).toEqual(["fulfilled", "fulfilled", "fulfilled", "fulfilled", "fulfilled", "fulfilled", "rejected"]);
 		expect(refresh).toHaveBeenCalledTimes(1);
 		const month = await refresh.mock.results[0]!.value as string | null;
 		expect(month).toMatch(/^\d{4}-\d{2}$/);
@@ -248,7 +249,7 @@ describe("the Worker entry (S45)", () =>
 			GAME_INGEST: namespaceRecording([]),
 		}, ctx);
 		const settled = await Promise.allSettled(waits);
-		expect(settled.map((s) => s.status)).toEqual(["fulfilled", "fulfilled", "rejected", "fulfilled", "fulfilled", "fulfilled"]);
+		expect(settled.map((s) => s.status)).toEqual(["fulfilled", "fulfilled", "rejected", "fulfilled", "fulfilled", "fulfilled", "fulfilled"]);
 		expect(recheck).toHaveBeenCalledTimes(1);
 		expect(refresh).toHaveBeenCalledTimes(1);
 		expect(ingest).toHaveBeenCalledTimes(1);
@@ -273,7 +274,7 @@ describe("the Worker entry (S45)", () =>
 			GAME_INGEST: namespaceRecording([]),
 		}, ctx);
 		const settled = await Promise.allSettled(waits);
-		expect(settled.map((s) => s.status)).toEqual(["fulfilled", "fulfilled", "fulfilled", "rejected", "fulfilled", "fulfilled"]);
+		expect(settled.map((s) => s.status)).toEqual(["fulfilled", "fulfilled", "fulfilled", "rejected", "fulfilled", "fulfilled", "fulfilled"]);
 		expect([retry, recheck, refresh, ingest].map((spy) => spy.mock.calls.length)).toEqual([1, 1, 1, 1]);
 		await worker.scheduled(undefined, {
 			BT_LOCAL: "1",
@@ -294,7 +295,7 @@ describe("the Worker entry (S45)", () =>
 			GAME_INGEST: namespaceRecording([]),
 		}, ctx);
 		const settled = await Promise.allSettled(waits);
-		expect(settled.map((s) => s.status)).toEqual(["fulfilled", "fulfilled", "fulfilled", "fulfilled", "rejected", "fulfilled"]);
+		expect(settled.map((s) => s.status)).toEqual(["fulfilled", "fulfilled", "fulfilled", "fulfilled", "rejected", "fulfilled", "fulfilled"]);
 		expect([repair, retry, recheck, refresh, ingest].map((spy) => spy.mock.calls.length)).toEqual([1, 1, 1, 1, 1]);
 		for (const spy of [repair, retry, recheck, refresh, ingest]) spy.mockRestore();
 	});
@@ -392,6 +393,37 @@ describe("the Worker entry (S45)", () =>
 			// Only the step's own waitUntil rejects more than the first tick's: the other jobs ran as before.
 			expect(statuses).toHaveLength(settled.length);
 			expect(statuses.filter((status) => status === "rejected")).toHaveLength(rejectedBefore + 1);
+		}
+		finally
+		{
+			log.mockRestore();
+			for (const spy of [step, ...others]) spy.mockRestore();
+		}
+	});
+
+	it("S230 AC 4: the pitch-type-results step runs each tick in its own waitUntil, logged as the pitch-type-results cron job: idle, its two statements", async () =>
+	{
+		const app = vi.spyOn(workerAppModule, "workerApp").mockReturnValue(createWorkerApp({}, await useNodeDatabase()));
+		const step = vi.spyOn(pitchTypeResultsModule, "runPitchTypeResults");
+		const others = [
+			app,
+			vi.spyOn(scheduleRefresh, "refreshDueScheduleMonth").mockResolvedValue(null),
+			vi.spyOn(gameRecheck, "recheckDueGame").mockResolvedValue(null),
+			vi.spyOn(edgePurge, "retryOwedEdgePurges").mockResolvedValue(0),
+		];
+		const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+		try
+		{
+			const { waits, ctx } = collecting();
+			await worker.scheduled(undefined, {}, ctx);
+			await Promise.allSettled(waits);
+			expect(step).toHaveBeenCalledTimes(1);
+			expect(await step.mock.results[0]!.value).toMatchObject({
+				ran: "none",
+				statements: 2,
+			});
+			const lines = log.mock.calls.map(([line]) => line as Record<string, unknown>).filter((line) => line?.event === "db-round-trips" && line.kind === "cron");
+			expect(lines.filter((line) => line.job === "pitch-type-results")).toHaveLength(1);
 		}
 		finally
 		{

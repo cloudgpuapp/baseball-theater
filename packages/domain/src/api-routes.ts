@@ -22,6 +22,8 @@ import type { DigestItem } from "./digest.js";
 import type { SearchHighlight } from "./search.js";
 import type { ReleaseNotes } from "./release-notes.js";
 import type { ScheduleDayCount } from "./schedule-month.js";
+import type { PitchTypeCounts, PitchTypeRates } from "./pitch-type-facts.js";
+import type { PlayerFactsRole } from "./player-facts.js";
 import type { PlayerIds, StatsProvider } from "./player-links.js";
 import type { AccountSettings } from "./settings.js";
 import type { StandingsChampion } from "./standings-phase.js";
@@ -217,6 +219,47 @@ export interface PlayerProfilesResponse {
 }
 
 /**
+ * Which numbers a pitch-types answer holds (S230 AC 6): `before-game`, the current season's totals of the game's players
+ * before its date; `full-season`, an earlier season's full totals, which include the game shown and those after it;
+ * `unavailable`, none (no row yet, a season BT has no figures for, or a game that isn't regular season). Named apart
+ * from the pitch type `PITCH_TYPE_NONE`.
+ */
+export type PitchTypeAnswerKind = "before-game" | "full-season" | "unavailable";
+
+/**
+ * One player's results with one pitch type in one role (S230 AC 6): every count beside its rates (`pitchTypeRates`), so
+ * a view's small-sample floors can apply to the counts.
+ */
+export interface PitchTypeEntryResponse extends PitchTypeCounts {
+	role: PlayerFactsRole;
+	/** MLB's pitch type code (`details.type`), or `"none"` for a result no pitch decided and a pitch with no type. */
+	pitchType: string;
+	rates: PitchTypeRates;
+}
+
+/** A player's entries in a pitch-types answer: every role and pitch type he has; none before his first game of the season. */
+export interface PitchTypePlayerResponse {
+	playerId: number;
+	entries: PitchTypeEntryResponse[];
+}
+
+/**
+ * The answer of `GET /api/v1/games/:gamePk/pitch-types` (S230 AC 6): BT's own results by pitch type for a game's
+ * players, computed from the pitches BT stores (`source: "bt"`), not Savant's.
+ */
+export interface GamePitchTypesResponse {
+	gamePk: number;
+	/** Always `"bt"`: the figures are BT's own, so they may differ slightly from Savant's. */
+	source: "bt";
+	kind: PitchTypeAnswerKind;
+	/** The game's season (its official date's year). */
+	season: number;
+	/** `before-game`: the date the totals stop before (the game's official date); null otherwise. */
+	before: string | null;
+	players: PitchTypePlayerResponse[];
+}
+
+/**
  * The body of `POST /api/v1/clips/:mediaId/views` (S174 AC 4): the game the clip belongs to, what happened, and where the
  * clip sat in the game's ranked Videos list. Nothing about the viewer. `parseClipViewRequest` checks it.
  */
@@ -387,6 +430,7 @@ export interface ApiResponseTypes {
 	SignInResponse: SignInResponse;
 	ReleasesResponse: ReleasesResponse;
 	PlayerProfilesResponse: PlayerProfilesResponse;
+	GamePitchTypesResponse: GamePitchTypesResponse;
 	TierOverrideResponse: TierOverrideResponse;
 	TierOverrideSetResponse: TierOverrideSetResponse;
 	NoContentResponse: NoContentResponse;
@@ -403,6 +447,7 @@ export const ApiRoutes = {
 	"GET /api/v1/schedule/month/:month": "ScheduleMonthResponse",
 	"GET /api/v1/schedule/month-versions/:year": "ScheduleMonthVersionsResponse",
 	"GET /api/v1/games/:gamePk": "GameSnapshotResponse",
+	"GET /api/v1/games/:gamePk/pitch-types": "GamePitchTypesResponse",
 	"GET /api/v1/venues/:venueId/field.svg": "VenueFieldSvgResponse",
 	"GET /api/v1/digest": "DayDigestResponse",
 	"GET /api/v1/search/highlights": "SearchHighlightsResponse",

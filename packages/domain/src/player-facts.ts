@@ -15,11 +15,12 @@ import { dayRegularSeason, storedGameType } from "./schedule-month.js";
 import type { GameSnapshot } from "./types.js";
 
 /**
- * The version of the extraction (S233 AC 4): raised whenever it gains a fact or a table (S230 raises it for results by
- * pitch type). A stored game extracted at a lower version is due again, and the sweep starts a new pass at once, so
- * every game is re-extracted before a daily batch runs on the new facts.
+ * The version of the extraction (S233 AC 4): raised whenever it gains a fact or a table. 2 since S230 (AC 2), which added
+ * the results by pitch type (`playerGamePitchTypeFacts`, `player_game_pitch_type_facts`) to the same write. A stored
+ * game extracted at a lower version is due again, and the sweep starts a new pass at once, so every game is
+ * re-extracted before a daily batch runs on the new facts.
  */
-export const PLAYER_FACTS_EXTRACTOR_VERSION = 1;
+export const PLAYER_FACTS_EXTRACTOR_VERSION = 2;
 
 /**
  * The pitch codes BT counts as curveballs for curveball spin (BT's rule): MLB's curveball (`CU`), knuckle curve (`KC`)

@@ -15,12 +15,15 @@ import {
 } from "../adapters/postgres/local.js";
 import { migratePostgres } from "../adapters/postgres/migrate.js";
 import {
-	PostgresGameProjectionRepository, PostgresGameStateRepository, PostgresGameRepository, PostgresPlayerFactsRepository, PostgresScheduleRepository,
+	PostgresGameProjectionRepository, PostgresGameStateRepository, PostgresGameRepository, PostgresPitchTypeResultsRepository, PostgresPlayerFactsRepository,
+	PostgresScheduleRepository,
 } from "../adapters/postgres/repos.js";
 import {
 	DEFAULT_SEED_PATH, loadDevSeed, readDevSeed,
 } from "../services/dev-seed.js";
-import { seedFromFixtures, seedPlayerFacts } from "../services/seed.js";
+import {
+	seedFromFixtures, seedPitchTypeResults, seedPlayerFacts,
+} from "../services/seed.js";
 
 const url = process.env.BT_DATABASE_URL ?? localConnectionString();
 // The host pg really connects to (a `?host=` parameter overrides the URL's); a `hostaddr` is refused outright.
@@ -45,6 +48,8 @@ try
 		gameStates: new PostgresGameStateRepository(db),
 		// S233 AC 9: every seeded final game's player facts, and a finished sweep pass, so local dev has facts.
 		playerFacts: new PostgresPlayerFactsRepository(db),
+		// S230 AC 7: the results-by-pitch-type daily pass over the seeded season, so local dev has before-game rows.
+		pitchTypes: new PostgresPitchTypeResultsRepository(db),
 	};
 	const days = await seedFromFixtures(deps, nodeFixtureFiles(FIXTURES_ROOT));
 	console.log(`[db:seed] ${host}: migrated; seeded ${days.join(", ")}`);
@@ -58,7 +63,10 @@ try
 		console.log(`[db:seed] dev seed loaded: ${loaded} days`);
 		// S233 AC 9: the dev seed's own days, which `seedFromFixtures` (it extracts the fixture days) never sees; a second
 		// finished pass is harmless (the gate needs at least one).
-		await seedPlayerFacts(deps, seed.days.map((day) => day.date));
+		const now = new Date();
+		await seedPlayerFacts(deps, seed.days.map((day) => day.date), now);
+		// S230 AC 7: and the pitch-type pass over every seeded day, fixtures and dev seed alike, now that both are extracted.
+		await seedPitchTypeResults(deps, [...days, ...seed.days.map((day) => day.date)], now);
 	}
 	else
 	{

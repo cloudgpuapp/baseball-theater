@@ -13,7 +13,7 @@
  * unknown type is recorded, logged and retried a day later from its schedule day alone.
  */
 import {
-	addDays, factsGameTeams, factsGameType, FINAL_STATUS_CODES, GAME_RECHECK_CLAIM_LEASE_MS, mlbToday, PLAYER_FACTS_EXTRACTOR_VERSION, playerGameFacts,
+	addDays, factsGameTeams, factsGameType, FINAL_STATUS_CODES, GAME_RECHECK_CLAIM_LEASE_MS, mlbToday, PLAYER_FACTS_EXTRACTOR_VERSION, playerGameFacts, playerGamePitchTypeFacts,
 } from "@bt/domain";
 import type {
 	GameRepository, PlayerFactsClaimedGame, PlayerFactsDueQuery, PlayerFactsRepository,
@@ -141,8 +141,9 @@ function recordOf(game: PlayerFactsClaimedGame, at: string, extractorVersion: nu
 
 /**
  * One run of the player-facts step: the due-and-claim statement, then for each claimed game its type (as recorded, else
- * from its schedule day, `factsGameType`); a regular-season game's document read and its facts extracted and stored in
- * one write; any other recorded without facts (an unknown type logged and rested a day) without reading its document.
+ * from its schedule day, `factsGameType`); a regular-season game's document read and its facts and results by pitch type
+ * (S230 AC 2, `playerGamePitchTypeFacts`) extracted and stored in one write; any other recorded without facts (an
+ * unknown type logged and rested a day) without reading its document.
  * A game whose document can't be read or extracted, or whose write the database refuses (a row it can't hold), keeps
  * its old facts, is logged with the reason and rests for {@link PLAYER_FACTS_RETRY_MS}; the run goes on with the next
  * game. The run never makes more than {@link PLAYER_FACTS_STATEMENTS_PER_RUN} statements: a game that no longer fits,
@@ -190,6 +191,7 @@ export async function extractDuePlayerFacts(deps: PlayerFactsDeps): Promise<Play
 					...recordOf(game, at, extractorVersion),
 					gameType,
 					facts: [],
+					pitchTypeFacts: [],
 					rest: gameType === null,
 				});
 				result.games.push({
@@ -202,6 +204,8 @@ export async function extractDuePlayerFacts(deps: PlayerFactsDeps): Promise<Play
 			const snapshot = await deps.games.getByPk(game.gamePk);
 			if (snapshot === null) throw new Error("no stored document");
 			const facts = playerGameFacts(snapshot);
+			// S230 AC 2: its results by pitch type, from the same document, in the same write: no extra read or statement.
+			const pitchTypeFacts = playerGamePitchTypeFacts(snapshot);
 			statements++;
 			writing = true;
 			const written = await deps.playerFacts.replaceGameFacts({
@@ -211,6 +215,7 @@ export async function extractDuePlayerFacts(deps: PlayerFactsDeps): Promise<Play
 				awayTeamId: snapshot.teams.away.id,
 				gameType,
 				facts,
+				pitchTypeFacts,
 				rest: false,
 			});
 			result.games.push({

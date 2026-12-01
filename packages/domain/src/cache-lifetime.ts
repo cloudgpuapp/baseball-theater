@@ -69,10 +69,18 @@ export const STANDINGS_CACHE_LIFETIME_LADDER: readonly CacheLifetimeStep[] = [
 ];
 
 /**
+ * The pitch-types route's ladder for a game's row that a pass may still rewrite (S230 AC 6): ADR-021's ladder stopped
+ * at a day, the lifetime an answer that can't change gets (`PLAYER_DAILY_FIGURES_CACHE_CONTROL`), so a row that can
+ * still change never outlives one that can't.
+ */
+export const PITCH_TYPES_CACHE_LIFETIME_LADDER: readonly CacheLifetimeStep[] = CACHE_LIFETIME_LADDER.filter((step) => step.lifetimeMs <= 24 * HOUR);
+
+/**
  * How long data may be cached, given how long it has gone unchanged
  * (`now − lastChangedAt`). The one implementation of ADR-021: the edge
  * `s-maxage` and the MLB refresh-on-read both call it. `ladder` defaults to
- * ADR-021's; only the standings pass their own (`STANDINGS_CACHE_LIFETIME_LADDER`).
+ * ADR-021's; the standings pass their own (`STANDINGS_CACHE_LIFETIME_LADDER`) and the
+ * pitch-types route its day-capped one (`PITCH_TYPES_CACHE_LIFETIME_LADDER`).
  *
  * A detected change resets `lastChangedAt`, so the input drops to ~0 and the
  * lifetime falls back to the floor. A negative or non-finite input (clock skew,

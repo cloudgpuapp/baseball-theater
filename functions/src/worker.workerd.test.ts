@@ -501,8 +501,10 @@ describe("the cron's round-trip lines (S220)", () =>
 				await waitOnExecutionContext(ctx);
 			});
 			const lines = log.mock.calls.map(([line]) => line as Record<string, unknown>).filter((line) => line?.event === "db-round-trips" && line.kind === "cron");
-			// S260 AC 4: the extras repair pass's job logs its own line too, and S233 AC 5's player-facts step its own.
-			expect(lines.map((line) => line.job).sort()).toEqual(["edge-purge-retry", "extras-repair", "game-recheck", "ingest-start", "month-refresh", "player-facts"]);
+			// S260 AC 4: the extras repair pass's job logs its own line too, S233 AC 5's player-facts step its own, and S230 AC 4's
+			// pitch-type-results step its own.
+			expect(lines.map((line) => line.job).sort()).toEqual(["edge-purge-retry", "extras-repair", "game-recheck", "ingest-start", "month-refresh", "pitch-type-results",
+				"player-facts"]);
 			for (const line of lines)
 			{
 				expect(line.roundTrips).toEqual(expect.any(Number));
@@ -514,6 +516,8 @@ describe("the cron's round-trip lines (S220)", () =>
 			expect(lines.find((line) => line.job === "extras-repair")!.roundTrips).toBeGreaterThanOrEqual(1);
 			// S233 AC 5: the player-facts step is its due-and-claim statement, one round trip with nothing due.
 			expect(lines.find((line) => line.job === "player-facts")!.roundTrips).toBe(1);
+			// S230 AC 4: the pitch-type-results step is its check and the gate, two round trips with nothing due.
+			expect(lines.find((line) => line.job === "pitch-type-results")!.roundTrips).toBe(2);
 		}
 		finally
 		{

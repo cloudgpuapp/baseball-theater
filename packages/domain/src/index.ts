@@ -22,6 +22,7 @@ export * from "./content-hash.js";
 export * from "./game-phase.js";
 export * from "./game-status-marker.js";
 export * from "./pitch-outcome.js";
+export * from "./pitch-type-facts.js";
 export * from "./recap.js";
 export * from "./video-play-links.js";
 export * from "./clip-views.js";
