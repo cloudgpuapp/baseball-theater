@@ -11,6 +11,8 @@
  * S215 AC 4: staging's backer tier override answers only under staging's config; production's
  * answers 404 and hands out the real tier even with an override stored, and preview's answers 404.
  * S220 AC 1: a cron tick (`scheduled()`) writes one round-trip line per job, kind `cron`.
+ * B850 (#850): the test Postgres runs one connection's extended-protocol query whole, so another
+ * connection can't drop its unnamed portal between Bind and Describe (S114 AC 7's error 34000).
  * Run with `pnpm --filter @bt/functions test:workerd`.
  */
 import {
@@ -20,8 +22,10 @@ import {
 	DEFAULT_SETTINGS, entitlementsForTier, MOCK_SIGN_IN_CREDENTIAL,
 } from "@bt/domain";
 import {
-	describe, expect, it, vi,
+	describe, expect, inject, it, vi,
 } from "vitest";
+import { connect } from "node:net";
+import type { Socket } from "node:net";
 import type { WorkersCacheLike } from "./adapters/cached-season-calendars.js";
 import { seasonCalendarCacheKey } from "./adapters/cached-season-calendars.js";
 import { inDatabaseScope, scopedDatabase } from "./adapters/postgres/connect.js";
@@ -117,6 +121,150 @@ describe("dev sign-in on deployed Workers (S114)", () =>
 			...deployed,
 			BT_LOCAL: "1",
 		})).toBe(200);
+	});
+});
+
+/** One Postgres wire-protocol message as the server sent it: its type letter and its body. */
+interface WireMessage
+{
+	type: string;
+	body: Uint8Array;
+}
+
+/**
+ * A bare Postgres wire-protocol connection to the test PGlite (`src/test/pglite-server.ts`), so a
+ * test can order two connections' messages exactly, which no driver lets it do. Trust auth, text
+ * formats, no parameters: just enough of the protocol to show how the server interleaves them.
+ * Uses workerd's `node:net` (the Worker's `nodejs_compat`), whose types this package already has.
+ */
+class WireConnection
+{
+	private readonly encoder = new TextEncoder();
+	private buffered = new Uint8Array(0);
+	/** Wakes a {@link readUntil} waiting for more bytes. */
+	private arrived: () => void = () => undefined;
+	private closed = false;
+
+	private constructor(private readonly socket: Socket)
+	{
+		socket.on("data", (chunk: Uint8Array) =>
+		{
+			const joined = new Uint8Array(this.buffered.length + chunk.length);
+			joined.set(this.buffered);
+			joined.set(chunk, this.buffered.length);
+			this.buffered = joined;
+			this.arrived();
+		});
+		socket.on("close", () =>
+		{
+			this.closed = true;
+			this.arrived();
+		});
+	}
+
+	/** Connects and finishes the startup exchange (up to the first ReadyForQuery). */
+	static async open(port: number): Promise<WireConnection>
+	{
+		const connection = new WireConnection(connect({
+			host: "127.0.0.1",
+			port,
+		}));
+		const params = connection.encoder.encode("user\0postgres\0database\0postgres\0\0");
+		const startup = new Uint8Array(8 + params.length);
+		new DataView(startup.buffer).setInt32(0, startup.length);
+		new DataView(startup.buffer).setInt32(4, 196608);
+		startup.set(params, 8);
+		await connection.send(startup);
+		await connection.readUntil("Z");
+		return connection;
+	}
+
+	/** One frontend message: its type letter, then its length (itself included), then the body. */
+	message(type: string, ...parts: (string | number[])[]): Uint8Array
+	{
+		const body = parts.flatMap((part) => typeof part === "string" ? [...this.encoder.encode(`${part}\0`)] : part);
+		const out = new Uint8Array(5 + body.length);
+		out[0] = type.charCodeAt(0);
+		new DataView(out.buffer).setInt32(1, 4 + body.length);
+		out.set(body, 5);
+		return out;
+	}
+
+	async send(...messages: Uint8Array[]): Promise<void>
+	{
+		for (const message of messages)
+		{
+			await new Promise<void>((resolve, reject) => this.socket.write(message, (error) => error ? reject(error) : resolve()));
+		}
+	}
+
+	/** Reads backend messages up to and including the first of type `last`. */
+	async readUntil(last: string): Promise<WireMessage[]>
+	{
+		const messages: WireMessage[] = [];
+		for (;;)
+		{
+			while (this.buffered.length >= 5)
+			{
+				const length = new DataView(this.buffered.buffer, this.buffered.byteOffset).getInt32(1);
+				if (this.buffered.length < 1 + length) break;
+				const message = {
+					type: String.fromCharCode(this.buffered[0]!),
+					body: this.buffered.slice(5, 1 + length),
+				};
+				this.buffered = this.buffered.slice(1 + length);
+				messages.push(message);
+				if (message.type === last) return messages;
+			}
+			if (this.closed) throw new Error(`connection closed before a ${last} message`);
+			await new Promise<void>((resolve) =>
+			{
+				this.arrived = resolve;
+			});
+		}
+	}
+
+	async close(): Promise<void>
+	{
+		await this.send(this.message("X"));
+		this.socket.end();
+	}
+}
+
+/** The SQLSTATE of each ErrorResponse among `messages` (its `C` field). */
+function errorCodes(messages: WireMessage[]): string[]
+{
+	return messages.filter((message) => message.type === "E").map((message) =>
+	{
+		const fields = new TextDecoder().decode(message.body).split("\0");
+		return fields.find((field) => field.startsWith("C"))?.slice(1) ?? "?";
+	});
+}
+
+describe("the test Postgres serves several connections (B850)", () =>
+{
+	it("keeps one connection's extended-protocol messages together through its Sync (#850)", async () =>
+	{
+		const port = inject("pglitePort");
+		const first = await WireConnection.open(port);
+		const second = await WireConnection.open(port);
+		// The first connection parses and binds the unnamed portal, then waits, as a driver does
+		// between Flush and the rest of its query (S114 AC 7 lost its portal in this gap).
+		await first.send(first.message("P", "", "select 1", [0, 0]), first.message("B", "", "", [0, 0, 0, 0, 0, 0]), first.message("H"));
+		expect((await first.readUntil("2")).map((message) => message.type)).toEqual(["1", "2"]);
+		// The second connection's query must wait for the first one's Sync: run in the gap, it
+		// drops the unnamed portal and the first connection's Describe fails with 34000.
+		await second.send(second.message("Q", "select 2"));
+		const secondReply = second.readUntil("Z");
+		await Promise.race([secondReply, new Promise((resolve) => setTimeout(resolve, 300))]);
+		await first.send(first.message("D", [0x50], ""), first.message("E", "", [0, 0, 0, 0]), first.message("S"));
+		const firstReply = await first.readUntil("Z");
+		expect(errorCodes(firstReply)).toEqual([]);
+		// ParameterStatus ("S") may come at any time, so only the query's own replies are compared.
+		expect(firstReply.map((message) => message.type).filter((type) => type !== "S")).toEqual(["T", "D", "C", "Z"]);
+		expect(errorCodes(await secondReply)).toEqual([]);
+		await first.close();
+		await second.close();
 	});
 });
 
