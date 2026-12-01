@@ -21,9 +21,10 @@ import type {
 	PitchTypeResultsRepository, PitchTypeWrite, PitchTypeWriteResult, PlayerFactsRepository,
 } from "@bt/ports";
 import { readdirSync } from "node:fs";
+import type { SQL } from "drizzle-orm";
 import { sql } from "drizzle-orm";
 import {
-	beforeAll, describe, expect, it,
+	afterEach, beforeAll, beforeEach, describe, expect, it,
 } from "vitest";
 import { FixtureMlbStatsClient } from "../adapters/fixtures/mlb.js";
 import type { InMemoryGameStateRepository, InMemoryScheduleRepository } from "../adapters/memory/repos.js";
@@ -82,7 +83,7 @@ const TABLES = "games, game_states, schedule_days, player_game_facts, player_fac
 
 async function postgresStores(): Promise<PitchTypeStores>
 {
-	await pg.execute(sql.raw(`TRUNCATE ${TABLES}`));
+	await run(sql.raw(`TRUNCATE ${TABLES}`));
 	return {
 		playerFacts: new PostgresPlayerFactsRepository(pg),
 		pitchTypes: new PostgresPitchTypeResultsRepository(pg),
@@ -96,6 +97,30 @@ beforeAll(async () =>
 {
 	pg = (await migratedPglite()).db;
 });
+
+/**
+ * One turn of the event loop. In-process PGlite runs each statement as synchronous WASM behind a promise, so statements
+ * run back to back never let the worker's event loop turn, and Vitest's worker RPC (60 s timeout) can time out on a slow
+ * CI runner if its reply waits behind a long run of them (PR #851's shard 2). The tests here yield after every statement
+ * ({@link run}), each step and pass run, and around every test, so no stretch the test itself drives is longer than one
+ * call into the code under test or one statement. A repository or service call still issues several statements without
+ * yielding between them, and a single statement can't be split (up to about 9 s measured).
+ */
+function yieldToEventLoop(): Promise<void>
+{
+	return new Promise((resolve) => setImmediate(resolve));
+}
+
+beforeEach(yieldToEventLoop);
+afterEach(yieldToEventLoop);
+
+/** Runs `statement` on the shared PGlite, then lets the event loop turn ({@link yieldToEventLoop}). */
+async function run(statement: SQL): Promise<unknown>
+{
+	const result = await pg.execute(statement);
+	await yieldToEventLoop();
+	return result;
+}
 
 const ADAPTERS: [string, () => Promise<PitchTypeStores>][] = [["memory", async () => memoryStores()], ["postgres", postgresStores]];
 
@@ -222,6 +247,7 @@ function world(stores: PitchTypeStores)
 				row.pitches += entry.pitches;
 				facts.set(key, row);
 			}
+			await yieldToEventLoop();
 			return stores.playerFacts.replaceGameFacts({
 				gamePk,
 				season: Number(date.slice(0, 4)),
@@ -267,11 +293,13 @@ function world(stores: PitchTypeStores)
 				...extra,
 			});
 			const first = await once();
+			await yieldToEventLoop();
 			let result = first;
 			for (let run = 1; kind === "daily" && extra.read === undefined && result.written && !result.complete; run++)
 			{
 				expect(run, "a pass ends within ⌈366 / PITCH_TYPE_PASS_MAX_DATES⌉ runs").toBeLessThanOrEqual(Math.ceil(366 / PITCH_TYPE_PASS_MAX_DATES));
 				const next = await once();
+				await yieldToEventLoop();
 				result = {
 					...next,
 					written: true,
@@ -1219,6 +1247,7 @@ async function step(stores: ReturnType<typeof counted>, at: number): Promise<Awa
 		now: () => new Date(at),
 	});
 	expect(stores.statements()).toBe(result.statements);
+	await yieldToEventLoop();
 	return result;
 }
 
@@ -2275,14 +2304,14 @@ describe("cost, counted against the estimate (S230 AC 5)", () =>
 
 	async function explain(statement: ReturnType<typeof sql>): Promise<Record<string, unknown>>
 	{
-		const result = await pg.execute(sql`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${statement}`) as unknown as { rows: Record<string, unknown>[] };
+		const result = await run(sql`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${statement}`) as unknown as { rows: Record<string, unknown>[] };
 		const cell = Object.values(result.rows[0]!)[0];
 		return ((typeof cell === "string" ? JSON.parse(cell) : cell) as { Plan: Record<string, unknown> }[])[0]!.Plan;
 	}
 
 	async function count(query: string): Promise<number>
 	{
-		const result = await pg.execute(sql.raw(query)) as unknown as { rows: { n: number }[] };
+		const result = await run(sql.raw(query)) as unknown as { rows: { n: number }[] };
 		return Number(result.rows[0]!.n);
 	}
 
@@ -2310,40 +2339,40 @@ describe("cost, counted against the estimate (S230 AC 5)", () =>
 	 */
 	async function generated(dates: number): Promise<void>
 	{
-		await pg.execute(sql.raw(`TRUNCATE ${TABLES}`));
+		await run(sql.raw(`TRUNCATE ${TABLES}`));
 		const zeros = "0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0";
-		await pg.execute(sql.raw("CREATE TEMP TABLE IF NOT EXISTS gen_games (game_pk integer, day text, home integer, away integer, i integer)"));
-		await pg.execute(sql.raw("TRUNCATE gen_games"));
-		await pg.execute(sql.raw(`INSERT INTO gen_games
+		await run(sql.raw("CREATE TEMP TABLE IF NOT EXISTS gen_games (game_pk integer, day text, home integer, away integer, i integer)"));
+		await run(sql.raw("TRUNCATE gen_games"));
+		await run(sql.raw(`INSERT INTO gen_games
 			SELECT i * 100 + j, to_char('${TODAY}'::date - i, 'YYYY-MM-DD'), 2 * j, 2 * j + 1, i FROM generate_series(0, ${dates - 1}) i, generate_series(1, 13 + (i % 2)) j`));
-		await pg.execute(sql.raw(`INSERT INTO schedule_days (date, version, served_base, document)
+		await run(sql.raw(`INSERT INTO schedule_days (date, version, served_base, document)
 			SELECT day, 1, 0, jsonb_build_object('date', day, 'games', jsonb_agg(jsonb_build_object('gamePk', game_pk, 'gameType', 'R',
 				'teams', jsonb_build_object('home', jsonb_build_object('id', home), 'away', jsonb_build_object('id', away)))))
 			FROM gen_games GROUP BY day`));
-		await pg.execute(sql.raw(`INSERT INTO game_states (game_pk, version, source, official_date, document)
+		await run(sql.raw(`INSERT INTO game_states (game_pk, version, source, official_date, document)
 			SELECT game_pk, 1, 'schedule', day, jsonb_build_object('status', jsonb_build_object('codedGameState', CASE WHEN i = 0 THEN 'S' ELSE 'F' END)) FROM gen_games`));
-		await pg.execute(sql.raw(`INSERT INTO player_facts_games (game_pk, season, official_date, game_type, status_code, extracted_version, extractor_version, extracted_at)
+		await run(sql.raw(`INSERT INTO player_facts_games (game_pk, season, official_date, game_type, status_code, extracted_version, extractor_version, extracted_at)
 			SELECT game_pk, substr(day, 1, 4)::integer, day, 'R', 'F', 1, ${PLAYER_FACTS_EXTRACTOR_VERSION},
 				CASE WHEN i = 1 THEN '${iso(noon(YESTERDAY) + 8 * HOUR)}' ELSE to_char(('${TODAY}'::date - i)::timestamp + interval '20 hours', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') END
 			FROM gen_games WHERE i > 0`));
 		// The season before, as production always keeps it: one extracted game of 2025's, so both sizes hold two seasons.
-		await pg.execute(sql.raw(`INSERT INTO player_facts_games (game_pk, season, official_date, game_type, status_code, extracted_version, extractor_version, extracted_at)
+		await run(sql.raw(`INSERT INTO player_facts_games (game_pk, season, official_date, game_type, status_code, extracted_version, extractor_version, extracted_at)
 			VALUES (1, 2025, '2025-09-28', 'R', 'F', 1, ${PLAYER_FACTS_EXTRACTOR_VERSION}, '2025-09-29T03:00:00.000Z') ON CONFLICT DO NOTHING`));
-		await pg.execute(sql.raw(`INSERT INTO player_game_facts
+		await run(sql.raw(`INSERT INTO player_game_facts
 			SELECT substr(g.day, 1, 4)::integer, g.game_pk, t.team * 1000 + k, 'batter', t.team, ${FACTS_ROW_COUNTS}
 			FROM gen_games g, LATERAL (VALUES (g.home), (g.away)) t(team), generate_series(0, ${PLAYERS_PER_GAME / 2 - 1}) k WHERE g.i > 0`));
-		await pg.execute(sql.raw(`INSERT INTO player_game_pitch_type_facts
+		await run(sql.raw(`INSERT INTO player_game_pitch_type_facts
 			SELECT substr(g.day, 1, 4)::integer, g.game_pk, t.team * 1000 + k, 'batter', 'T' || p, ${zeros}
 			FROM gen_games g, LATERAL (VALUES (g.home), (g.away)) t(team), generate_series(0, ${PLAYERS_PER_GAME / 2 - 1}) k, generate_series(1, ${TYPES_PER_PLAYER}) p WHERE g.i > 0`));
-		await pg.execute(sql.raw("UPDATE player_game_pitch_type_facts SET pitches = 1, plate_appearances = 1"));
-		await pg.execute(sql.raw(`INSERT INTO game_pitch_type_totals (game_pk, season, official_date, watermark, computed_at, totals)
+		await run(sql.raw("UPDATE player_game_pitch_type_facts SET pitches = 1, plate_appearances = 1"));
+		await run(sql.raw(`INSERT INTO game_pitch_type_totals (game_pk, season, official_date, watermark, computed_at, totals)
 			SELECT game_pk, substr(day, 1, 4)::integer, day, '${WATERMARK}', '${WATERMARK}', '{}'::jsonb FROM gen_games WHERE i > 1`));
-		await pg.execute(sql.raw(`INSERT INTO player_pitch_type_aggregations (season, kind, watermark, ran_at, today_watermark, today_date, written_at)
+		await run(sql.raw(`INSERT INTO player_pitch_type_aggregations (season, kind, watermark, ran_at, today_watermark, today_date, written_at)
 			VALUES (2026, 'current', '${WATERMARK}', '${iso(noon(YESTERDAY) - HOUR)}', '${WATERMARK}', '${YESTERDAY}', '${iso(noon(YESTERDAY) - HOUR)}')`));
-		await pg.execute(sql`INSERT INTO player_facts_sweep (id, sweep_date, pass_extractor_version, passes_finished, pass_started_at, rest_until)
+		await run(sql`INSERT INTO player_facts_sweep (id, sweep_date, pass_extractor_version, passes_finished, pass_started_at, rest_until)
 			VALUES (1, NULL, ${PLAYER_FACTS_EXTRACTOR_VERSION}, 1, ${NOW.toISOString()}, NULL)`);
 		expect(await count("SELECT count(*)::integer AS n FROM gen_games")).toBe(Math.floor(dates / 2) * 27);
-		await pg.execute(sql`ANALYZE`);
+		await run(sql`ANALYZE`);
 	}
 
 	const query = {
@@ -2397,14 +2426,14 @@ describe("cost, counted against the estimate (S230 AC 5)", () =>
 			await generated(dates);
 			// Today's and yesterday's rows present (conditions 1 and 2 false), yesterday's games extracted before the today
 			// watermark, and 120 older games (dates 2 to 10 back) re-extracted after it: condition 3 is evaluated in full.
-			await pg.execute(sql.raw(`INSERT INTO game_pitch_type_totals (game_pk, season, official_date, watermark, computed_at, totals)
+			await run(sql.raw(`INSERT INTO game_pitch_type_totals (game_pk, season, official_date, watermark, computed_at, totals)
 				SELECT game_pk, 2026, day, '${WATERMARK}', '${WATERMARK}', '{}'::jsonb FROM gen_games WHERE i <= 1`));
-			await pg.execute(sql.raw(`UPDATE player_facts_games SET extracted_at = '${iso(Date.parse(WATERMARK) - HOUR)}'
+			await run(sql.raw(`UPDATE player_facts_games SET extracted_at = '${iso(Date.parse(WATERMARK) - HOUR)}'
 				WHERE game_pk IN (SELECT game_pk FROM gen_games WHERE i = 1)`));
-			await pg.execute(sql.raw(`UPDATE player_facts_games SET extracted_at = '${iso(Date.parse(WATERMARK) + HOUR)}'
+			await run(sql.raw(`UPDATE player_facts_games SET extracted_at = '${iso(Date.parse(WATERMARK) + HOUR)}'
 				WHERE game_pk IN (SELECT game_pk FROM gen_games WHERE i BETWEEN 2 AND 10)`));
 			expect(await count(`SELECT count(*)::integer AS n FROM player_facts_games WHERE extracted_at > '${WATERMARK}'`)).toBeGreaterThanOrEqual(100);
-			await pg.execute(sql`ANALYZE`);
+			await run(sql`ANALYZE`);
 			const reading = await new PostgresPitchTypeResultsRepository(pg).check(query);
 			expect(reading.todayDue).toBe(false);
 			const plan = await explain(pitchTypeCheckStatement(query));
@@ -2476,7 +2505,7 @@ describe("cost, counted against the estimate (S230 AC 5)", () =>
 	it("S230 AC 5: a season's first daily pass at 2,430 games writes every kept game's row, PITCH_TYPE_PASS_MAX_DATES dates a run, each run's rows read within PITCH_TYPE_PASS_MAX_ROWS_READ", async () =>
 	{
 		await generated(180);
-		await pg.execute(sql.raw("TRUNCATE player_pitch_type_aggregations, game_pitch_type_totals"));
+		await run(sql.raw("TRUNCATE player_pitch_type_aggregations, game_pitch_type_totals"));
 		const factRows = await count("SELECT count(*)::integer AS n FROM player_game_pitch_type_facts WHERE season = 2026");
 		const games = await count("SELECT count(*)::integer AS n FROM gen_games");
 		const at = noon(TODAY);
@@ -2539,33 +2568,33 @@ describe("cost, counted against the estimate (S230 AC 5)", () =>
 		next: number;
 		today: string; }>
 	{
-		await pg.execute(sql.raw(`TRUNCATE ${TABLES}`));
+		await run(sql.raw(`TRUNCATE ${TABLES}`));
 		const start = "2026-04-01";
 		const today = addDays(start, 162);
 		const batterTypes = "ARRAY['FF','SI','FC','SL','CU','CH','IN','PO','SC','none']";
 		const pitcherTypes = "ARRAY['FF','SI','SL','CU','CH','none']";
-		await pg.execute(sql.raw("CREATE TEMP TABLE IF NOT EXISTS late_games (game_pk integer, day text, g integer)"));
-		await pg.execute(sql.raw("TRUNCATE late_games"));
-		await pg.execute(sql.raw(`INSERT INTO late_games SELECT 5000 + g, to_char('${start}'::date + g, 'YYYY-MM-DD'), g FROM generate_series(0, 162) g`));
-		await pg.execute(sql.raw(`INSERT INTO schedule_days (date, version, served_base, document)
+		await run(sql.raw("CREATE TEMP TABLE IF NOT EXISTS late_games (game_pk integer, day text, g integer)"));
+		await run(sql.raw("TRUNCATE late_games"));
+		await run(sql.raw(`INSERT INTO late_games SELECT 5000 + g, to_char('${start}'::date + g, 'YYYY-MM-DD'), g FROM generate_series(0, 162) g`));
+		await run(sql.raw(`INSERT INTO schedule_days (date, version, served_base, document)
 			SELECT day, 1, 0, jsonb_build_object('date', day, 'games', jsonb_build_array(jsonb_build_object('gamePk', game_pk, 'gameType', 'R',
 				'teams', jsonb_build_object('home', jsonb_build_object('id', 1), 'away', jsonb_build_object('id', 2))))) FROM late_games`));
-		await pg.execute(sql.raw(`INSERT INTO game_states (game_pk, version, source, official_date, document)
+		await run(sql.raw(`INSERT INTO game_states (game_pk, version, source, official_date, document)
 			SELECT game_pk, 1, 'schedule', day, jsonb_build_object('status', jsonb_build_object('codedGameState', 'F')) FROM late_games`));
-		await pg.execute(sql.raw(`INSERT INTO player_facts_games (game_pk, season, official_date, game_type, status_code, extracted_version, extractor_version, extracted_at)
+		await run(sql.raw(`INSERT INTO player_facts_games (game_pk, season, official_date, game_type, status_code, extracted_version, extractor_version, extracted_at)
 			SELECT game_pk, 2026, day, 'R', 'F', 1, ${PLAYER_FACTS_EXTRACTOR_VERSION}, '${iso(noon(today) - HOUR)}' FROM late_games WHERE g < 162`));
-		await pg.execute(sql.raw("CREATE TEMP TABLE IF NOT EXISTS late_players (game_pk integer, player integer, team integer, role text)"));
-		await pg.execute(sql.raw("TRUNCATE late_players"));
-		await pg.execute(sql.raw(`INSERT INTO late_players
+		await run(sql.raw("CREATE TEMP TABLE IF NOT EXISTS late_players (game_pk integer, player integer, team integer, role text)"));
+		await run(sql.raw("TRUNCATE late_players"));
+		await run(sql.raw(`INSERT INTO late_players
 			SELECT l.game_pk, team * 1000 + (l.g * 11 + k) % 25, team, 'batter' FROM late_games l, generate_series(1, 2) team, generate_series(0, 10) k WHERE l.g < 162
 			UNION ALL
 			SELECT l.game_pk, team * 1000 + 100 + (l.g * 5 + k) % 25, team, 'pitcher' FROM late_games l, generate_series(1, 2) team, generate_series(0, 4) k WHERE l.g < 162`));
-		await pg.execute(sql.raw(`INSERT INTO player_game_facts
+		await run(sql.raw(`INSERT INTO player_game_facts
 			SELECT 2026, game_pk, player, role, team, ${FACTS_ROW_COUNTS} FROM late_players`));
-		await pg.execute(sql.raw(`INSERT INTO player_game_pitch_type_facts
+		await run(sql.raw(`INSERT INTO player_game_pitch_type_facts
 			SELECT 2026, p.game_pk, p.player, p.role, t, 1, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0
 			FROM late_players p, LATERAL unnest(CASE WHEN p.role = 'batter' THEN ${batterTypes} ELSE ${pitcherTypes} END) t`));
-		await pg.execute(sql`ANALYZE`);
+		await run(sql`ANALYZE`);
 		return {
 			last: 5000 + 161,
 			next: 5000 + 162,
@@ -2680,16 +2709,16 @@ describe("cost, counted against the estimate (S230 AC 5)", () =>
 		expect(PITCH_TYPE_RETENTION_MAX_ROWS).toBe(50_000);
 		await generated(4);
 		// 60,000 fact rows of 2024, before the year before 2026's.
-		await pg.execute(sql.raw(`INSERT INTO player_game_pitch_type_facts
+		await run(sql.raw(`INSERT INTO player_game_pitch_type_facts
 			SELECT 2024, 900000 + g / 100, g % 100, 'batter', 'T' || g, 1, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0 FROM generate_series(1, 60000) g`));
 		const repo = new PostgresPitchTypeResultsRepository(pg);
-		const run = async (at: number) => (await repo.write({
+		const pass = async (at: number) => (await repo.write({
 			...await writeAt("daily", at),
 			watermark: iso(noon(YESTERDAY) + 8 * HOUR),
 		})).retired;
-		expect(await run(noon(TODAY))).toBe(PITCH_TYPE_RETENTION_MAX_ROWS);
+		expect(await pass(noon(TODAY))).toBe(PITCH_TYPE_RETENTION_MAX_ROWS);
 		expect(await count("SELECT count(*)::integer AS n FROM player_game_pitch_type_facts WHERE season = 2024")).toBe(10_000);
-		expect(await run(noon(TODAY) + MINUTE)).toBe(10_000);
+		expect(await pass(noon(TODAY) + MINUTE)).toBe(10_000);
 		expect(await count("SELECT count(*)::integer AS n FROM player_game_pitch_type_facts WHERE season = 2024")).toBe(0);
 	});
 
@@ -2711,44 +2740,44 @@ describe("cost, counted against the estimate (S230 AC 5)", () =>
 
 		beforeAll(async () =>
 		{
-			await pg.execute(sql.raw(`TRUNCATE ${TABLES}`));
-			const run = async (statement: string) => pg.execute(sql.raw(statement));
-			await run("CREATE TEMP TABLE IF NOT EXISTS real_games (game_pk integer, day text, home integer, away integer, i integer)");
-			await run("TRUNCATE real_games");
-			await run(`INSERT INTO real_games SELECT 2026 * 100000 + i * 100 + j, to_char('${TODAY}'::date - i, 'YYYY-MM-DD'), (2 * j + i) % 30 + 1, (2 * j + 1 + i) % 30 + 1, i
+			await run(sql.raw(`TRUNCATE ${TABLES}`));
+			const exec = async (statement: string) => run(sql.raw(statement));
+			await exec("CREATE TEMP TABLE IF NOT EXISTS real_games (game_pk integer, day text, home integer, away integer, i integer)");
+			await exec("TRUNCATE real_games");
+			await exec(`INSERT INTO real_games SELECT 2026 * 100000 + i * 100 + j, to_char('${TODAY}'::date - i, 'YYYY-MM-DD'), (2 * j + i) % 30 + 1, (2 * j + 1 + i) % 30 + 1, i
 			FROM generate_series(0, 161) i, generate_series(0, 14) j`);
-			await run(`INSERT INTO schedule_days (date, version, served_base, document)
+			await exec(`INSERT INTO schedule_days (date, version, served_base, document)
 			SELECT day, 1, 0, jsonb_build_object('date', day, 'games', jsonb_agg(jsonb_build_object('gamePk', game_pk, 'gameType', 'R',
 				'teams', jsonb_build_object('home', jsonb_build_object('id', home), 'away', jsonb_build_object('id', away))))) FROM real_games GROUP BY day`);
-			await run(`INSERT INTO game_states (game_pk, version, source, official_date, document)
+			await exec(`INSERT INTO game_states (game_pk, version, source, official_date, document)
 			SELECT game_pk, 1, 'schedule', day, jsonb_build_object('status', jsonb_build_object('codedGameState', CASE WHEN i = 0 THEN 'S' ELSE 'F' END)) FROM real_games`);
-			await run(`INSERT INTO player_facts_games (game_pk, season, official_date, game_type, status_code, extracted_version, extractor_version, extracted_at)
+			await exec(`INSERT INTO player_facts_games (game_pk, season, official_date, game_type, status_code, extracted_version, extractor_version, extracted_at)
 			SELECT game_pk, 2026, day, 'R', 'F', 1, ${PLAYER_FACTS_EXTRACTOR_VERSION}, to_char(day::date + interval '23 hours', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') FROM real_games WHERE i > 0`);
-			await run("CREATE TEMP TABLE IF NOT EXISTS real_players (game_pk integer, i integer, team integer, player integer, role text, k integer)");
-			await run("TRUNCATE real_players");
-			await run(`INSERT INTO real_players SELECT g.game_pk, g.i, t.team, t.team * 100 + (g.i + k) % 25, 'batter', k
+			await exec("CREATE TEMP TABLE IF NOT EXISTS real_players (game_pk integer, i integer, team integer, player integer, role text, k integer)");
+			await exec("TRUNCATE real_players");
+			await exec(`INSERT INTO real_players SELECT g.game_pk, g.i, t.team, t.team * 100 + (g.i + k) % 25, 'batter', k
 			FROM real_games g, LATERAL (VALUES (g.home), (g.away)) t(team), generate_series(0, 10) k WHERE g.i > 0`);
-			await run(`INSERT INTO real_players SELECT g.game_pk, g.i, t.team, t.team * 100 + 50 + (g.i * 5 + k) % 25, 'pitcher', k
+			await exec(`INSERT INTO real_players SELECT g.game_pk, g.i, t.team, t.team * 100 + 50 + (g.i * 5 + k) % 25, 'pitcher', k
 			FROM real_games g, LATERAL (VALUES (g.home), (g.away)) t(team), generate_series(0, 4) k WHERE g.i > 0`);
-			await run(`INSERT INTO player_game_facts SELECT 2026, game_pk, player, role, team, ${FACTS_ROW_COUNTS} FROM real_players`);
-			await run(`INSERT INTO player_game_pitch_type_facts
+			await exec(`INSERT INTO player_game_facts SELECT 2026, game_pk, player, role, team, ${FACTS_ROW_COUNTS} FROM real_players`);
+			await exec(`INSERT INTO player_game_pitch_type_facts
 			SELECT 2026, game_pk, player, role, 'T' || ((i + k + t * 2) % 10), 3, 2, 1, 1, 0, 1, 0, 1, 1, 0, 0, 0, 0 FROM real_players, generate_series(0, 4) t WHERE role = 'batter'
 			UNION ALL
 			SELECT 2026, game_pk, player, role, 'P' || ((i + k + t) % 6), 15, 7, 2, 4, 1, 5, 1, 4, 4, 1, 1, 1, 0 FROM real_players, generate_series(0, 3) t WHERE role = 'pitcher'`);
 			// 2025 at the same size: the same games a year earlier.
-			await run(`INSERT INTO player_facts_games (game_pk, season, official_date, game_type, status_code, extracted_version, extractor_version, extracted_at)
+			await exec(`INSERT INTO player_facts_games (game_pk, season, official_date, game_type, status_code, extracted_version, extractor_version, extracted_at)
 			SELECT game_pk - 100000, 2025, to_char(official_date::date - interval '1 year', 'YYYY-MM-DD'), 'R', 'F', 1, extractor_version,
 				to_char(official_date::date - interval '1 year' + interval '23 hours', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') FROM player_facts_games WHERE season = 2026`);
-			await run("CREATE TEMP TABLE IF NOT EXISTS real_2025 AS SELECT * FROM player_game_pitch_type_facts WHERE false");
-			await run("TRUNCATE real_2025");
-			await run("INSERT INTO real_2025 SELECT * FROM player_game_pitch_type_facts WHERE season = 2026");
-			await run("UPDATE real_2025 SET season = 2025, game_pk = game_pk - 100000");
-			await run("INSERT INTO player_game_pitch_type_facts SELECT * FROM real_2025");
-			await pg.execute(sql`INSERT INTO player_facts_sweep (id, sweep_date, pass_extractor_version, passes_finished, pass_started_at, rest_until)
+			await exec("CREATE TEMP TABLE IF NOT EXISTS real_2025 AS SELECT * FROM player_game_pitch_type_facts WHERE false");
+			await exec("TRUNCATE real_2025");
+			await exec("INSERT INTO real_2025 SELECT * FROM player_game_pitch_type_facts WHERE season = 2026");
+			await exec("UPDATE real_2025 SET season = 2025, game_pk = game_pk - 100000");
+			await exec("INSERT INTO player_game_pitch_type_facts SELECT * FROM real_2025");
+			await run(sql`INSERT INTO player_facts_sweep (id, sweep_date, pass_extractor_version, passes_finished, pass_started_at, rest_until)
 			VALUES (1, NULL, ${PLAYER_FACTS_EXTRACTOR_VERSION}, 1, ${iso(AT)}, NULL)`);
 			expect(await count("SELECT count(*)::integer AS n FROM player_game_pitch_type_facts WHERE season = 2026")).toBeGreaterThanOrEqual(150 * 2415);
 			expect(await count("SELECT count(DISTINCT player_id)::integer AS n FROM player_game_pitch_type_facts WHERE season = 2026")).toBe(1500);
-			await pg.execute(sql`ANALYZE`);
+			await run(sql`ANALYZE`);
 		}, 300_000);
 
 		/** Every plan node that runs more than once with a CTE scan at or below it (InitPlans, which run once, aside). */
@@ -2780,10 +2809,10 @@ describe("cost, counted against the estimate (S230 AC 5)", () =>
 			dates: number;
 			retired: number; }>
 		{
-			await pg.execute(sql`BEGIN`);
+			await run(sql`BEGIN`);
 			try
 			{
-				for (const statement of setup) await pg.execute(sql.raw(statement));
+				for (const statement of setup) await run(sql.raw(statement));
 				const built = await write();
 				const started = performance.now();
 				const plan = await explain(pitchTypeWriteStatement(built));
@@ -2805,7 +2834,7 @@ describe("cost, counted against the estimate (S230 AC 5)", () =>
 			}
 			finally
 			{
-				await pg.execute(sql`ROLLBACK`);
+				await run(sql`ROLLBACK`);
 			}
 		}
 
