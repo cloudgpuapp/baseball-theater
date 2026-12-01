@@ -13,10 +13,13 @@
 # AC 1's answers are recorded one per decision as `**Owner answer:** (a) …` to `(d) …` (the grader's
 # reading of "one question per decision"), so AC 6 can find (a)–(c)'s quotes. The owner answered on
 # 2026-11-29, so check 1 pins the literal words (AC 1) and checks 2 and 3 follow what they settled: every
-# Savant video in the opened at-bat, none on the closed row or in Live, a run row linking out by its
-# action id, a Home / Away switch in the player, a server check from 24 hours after the game starts, and
-# the full player only. Check 5 will pin the owner's go-ahead words in the ratification commit (AC 5);
-# until then it checks only that a quoted Go-ahead line exists.
+# Savant video on a pitch row of the opened at-bat, none on the closed row, a run row or in Live, a Home /
+# Away switch in the player, a server check from 24 hours after the game starts, and the full player only.
+# The owner ratified both amendments on 2026-11-30, through /pending, asked "Ratify S263: Do you ratify
+# game-rooms A10 and game-shell A8 (a Savant video playing inside BT), as drawn now with your answers?
+# It's per pitch, the wild pitch carries the ordinary pitch entry, and a Savant clip shows the Savant link
+# only.": chose "Ratify". So check 5 pins that go-ahead, the date and the question in each amendment's
+# ## Ratification (AC 5; rule 7: the grader may change before the shipping commit).
 
 set -uo pipefail
 cd "$(dirname "$0")/.."
@@ -25,10 +28,10 @@ cd "$(dirname "$0")/.."
 source "$(dirname "$0")/lib/checks.sh"
 
 check 1 "AC 1: S263's text carries an **Owner answer:** line for each of (a) placement, (b) broadcast feed, (c) which games play in BT and (d) the corner player, each quoting the owner, with the owner's 2026-11-29 words pinned"
-check 2 "AC 2: a game-rooms amendment headed '(S263)' draws plays-savant-<state>-<width> for every state (play, pitch, notyet, linkout, runs, hidden) at mobile, medium and desktop, each exported and listed with its width (and every own frame listed), its ## Rules give where the entry sits (the opened at-bat only), the run rows' link out, Live kept out behind a component property, the available, not yet, link out and failed states, Hide Scores, the states' order, which states may look alike, what a screen reader reads and what it overrides, and its ## Components name the Live frames (live-newpitch-*) the pitch view's instances reach"
-check 3 "AC 3: a game-shell amendment headed '(S263)' draws the player playing a Savant clip, video-player-savant-<dialog|stage|failed>-<mobile|medium> and video-player-savant-pitch-away-mobile, each exported and listed with its width (and every own frame listed), and its ## Rules cover the dialog, A4's floating version and the stage, the title, MLB's credit, the MLBAM disclaimer, the Savant link beside or in place of Direct and MLB.com, no download, no quality menu, the Home / Away switch and the corner player"
+check 2 "AC 2: a game-rooms amendment headed '(S263)' draws plays-savant-<state>-<width> for every state (pitch, notyet, linkout, hidden) and no play-level or run-row frame (the owner's \"The savant link shouldn't be per play, it's per pitch\") at mobile, medium and desktop, each exported and listed with its width (and every own frame listed), its ## Rules give where the entry sits (the opened at-bat only), the run rows' link out, Live kept out behind a component property, the available, not yet, link out and failed states, Hide Scores, the states' order, which states may look alike, what a screen reader reads and what it overrides, and its ## Components name the Live frames (live-newpitch-*) the pitch view's instances reach"
+check 3 "AC 3: a game-shell amendment headed '(S263)' draws the player playing a Savant clip, video-player-savant-<dialog|failed>-<mobile|medium> and video-player-savant-pitch-away-mobile (no stage frame: the owner's \"Always the dialog\", 2026-11-29), each exported and listed with its width (and every own frame listed), and its ## Rules cover the dialog, A4's floating version and the stage, the title, MLB's credit, the MLBAM disclaimer, the Savant link beside or in place of Direct and MLB.com, no download, no quality menu, the Home / Away switch and the corner player"
 check 4 "AC 4: shared pieces are components: both amendments' ## Components name the Savant video entry as one component set whose variants cover the states, placed as instances; the game-shell one edits video-player (448:4176) as its component; each names BT's Figma file and links its section's node"
-check 5 "AC 5: each amendment is ratified (Ratified by, Date, a quoted Go-ahead line in ## Ratification), no longer calls itself a draft, answers every open question in quotes, and its ## Manifest hashes exactly its own PNGs"
+check 5 "AC 5: each amendment is ratified (Ratified by, Date 2026-11-30, Go-ahead: \"Ratify\" and the owner's question quoted in ## Ratification), no longer calls itself a draft, answers every open question in quotes, and its ## Manifest hashes exactly its own PNGs"
 check 6 "AC 6: FEATURES' Savant play/pitch video links (+ delay) row quotes every owner quote of AC 1 (a)-(c)"
 check 7 "AC 7: S263's snapshot records Status done (story_snapshot_status)"
 check 8 "no sealed game-rooms or game-shell file changed: RATIFIED.md, DESIGN.md and their PNGs, the other amendments and the PNGs their manifests seal"
@@ -72,6 +75,8 @@ amendment() {
 	grep -lE '^# A[0-9]+ .*\(S263\)$' "$1"/A[0-9]*.md 2>/dev/null | head -1
 }
 
+# The question the owner answered "Ratify" to (2026-11-30, via /pending), word for word.
+RATIFY_Q="Ratify S263: Do you ratify game-rooms A10 and game-shell A8 (a Savant video playing inside BT), as drawn now with your answers? It's per pitch, the wild pitch carries the ordinary pitch entry, and a Savant clip shows the Savant link only."
 RD="docs/v3/visual/game-rooms/amendments"
 SD="docs/v3/visual/game-shell/amendments"
 AR=$(amendment "$RD")
@@ -109,6 +114,11 @@ pin b "A switch in the player"
 pin c "Servers pre checks starting 24h after the game start"
 pin c "Any game"
 pin d "Full player only (Recommended)"
+# After seeing the drafts the owner narrowed (a): every Savant entry belongs to a pitch (2026-11-29).
+pin a "The savant link shouldn't be per play, it's per pitch"
+# And of the Runs view's Wild Pitch row: its entry is its pitch's, not the run row's (2026-11-29).
+pin a "Why would we remove the wild pitch link"
+pin a "It should just show on the pitch for the wild pitch"
 
 # --- Check 2: the game-rooms amendment ---------------------------------------------------------------
 if [ -z "$AR" ]; then
@@ -120,7 +130,15 @@ else
 	for h in Frames Rules Components Decisions Interpretation "Open questions" Ratification Manifest; do
 		grep -qx "## $h" "$AR" || bad 2 "$AR has no ## $h"
 	done
-	for s in play pitch notyet linkout runs hidden; do
+	# Per pitch (owner, 2026-11-29: "The savant link shouldn't be per play, it's per pitch"): no play-level
+	# frame, and no plays-savant-play-* export may remain (rule 7: the owner's scope change).
+	# And of the Wild Pitch row (owner, 2026-11-29: "It should just show on the pitch for the wild pitch"):
+	# the run row carries no entry, so no plays-savant-runs-* export may remain either (rule 7).
+	for w in mobile medium desktop; do
+		[ -e "$RD/plays-savant-play-$w.png" ] && bad 2 "plays-savant-play-$w.png is a play-level frame; every Savant entry is a pitch's"
+		[ -e "$RD/plays-savant-runs-$w.png" ] && bad 2 "plays-savant-runs-$w.png draws a run row's entry; the wild pitch's entry is its pitch's"
+	done
+	for s in pitch notyet linkout hidden; do
 		for w in mobile medium desktop; do
 			f="plays-savant-$s-$w.png"
 			[ -f "$RD/$f" ] || bad 2 "frame $f is missing"
@@ -140,8 +158,8 @@ else
 	grep -qiE 'opened at-bat' <<<"$wh" && grep -qiE 'closed' <<<"$wh" && grep -qF 'B422' <<<"$wh" ||
 		bad 2 "Where: does not put every Savant video in the opened at-bat, the closed row keeping only B422's highlight button"
 	rr=$(rule "$AR" "Run rows")
-	grep -qF 'actionPlayId' <<<"$rr" && grep -qiE 'no id' <<<"$rr" && grep -qiE 'unchecked|not checked|nobody has checked' <<<"$rr" ||
-		bad 2 "Run rows: does not say a run row links out by its actionPlayId, shows nothing with no id, and that the page's video is unchecked"
+	grep -qiF 'no Savant entry on its row' <<<"$rr" && grep -qiF "pitch's own row" <<<"$rr" && grep -qF 'actionPlayId' <<<"$rr" ||
+		bad 2 "Run rows: does not say the run row carries no Savant entry, its pitch's own row does, and the actionPlayId carries none"
 	lv=$(rule "$AR" Live)
 	grep -qiE 'property' <<<"$lv" && grep -qF 'live-newpitch' <<<"$lv" || bad 2 "Live: does not keep the entry out of Live behind a component property its live-newpitch instances turn off"
 	lo=$(rule "$AR" "Link out")
@@ -164,7 +182,9 @@ else
 	for h in Frames Rules Components Ratification Manifest; do
 		grep -qx "## $h" "$AS" || bad 3 "$AS has no ## $h"
 	done
-	for fw in dialog-mobile:mobile dialog-medium:medium stage-mobile:mobile stage-medium:medium failed-mobile:mobile failed-medium:medium pitch-away-mobile:mobile; do
+	# No stage frame: the owner answered A8's open question 1 with "Always the dialog" (2026-11-29), so a Savant
+	# clip never plays in the Videos room's stage and the draft's stage frames were removed (rule 7).
+	for fw in dialog-mobile:mobile dialog-medium:medium failed-mobile:mobile failed-medium:medium pitch-away-mobile:mobile; do
 		f="video-player-savant-${fw%%:*}.png"
 		w=${fw#*:}
 		[ -f "$SD/$f" ] || bad 3 "frame $f is missing"
@@ -187,12 +207,12 @@ else
 			grep -qF "$t" <<<"$body" || bad 3 "## Rules' '$b' bullet does not say '$t'"
 		done
 	}
-	need "The title" "description" "pitch"
+	need "The title" "a pitch's" "Pitch "
 	need "MLB's credit" "MLBAM" "Broadcast video from MLB"
 	need "The broadcast" "\`Home\`" "\`Away\`" "switch"
 	need "The Savant link" "Savant" "*Direct*" "*MLB.com*" "*Copy link*" "*Share*"
 	need "No download and no quality menu" "download" "quality menu"
-	need "Where it plays" "dialog" "A4" "stage" "corner"
+	need "Where it plays" "dialog" "A4" "never opens the Videos room's stage" "corner"
 fi
 
 # --- Check 4: components -----------------------------------------------------------------------------
@@ -222,6 +242,10 @@ for pair in "$RD|$AR" "$SD|$AS"; do
 	grep -qE '^Ratified by:[[:space:]]*[^[:space:]]' <<<"$rat" || bad 5 "$A: no 'Ratified by:' line"
 	grep -qE '^Date:[[:space:]]*[0-9]{4}-[0-9]{2}-[0-9]{2}[[:space:]]*$' <<<"$rat" || bad 5 "$A: no 'Date: YYYY-MM-DD' line"
 	grep -qE '^Go-ahead:[[:space:]]*".+"' <<<"$rat" || bad 5 "$A: no quoted 'Go-ahead: \"…\"' line in ## Ratification"
+	# The owner's literal go-ahead, its date and the question it answered (2026-11-30, via /pending).
+	grep -qxE 'Go-ahead:[[:space:]]*"Ratify"' <<<"$rat" || bad 5 "$A: Go-ahead does not quote the owner's 2026-11-30 \"Ratify\""
+	grep -qE '^Date:[[:space:]]*2026-11-30[[:space:]]*$' <<<"$rat" || bad 5 "$A: Date is not 2026-11-30, the day the owner ratified"
+	grep -qF "$RATIFY_Q" <<<"$rat" || bad 5 "$A: ## Ratification does not quote the owner's question word for word"
 	grep -qiE 'Draft, not ratified|awaiting ratification|\*\*Draft' "$A" && bad 5 "$A still calls itself a draft"
 	oq=$(section "$A" "Open questions" | sed '/^[[:space:]]*$/d')
 	if [ -n "$oq" ] && [ "$oq" != "None." ]; then

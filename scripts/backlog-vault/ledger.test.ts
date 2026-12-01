@@ -6,9 +6,8 @@
  * the commit that added its fragment.
  */
 import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
 import {
-	mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync,
+	mkdirSync, mkdtempSync, rmSync, writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -127,13 +126,6 @@ describe("parseLedger", () =>
 	{
 		expect(() => parseLedger(ledger("## 2026-10-05 — backlog review (`amended`)", "## 2026-10-06 — S5 done by hand"))).toThrow(LedgerParseError);
 		expect(() => parseLedger(ledger("## 2026-10-06 — S5 done by hand"))).toThrow(/line 4: "## 2026-10-06 — S5 done by hand"/);
-	});
-
-	it("reads the real docs/v3/AUDIT.md: every dated heading after the marker is an entry", () =>
-	{
-		const audit = readFileSync(fileURLToPath(new URL("../../docs/v3/AUDIT.md", import.meta.url)), "utf8");
-		const after = audit.slice(audit.indexOf(LEDGER_MARKER));
-		expect(parseLedger(audit)).toHaveLength(after.match(/^## \d{4}-\d{2}-\d{2} — /gm)?.length ?? -1);
 	});
 });
 
@@ -389,16 +381,6 @@ const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "../..");
  * with the base parser, from history, so it can't drift from it.
  */
 const BASE_PARSER_SHA256 = "8b53568ec81d4bcef6865845bbe0b03b99be8c3df82baa12330a3e483aa1eab4";
-
-describe("parseLedger reads the frozen AUDIT.md exactly as the base commit's parser did (S156)", () =>
-{
-	it("gives the entries the base parser gave", () =>
-	{
-		const now = parseLedger(readFileSync(join(REPO_ROOT, "docs/v3/AUDIT.md"), "utf8"));
-		expect(now.length).toBeGreaterThan(100);
-		expect(createHash("sha256").update(JSON.stringify(now)).digest("hex")).toBe(BASE_PARSER_SHA256);
-	});
-});
 
 /** A fragment as audit.sh writes one: the entry's heading and table, nothing above it. */
 const fragment = (heading: string, ...rows: string[]) => [heading, "", "| | |", "|---|---|", ...rows, ""].join("\n");

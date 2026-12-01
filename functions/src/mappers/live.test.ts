@@ -457,6 +457,52 @@ const ACTION_CASES: { name: string;
 		want: undefined,
 	},
 	{
+		name: "a walk-off wild pitch followed by a trailing non-pitch event: not kept (#794)",
+		plays: [BEFORE, play(1, [pitch(0), pitch(1), action(2, {
+			event: WILD_PITCH,
+			eventType: "wild_pitch",
+			description: "Wild pitch. Rafaela scores.",
+			isScoringPlay: true,
+			awayScore: 2,
+			homeScore: 2,
+		}), action(3, {
+			event: "Pitching Substitution",
+			eventType: "pitching_substitution",
+			description: "Pitching change.",
+			awayScore: 2,
+			homeScore: 2,
+		})], WILD_PITCH, [2, 2])],
+		want: undefined,
+	},
+	{
+		name: "a scoring wild pitch mid at-bat, then a non-scoring wild pitch that ends it: the scoring one is kept (#794)",
+		plays: [BEFORE, play(1, [pitch(0), action(1, {
+			event: WILD_PITCH,
+			eventType: "wild_pitch",
+			description: "Wild pitch. Rafaela scores.",
+			isScoringPlay: true,
+			awayScore: 2,
+			homeScore: 2,
+		}), pitch(2), action(3, {
+			event: WILD_PITCH,
+			eventType: "wild_pitch",
+			description: "Wild pitch. Duran to 3rd.",
+			isScoringPlay: false,
+			awayScore: 2,
+			homeScore: 2,
+		})], WILD_PITCH, [2, 2])],
+		want: [{
+			index: 1,
+			actionPlayId: "action-1",
+			event: WILD_PITCH,
+			eventType: "wild_pitch",
+			description: "Wild pitch. Rafaela scores.",
+			awayScore: 2,
+			homeScore: 2,
+			outs: 1,
+		}],
+	},
+	{
 		name: "an action carrying only actionPlayId keeps it as given",
 		plays: [BEFORE, play(1, [action(0, {
 			event: WILD_PITCH,
@@ -610,7 +656,7 @@ const ACTION_CASES: { name: string;
 		want: undefined,
 	},
 	{
-		name: "a scoring action named like the result but not the at-bat's last event is kept",
+		name: "a scoring action named like the result, then a pitch: the at-bat's last scoring action, not kept (#794)",
 		plays: [BEFORE, play(1, [pitch(0), action(1, {
 			event: WILD_PITCH,
 			eventType: "wild_pitch",
@@ -619,16 +665,7 @@ const ACTION_CASES: { name: string;
 			awayScore: 2,
 			homeScore: 2,
 		}), pitch(2)], WILD_PITCH, [2, 2])],
-		want: [{
-			index: 1,
-			actionPlayId: "action-1",
-			event: WILD_PITCH,
-			eventType: "wild_pitch",
-			description: "Wild pitch. Rafaela scores.",
-			awayScore: 2,
-			homeScore: 2,
-			outs: 1,
-		}],
+		want: undefined,
 	},
 ];
 

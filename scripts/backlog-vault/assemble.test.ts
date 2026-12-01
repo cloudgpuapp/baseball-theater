@@ -1,4 +1,3 @@
-import { join } from "node:path";
 import {
 	describe, expect, it,
 } from "vitest";
@@ -9,7 +8,6 @@ import {
 	AUDIT, FIXTURE, notesFor,
 } from "./fixture.ts";
 import { parseLedger } from "./ledger.ts";
-import { readNotes } from "./notes-dir.ts";
 import { parseBacklog } from "./parse.ts";
 
 function edit(files: Map<string, string>, path: string, change: (content: string) => string): Map<string, string>
@@ -34,13 +32,6 @@ describe("assembleBacklog", () =>
 	it("round trip: import then build reproduces a fixture byte-for-byte", () =>
 	{
 		expect(assembleBacklog(notesFor(FIXTURE))).toBe(FIXTURE);
-	});
-
-	it("round trip: the real notes assemble and re-render byte-for-byte (they are canonical)", async () =>
-	{
-		const notes = await readNotes(join(import.meta.dirname, "../../docs/v3/backlog"));
-		const built = buildFromNotes(notes);
-		expect([...built.notes.keys()].filter((k) => built.notes.get(k) !== notes.get(k))).toEqual([]);
 	});
 
 	it("writes a status edit into both the table row and the section's Status line", () =>

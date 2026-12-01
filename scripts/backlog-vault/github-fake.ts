@@ -1,8 +1,8 @@
 /**
  * A stand-in for GitHub's REST API behind a {@link GhRunner}, for the S164 tests (github.test.ts,
  * migrate.test.ts, audit-edit.test.ts): it answers the `gh api -i` calls github.ts makes from an
- * in-memory set of issues, comments and milestones, so no test reaches GitHub. Test-only; nothing
- * outside tests imports it.
+ * in-memory set of issues, comments and milestones, so no test reaches GitHub. Since S281 it also lists
+ * ci.yml's workflow runs for runs.ts's end check (runs.test.ts). Test-only; nothing outside tests imports it.
  */
 
 import type { CachedIssue, GhRunner } from "./github.ts";
@@ -41,6 +41,11 @@ export class FakeGithub
 	releases: { tag_name: string;
 		draft: boolean;
 		published_at: string | null }[] = [];
+	/**
+	 * S281: ci.yml's workflow runs as `GET repos/<owner>/<repo>/actions/workflows/ci.yml/runs` lists them (any repository's
+	 * path, newest first, filtered by its `branch`, `event`, `created=>=` and `head_sha` parameters, paged by `pageSize`).
+	 */
+	workflowRuns: Record<string, unknown>[] = [];
 	pageSize = 100;
 	tick = 0;
 	intercept: Intercept | undefined;
@@ -133,6 +138,11 @@ export class FakeGithub
 	{
 		const r = FakeGithub.respond;
 		const prefix = "repos/{owner}/{repo}";
+		const ci = /^repos\/([^/]+\/[^/]+)\/actions\/workflows\/ci\.yml\/runs\?(.*)$/.exec(path);
+		if (ci && method === "GET")
+		{
+			return this.listWorkflowRuns(ci[1]!, new URLSearchParams(ci[2]));
+		}
 		if (path === prefix)
 		{
 			return r(200, {
@@ -307,6 +317,23 @@ export class FakeGithub
 			issue.state_reason = null;
 		}
 		issue.updated_at = this.now();
+	}
+
+	/** S281: one page of {@link workflowRuns}, with a `Link` header naming the next page as a full API URL, as GitHub does. */
+	private listWorkflowRuns(repo: string, q: URLSearchParams): string
+	{
+		const created = q.get("created") ?? "";
+		const since = created.startsWith(">=") ? Date.parse(created.slice(2)) : Number.NEGATIVE_INFINITY;
+		const match = (run: Record<string, unknown>, field: string, param: string) => q.get(param) === null || run[field] === q.get(param);
+		const all = this.workflowRuns.filter((run) => match(run, "head_branch", "branch") && match(run, "event", "event") && match(run, "head_sha", "head_sha")
+			&& Date.parse(String(run["created_at"])) >= since).sort((a, b) => String(b["created_at"]).localeCompare(String(a["created_at"])));
+		const page = Number(q.get("page") ?? 1);
+		const more = all.length > page * this.pageSize;
+		q.set("page", String(page + 1));
+		return FakeGithub.respond(200, {
+			total_count: all.length,
+			workflow_runs: all.slice((page - 1) * this.pageSize, page * this.pageSize),
+		}, more ? [`link: <https://api.github.com/repos/${repo}/actions/workflows/ci.yml/runs?${q.toString()}>; rel="next"`] : []);
 	}
 
 	/** Every issue a given call kind touched, e.g. `fake.count("POST", /issues$/)`. */

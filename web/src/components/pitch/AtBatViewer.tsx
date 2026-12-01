@@ -1,14 +1,15 @@
 import type { AtBat } from "@bt/domain";
-import { Stack } from "@mantine/core";
+import { Box } from "@mantine/core";
 import { useState } from "react";
-import { MatchupCards } from "./MatchupCards.js";
-import { PitchSequence } from "./PitchSequence.js";
-import { PitchTheater } from "./PitchTheater.js";
+import type { LayoutVariant } from "../../layout/variant.js";
+import { PitchView } from "./PitchView.js";
 
 type Props = {
 	/** The game's at-bats, so the cards total each player through this one. */
 	plays: readonly AtBat[];
 	atBat: AtBat;
+	/** The layout host's pairing: the pitch view stacks at mobile and splits at medium and desktop. */
+	variant: LayoutVariant;
 	/** Changes each time the at-bat is opened and scrolled into place: replay every pitch then. */
 	autoplay?: number;
 	/** Hide Scores for this game, for the pitch calls (S75). */
@@ -16,33 +17,30 @@ type Props = {
 };
 
 /**
- * An open at-bat in Plays (S41): the same modules as Live, in Live's order — the
- * pitcher and batter cards totalled through this at-bat (S64's `MatchupCards`), the
- * catcher's view (`PitchTheater`), and the pitch sequence newest-first, every pitch closed
- * until the viewer opens one (`PitchSequence`, #522). Kept at mobile width at every pairing
- * (game-rooms DESIGN: "the at-bat contents keep their mobile width").
+ * An open at-bat in Plays (S41): game-rooms A9's pitch view (`PitchView`, S204), the same one Live places, with
+ * its cards' headshots off (A9's `Headshots` property, off in Plays). Opening it replays every pitch into the
+ * zone and ends with no pitch chosen (owner, 2026-11-29: "Keep it, end unchosen (Recommended)"): the list with
+ * none expanded, every pitch at full strength, Animate pitch off. Choosing one dims the rest; choosing it again
+ * closes it. At medium and desktop the pitch view splits, the list on the right of a 326px column, and the at-bat
+ * takes the room's width (A9 supersedes game-rooms DESIGN's "the at-bat contents keep their mobile width").
+ * `data-replayed` turns true once the opening replay has ended (or a pitch was chosen first, or the at-bat has no
+ * tracked pitch to replay), for the browser specs, which wait for it before measuring or photographing
+ * (`openLastAtBat` in `e2e/design/`).
  */
 export function AtBatViewer({
-	plays, atBat, autoplay = 0, scoresHidden = false,
+	plays, atBat, variant, autoplay = 0, scoresHidden = false,
 }: Props)
 {
-	const newest = atBat.pitches.at(-1)?.pitchNumber ?? null;
-	// The open pitch: none until the viewer opens one, so an opened play shows every pitch closed
-	// (owner, 2026-11-25, waiving game-rooms DESIGN's "with the last pitch open": "an opened play shows
-	// every pitch closed, its pitches still replay in the zone, and the zone shows the last pitch until
-	// you open one", #522); `null` again once they close it.
-	const [open, setOpen] = useState<number | null>(null);
-	// The zone and its charts show the open pitch, or the last one with none open ("those should
-	// always show the selected / last pitch").
-	const selected = open ?? newest;
+	// The chosen pitch: none until the viewer chooses one, and none again once they close it (#522; A9).
+	const [chosen, setChosen] = useState<number | null>(null);
 	// Opening the at-bat replays every pitch in the zone, overlapping (owner, 2026-10-29:
 	// "Opening an at bat should animate each pitch in quick succession, starting after the
-	// top of screen animation is completed"; "should overlap a bit"). It opens no pitch: the side
-	// and top charts show the last pitch, not the replay ("those should always show the selected /
-	// last pitch irrespective of the initial animation"). Nor does it close one: its token lands up to
-	// `OPEN_MS + 400` ms after this mounts, and a pitch the viewer opened before then stays open (Claude's
-	// review of #567). A reopened at-bat mounts afresh (Plays mounts only the open one), so starts closed.
+	// top of screen animation is completed"; "should overlap a bit"). It chooses no pitch, nor closes one: its
+	// token lands up to `OPEN_MS + 400` ms after this mounts, and a pitch the viewer chose before then stays
+	// chosen (Claude's review of #567). A reopened at-bat mounts afresh (Plays mounts only the open one), so
+	// starts with none chosen.
 	const [replaying, setReplaying] = useState(false);
+	const [replayed, setReplayed] = useState(false);
 	const [seenAutoplay, setSeenAutoplay] = useState(autoplay);
 	if (autoplay !== seenAutoplay)
 	{
@@ -51,26 +49,36 @@ export function AtBatViewer({
 		{
 			setReplaying(true);
 		}
+		else
+		{
+			// No tracked pitch, so nothing to replay: the at-bat is settled as it opens.
+			setReplayed(true);
+		}
 	}
-	// Choosing a pitch by hand, or closing the open one, stops a replay in progress.
-	const choose = (pitchNumber: number | null) =>
+	const endReplay = () =>
 	{
 		setReplaying(false);
-		setOpen(pitchNumber);
+		setReplayed(true);
+	};
+	// Choosing a pitch by hand, or closing the chosen one, stops a replay in progress.
+	const choose = (pitchNumber: number | null) =>
+	{
+		endReplay();
+		setChosen(pitchNumber);
 	};
 
 	return (
-		<Stack gap={16} maw={420}>
-			<MatchupCards plays={plays} atBat={atBat} />
-			<PitchTheater
+		<Box data-testid="at-bat-viewer" data-replayed={replayed}>
+			<PitchView
+				plays={plays}
 				atBat={atBat}
-				selected={selected}
-				onSelectPitch={choose}
+				variant={variant}
+				chosen={chosen}
+				onChoose={choose}
 				replayingAll={replaying}
-				onReplayAllEnd={() => setReplaying(false)}
+				onReplayAllEnd={endReplay}
 				scoresHidden={scoresHidden}
 			/>
-			<PitchSequence pitches={atBat.pitches} selectedPitchNumber={open} onSelectPitch={choose} variant="mobile" scoresHidden={scoresHidden} />
-		</Stack>
+		</Box>
 	);
 }

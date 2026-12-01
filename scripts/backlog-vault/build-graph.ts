@@ -76,7 +76,7 @@ export function copyTree(root: string = ROOT): string
 		});
 		cpSync(join(root, f), join(dir, f));
 	}
-	for (const nm of execSync("ls -d node_modules */node_modules packages/*/node_modules 2>/dev/null || true", {
+	for (const nm of execSync("ls -d node_modules */node_modules packages/*/node_modules scripts/*/node_modules 2>/dev/null || true", {
 		cwd: root,
 		encoding: "utf8",
 		shell: "/bin/bash",

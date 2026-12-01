@@ -1,11 +1,12 @@
 import type {
-	AccountSettings, ClipViewEvent, Entitlements, ExtrasHeld, GameProjection, GameRecheckCandidate, GameSnapshot, GameStateFields, GameStateRow, PatronTier, ScheduleDayTally,
+	AccountSettings, ClipViewEvent, Entitlements, ExtrasHeld, GameProjection, GameRecheckCandidate, GameSnapshot, GameStateFields, GameStateRow, PatronTier,
+	PlayerGameFacts, PlayerGamePitchTypeFacts, ScheduleDayTally,
 	ScheduleMonthCheck,
 	StoredScheduleDay, UserProfile,
 } from "@bt/domain";
 import {
-	contentHash, downloadExpired, entitlementsForTier, GAME_RECHECK_CLAIM_LEASE_MS, LATE_ASKS_CLAIM_LEASE_MS, PERSON_ID_MAX,
-	SCHEDULE_MONTH_CLAIM_LEASE_MS, SCHEDULE_MONTH_REFRESH_INTERVAL_MS, scheduleDayTally,
+	addDays, contentHash, downloadExpired, emptyPitchTypeCounts, entitlementsForTier, factsGameType, GAME_RECHECK_CLAIM_LEASE_MS, LATE_ASKS_CLAIM_LEASE_MS, PERSON_ID_MAX,
+	PITCH_TYPE_COUNT_FIELDS, PITCH_TYPE_PASS_MAX_DATES, PITCH_TYPE_RETENTION_MAX_ROWS, SCHEDULE_MONTH_CLAIM_LEASE_MS, SCHEDULE_MONTH_REFRESH_INTERVAL_MS, scheduleDayTally,
 } from "@bt/domain";
 import type {
 	ClipEngagementRepository,
@@ -25,6 +26,25 @@ import type {
 	Mailer,
 	OwedEdgePurge,
 	OwedEdgePurgeRepository,
+	PitchTypeAggregationKind,
+	PitchTypeAggregationState,
+	PitchTypeCheckQuery,
+	PitchTypeCheckReading,
+	PitchTypeEntry,
+	PitchTypeGameReading,
+	PitchTypeGameTotals,
+	PitchTypePlayerTotals,
+	PitchTypeResultsRepository,
+	PitchTypeWrite,
+	PitchTypeWriteResult,
+	PlayerFactsClaim,
+	PlayerFactsClaimedGame,
+	PlayerFactsDueQuery,
+	PlayerFactsGameRecord,
+	PlayerFactsGateReading,
+	PlayerFactsRepository,
+	PlayerFactsSweep,
+	PlayerFactsWrite,
 	PlayerIdRepository,
 	PlayerIdRow,
 	RegisterFileState,
@@ -1041,5 +1061,760 @@ export class InMemorySettingsRepository implements SettingsRepository
 	async deleteFor(uid: string): Promise<void>
 	{
 		this.store.delete(uid);
+	}
+}
+
+/**
+ * Each `PlayerGameFacts` number as its `player_game_facts` column holds it (S233 AC 4): an integer, or a double (only
+ * `launchSpeedMax` may be null). The memory double refuses a row Postgres would, before writing any of it.
+ */
+const FACT_NUMBERS: Record<Exclude<keyof PlayerGameFacts, "role">, "integer" | "double" | "double or null"> = {
+	playerId: "integer",
+	teamId: "integer",
+	plateAppearances: "integer",
+	strikeouts: "integer",
+	walks: "integer",
+	battedBalls: "integer",
+	launchSpeedSum: "double",
+	launchSpeedMax: "double or null",
+	hardHitBalls: "integer",
+	pitches: "integer",
+	swings: "integer",
+	whiffs: "integer",
+	zonePitches: "integer",
+	outOfZonePitches: "integer",
+	chases: "integer",
+	trackedSwings: "integer",
+	batSpeedSum: "double",
+	fourSeamPitches: "integer",
+	fourSeamSpeedSum: "double",
+	fourSeamSpinPitches: "integer",
+	fourSeamSpinSum: "double",
+	curveballSpinPitches: "integer",
+	curveballSpinSum: "double",
+	extensionPitches: "integer",
+	extensionSum: "double",
+};
+
+/** Postgres's `player_facts_*` instant CHECK: an instant as `toISOString` writes it, so text order is time order. */
+const ISO_INSTANT = /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$/;
+
+/** Throws as the CHECK on `column` does when `value` is set and isn't such an instant. */
+function assertInstant(column: string, value: string | null): void
+{
+	if (value !== null && !ISO_INSTANT.test(value)) throw new Error(`${column}_instant: ${JSON.stringify(value)} is not a toISOString instant`);
+}
+
+/**
+ * BT's own player facts in memory (S233 AC 4), held to the Postgres adapter's contract: the due-and-claim rules read the
+ * stored games, their state rows and their schedule days as the statement joins them, and every write applies all of
+ * itself or nothing (each call reads first, then writes with no `await` in between, so a racing call sees it whole).
+ */
+export class InMemoryPlayerFactsRepository implements PlayerFactsRepository
+{
+	private readonly records = new Map<number, PlayerFactsGameRecord>();
+	private readonly facts = new Map<number, PlayerGameFacts[]>();
+	/** S230 AC 2: each game's results by pitch type, with the season its write filed them under. */
+	private readonly pitchTypes = new Map<number, { season: number;
+		rows: PlayerGamePitchTypeFacts[]; }>();
+	private cursor: PlayerFactsSweep | null = null;
+
+	constructor(
+		private readonly games: InMemoryGameRepository,
+		private readonly gameStates: InMemoryGameStateRepository,
+		private readonly schedules?: InMemoryScheduleRepository,
+	) {}
+
+	/** The Postgres statement's due rule (`playerFactsDue`), on a record and the game's version. */
+	private due(record: PlayerFactsGameRecord | undefined, version: number, q: PlayerFactsDueQuery): boolean
+	{
+		if (record?.claimedAt != null && record.claimedAt > q.leaseAfter) return false;
+		const byVersion = record?.extractedVersion == null || version > record.extractedVersion || (record.extractorVersion ?? 0) < q.extractorVersion;
+		const resting = record?.triedAt != null && record.triedAt > q.retryAfter;
+		const unknownDue = record?.extractedVersion != null && record.gameType === null && record.triedAt != null && record.triedAt <= q.unknownRetryBefore;
+		return (byVersion && !resting) || unknownDue;
+	}
+
+	async claimDueGames(q: PlayerFactsDueQuery): Promise<PlayerFactsClaim>
+	{
+		// The instants it would write, checked as Postgres's CHECKs do, before anything is.
+		assertInstant("claimed_at", q.at);
+		assertInstant("rest_until", q.restUntil);
+		// The cursor as this call first saw it, as a statement's snapshot does: a racing call that moved it since wins the
+		// compare-and-set below.
+		const prior = this.cursor;
+		const snapshots = this.games.snapshots();
+		const states = new Map((await this.gameStates.getMany(snapshots.map((game) => game.gamePk))).map((row) => [row.gamePk, row]));
+		const days = new Map<string, StoredScheduleDay | null>();
+		for (const date of new Set(snapshots.map((game) => game.officialDate))) days.set(date, await this.schedules?.getByDate(date) ?? null);
+		// No await from here on: the claim and the cursor move apply whole, as one statement does.
+		const fresh = prior === null || prior.passExtractorVersion < q.extractorVersion;
+		const base = fresh ? {
+			sweepDate: null,
+			passExtractorVersion: q.extractorVersion,
+			passesFinished: 0,
+			passStartedAt: q.at,
+			restUntil: null,
+		} : prior;
+		const day = [base.sweepDate ?? q.sweepEdge, q.sweepEdge].sort()[0]!;
+		const candidates = (inDates: (date: string) => boolean) => snapshots
+			.filter((game) => inDates(game.officialDate) && game.officialDate >= q.seasonFloor)
+			.filter((game) =>
+			{
+				const code = states.get(game.gamePk)?.state.status.codedGameState;
+				return code !== undefined && q.finalCodes.includes(code) && this.due(this.records.get(game.gamePk), game.version, q);
+			})
+			.sort((a, b) => (a.officialDate === b.officialDate ? a.gamePk - b.gamePk : a.officialDate < b.officialDate ? -1 : 1))
+			.slice(0, q.limit);
+		const recent = candidates((date) => date >= q.recentFrom && date <= q.recentTo);
+		const active = recent.length === 0 && (base.restUntil === null || base.restUntil <= q.at);
+		const swept = active ? candidates((date) => date === day) : [];
+		const picked = recent.length > 0 ? recent : swept;
+		const games: PlayerFactsClaimedGame[] = [];
+		for (const game of picked)
+		{
+			const record = this.records.get(game.gamePk);
+			if (!this.due(record, game.version, q)) continue;
+			this.records.set(game.gamePk, {
+				...record ?? {
+					gamePk: game.gamePk,
+					season: Number(game.officialDate.slice(0, 4)),
+					officialDate: game.officialDate,
+					gameType: null,
+					homeTeamId: null,
+					awayTeamId: null,
+					statusCode: null,
+					extractedVersion: null,
+					extractorVersion: null,
+					extractedAt: null,
+					triedAt: null,
+				},
+				claimedAt: q.at,
+			});
+			const dayGames = days.get(game.officialDate)?.games;
+			games.push({
+				gamePk: game.gamePk,
+				officialDate: game.officialDate,
+				version: game.version,
+				statusCode: states.get(game.gamePk)!.state.status.codedGameState,
+				recordedType: record?.gameType ?? null,
+				// As the statement reads them from the stored day: whatever its listing holds, absent as null.
+				dayGames: dayGames ? dayGames.map((listed) => ({
+					gamePk: listed.gamePk,
+					gameType: listed.gameType ?? null,
+					homeTeamId: listed.teams?.home?.id ?? null,
+					awayTeamId: listed.teams?.away?.id ?? null,
+				})) : null,
+			});
+		}
+		const move = active && swept.length < q.limit;
+		let sweepMoved = false;
+		// A run at an older extractor version than the stored pass's never writes the cursor (Postgres's compare-and-set).
+		if ((fresh || move) && this.cursor === prior && (prior === null || prior.passExtractorVersion <= q.extractorVersion))
+		{
+			const movedDay = addDays(day, -1);
+			const ends = move && movedDay < q.seasonFloor;
+			this.cursor = {
+				sweepDate: !move ? base.sweepDate : ends ? null : movedDay,
+				passExtractorVersion: q.extractorVersion,
+				passesFinished: ends ? base.passesFinished + 1 : base.passesFinished,
+				passStartedAt: move && base.restUntil !== null ? q.at : base.passStartedAt,
+				restUntil: ends ? q.restUntil : move ? null : base.restUntil,
+			};
+			sweepMoved = move;
+		}
+		return {
+			from: games.length === 0 ? "none" : recent.length > 0 ? "recent" : "sweep",
+			games: jsonCopy(games),
+			sweepMoved,
+		};
+	}
+
+	async replaceGameFacts(write: PlayerFactsWrite): Promise<boolean>
+	{
+		// The Postgres CHECK's rule, applied before anything is written, so a failing row writes none of it.
+		if (write.facts.some((row) => row.role !== "batter" && row.role !== "pitcher")) throw new Error("player_game_facts_role: a row's role is neither batter nor pitcher");
+		// Its NOT NULL and integer columns' rules too: a missing, null or fractional count is refused as Postgres refuses it.
+		for (const row of write.facts)
+		{
+			for (const [field, kind] of Object.entries(FACT_NUMBERS) as [keyof typeof FACT_NUMBERS, (typeof FACT_NUMBERS)[keyof typeof FACT_NUMBERS]][])
+			{
+				const value: unknown = row[field];
+				if (value === null && kind === "double or null") continue;
+				if (kind === "integer" ? !Number.isInteger(value) : typeof value !== "number" || !Number.isFinite(value)) throw new Error(`player_game_facts: ${field} is ${String(value)}, which its column refuses`);
+			}
+		}
+		// The same for the results by pitch type (S230 AC 2): a role the CHECK refuses or a count that isn't an integer.
+		for (const row of write.pitchTypeFacts)
+		{
+			if (row.role !== "batter" && row.role !== "pitcher") throw new Error("player_game_pitch_type_facts_role: a row's role is neither batter nor pitcher");
+			if (typeof row.pitchType !== "string" || !Number.isInteger(row.playerId)) throw new Error("player_game_pitch_type_facts: a key column is null");
+			for (const field of PITCH_TYPE_COUNT_FIELDS)
+			{
+				if (!Number.isInteger(row[field])) throw new Error(`player_game_pitch_type_facts: ${field} is ${String(row[field])}, which its column refuses`);
+			}
+		}
+		assertInstant("extracted_at", write.at);
+		const stored = this.records.get(write.gamePk);
+		const newer = stored?.extractedVersion == null || write.version > stored.extractedVersion || (stored.extractorVersion ?? 0) < write.extractorVersion
+			|| (stored.gameType === null && write.version >= stored.extractedVersion);
+		if (!newer)
+		{
+			this.records.set(write.gamePk, {
+				...stored,
+				claimedAt: null,
+			});
+			return false;
+		}
+		// The facts change when the write's rows differ from the stored ones (a row added, removed or with another value), or
+		// when it files stored rows under another season or date; only then does extractedAt move (Postgres's `changed`).
+		const storedFacts = this.facts.get(write.gamePk) ?? [];
+		const storedTypes = this.pitchTypes.get(write.gamePk);
+		const keyed = <T>(rows: readonly T[], key: (row: T) => string) => new Map(rows.map((row) => [key(row), JSON.stringify(row)]));
+		const sameRows = <T>(a: readonly T[], b: readonly T[], key: (row: T) => string) =>
+		{
+			const left = keyed(a, key);
+			const right = keyed(b, key);
+			return left.size === right.size && [...left].every(([k, v]) => right.get(k) === v);
+		};
+		const factKey = (row: PlayerGameFacts) => `${row.playerId}:${row.role}`;
+		const typeKey = (row: PlayerGamePitchTypeFacts) => `${row.playerId}:${row.role}:${row.pitchType}`;
+		const holdsRows = write.facts.length > 0 || storedFacts.length > 0 || write.pitchTypeFacts.length > 0 || (storedTypes?.rows ?? []).length > 0;
+		const normalized = <T extends object>(row: T) => Object.fromEntries(Object.entries(row).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) as T;
+		const touches = !sameRows(storedFacts.map(normalized), write.facts.map(normalized), factKey)
+			|| !sameRows((storedTypes?.rows ?? []).map(normalized), write.pitchTypeFacts.map(normalized), typeKey)
+			|| (holdsRows && stored !== undefined && (stored.season !== write.season || stored.officialDate !== write.officialDate))
+			|| (write.pitchTypeFacts.length > 0 && storedTypes !== undefined && storedTypes.season !== write.season);
+		this.records.set(write.gamePk, {
+			gamePk: write.gamePk,
+			season: write.season,
+			officialDate: write.officialDate,
+			gameType: write.gameType,
+			homeTeamId: write.homeTeamId,
+			awayTeamId: write.awayTeamId,
+			statusCode: write.statusCode,
+			extractedVersion: write.version,
+			extractorVersion: write.extractorVersion,
+			extractedAt: touches ? write.at : stored?.extractedAt ?? null,
+			claimedAt: null,
+			triedAt: write.rest ? write.at : null,
+		});
+		this.facts.set(write.gamePk, jsonCopy([...write.facts]));
+		this.pitchTypes.set(write.gamePk, {
+			season: write.season,
+			rows: jsonCopy([...write.pitchTypeFacts]),
+		});
+		return true;
+	}
+
+	async failGame(gamePk: number, at: string, gameType: string | null): Promise<void>
+	{
+		assertInstant("tried_at", at);
+		const stored = this.records.get(gamePk);
+		// A record holding no type takes the resolved one, forgetting an unknown type's recorded versions (Postgres's rule).
+		const resolves = stored?.gameType === null && gameType !== null;
+		if (stored) this.records.set(gamePk, {
+			...stored,
+			...resolves && {
+				gameType,
+				extractedVersion: null,
+				extractorVersion: null,
+			},
+			triedAt: at,
+			claimedAt: null,
+		});
+	}
+
+	async finishPass(extractorVersion: number, at: string): Promise<void>
+	{
+		assertInstant("pass_started_at", at);
+		this.cursor = {
+			sweepDate: null,
+			passExtractorVersion: extractorVersion,
+			passesFinished: this.cursor?.passExtractorVersion === extractorVersion ? this.cursor.passesFinished + 1 : 1,
+			passStartedAt: at,
+			restUntil: null,
+		};
+	}
+
+	async gateReading(season: number, leaseAfter: string): Promise<PlayerFactsGateReading>
+	{
+		const ofSeason = [...this.records.values()].filter((record) => record.season === season);
+		const extracted = ofSeason.map((record) => record.extractedAt).filter((at) => at !== null).sort();
+		return {
+			newestExtractedAt: extracted.at(-1) ?? null,
+			claimed: ofSeason.some((record) => record.claimedAt !== null && record.claimedAt > leaseAfter),
+			passesFinished: this.cursor?.passesFinished ?? 0,
+			passExtractorVersion: this.cursor?.passExtractorVersion ?? null,
+		};
+	}
+
+	async gameRecord(gamePk: number): Promise<PlayerFactsGameRecord | null>
+	{
+		const record = this.records.get(gamePk);
+		return record ? jsonCopy(record) : null;
+	}
+
+	async factsOf(gamePk: number): Promise<PlayerGameFacts[]>
+	{
+		return jsonCopy(this.facts.get(gamePk) ?? []);
+	}
+
+	async pitchTypeFactsOf(gamePk: number): Promise<PlayerGamePitchTypeFacts[]>
+	{
+		return jsonCopy(this.pitchTypes.get(gamePk)?.rows ?? []);
+	}
+
+	async sweep(): Promise<PlayerFactsSweep | null>
+	{
+		return this.cursor ? jsonCopy(this.cursor) : null;
+	}
+
+	/**
+	 * What `InMemoryPitchTypeResultsRepository` reads, as the Postgres statements read the facts tables (S230): every
+	 * record, every game's facts rows and results by pitch type with their season, and the sweep. Live references, read
+	 * synchronously by a caller that never writes them.
+	 */
+	factsTables(): {
+		records: ReadonlyMap<number, PlayerFactsGameRecord>;
+		facts: ReadonlyMap<number, readonly PlayerGameFacts[]>;
+		pitchTypes: ReadonlyMap<number, { season: number;
+			rows: readonly PlayerGamePitchTypeFacts[]; }>;
+		cursor: PlayerFactsSweep | null;
+	}
+	{
+		return {
+			records: this.records,
+			facts: this.facts,
+			pitchTypes: this.pitchTypes,
+			cursor: this.cursor,
+		};
+	}
+
+	/**
+	 * Deletes at most `limit` results-by-pitch-type rows of seasons before `season` (the daily pass's retention batch,
+	 * S230 AC 4); how many rows.
+	 */
+	retirePitchTypeFacts(season: number, limit: number): number
+	{
+		let removed = 0;
+		for (const [gamePk, stored] of this.pitchTypes)
+		{
+			if (stored.season >= season || removed >= limit) continue;
+			const taken = Math.min(limit - removed, stored.rows.length);
+			removed += taken;
+			if (taken === stored.rows.length) this.pitchTypes.delete(gamePk);
+			else this.pitchTypes.set(gamePk, {
+				season: stored.season,
+				rows: stored.rows.slice(taken),
+			});
+		}
+		return removed;
+	}
+}
+
+/** A listed game that should have a per-game row (S230 AC 3), as `PITCH_TYPE_TOTALS_GAMES` answers it. */
+type PitchTypeListedGame = {
+	gamePk: number;
+	officialDate: string;
+	homeTeamId: number | null;
+	awayTeamId: number | null;
+};
+
+/** Code-point order, as the Postgres adapter sorts entries (`COLLATE "C"`), so both adapters list them alike. */
+function codePointOrder(a: string, b: string): number
+{
+	return a < b ? -1 : a > b ? 1 : 0;
+}
+
+/**
+ * BT's results by pitch type in memory (S230 AC 3–6), held to the Postgres adapter's contract: it reads the facts the
+ * player-facts double holds (`factsTables`), the stored days and the state rows as the statements join them, and each
+ * write applies all of itself or nothing (it reads first, then writes with no `await` in between, as one statement
+ * does). A game's totals are summed directly over the player's games dated before it, leaving the game itself out,
+ * which is what the Postgres statement's running sums give.
+ */
+export class InMemoryPitchTypeResultsRepository implements PitchTypeResultsRepository
+{
+	private readonly states = new Map<string, PitchTypeAggregationState>();
+	private readonly totals = new Map<number, PitchTypeGameTotals>();
+	private readonly results = new Map<string, PitchTypeEntry & { season: number;
+		playerId: number; }>();
+
+	constructor(
+		private readonly playerFacts: InMemoryPlayerFactsRepository,
+		private readonly gameStates: InMemoryGameStateRepository,
+		private readonly schedules: InMemoryScheduleRepository,
+	) {}
+
+	/** `PITCH_TYPE_TOTALS_GAMES`: the kept games of `season` listed from `from` through `to`, each on its state row's date. */
+	private async listed(season: number, from: string, to: string): Promise<PitchTypeListedGame[]>
+	{
+		const games: PitchTypeListedGame[] = [];
+		for (let date = from; date <= to; date = addDays(date, 1))
+		{
+			if (Number(date.slice(0, 4)) !== season) continue;
+			const day = await this.schedules.getByDate(date);
+			const listings = (day?.games ?? []) as unknown as { gamePk: unknown;
+				gameType?: unknown;
+				teams?: { home?: { id?: unknown };
+					away?: { id?: unknown }; }; }[];
+			for (const listing of listings)
+			{
+				// An id is an integer inside Postgres's `integer` range, else none (`jsonInteger`'s rule).
+				const id = (value: unknown) => (typeof value === "number" && Number.isInteger(value) && value >= -2147483648 && value <= 2147483647 ? value : null);
+				const gamePk = id(listing.gamePk);
+				if (gamePk === null) continue;
+				const state = await this.gameStates.getByPk(gamePk);
+				if (state?.officialDate !== date || factsGameType(gamePk, listings) !== "R") continue;
+				games.push({
+					gamePk,
+					officialDate: date,
+					homeTeamId: id(listing.teams?.home?.id),
+					awayTeamId: id(listing.teams?.away?.id),
+				});
+			}
+		}
+		return games;
+	}
+
+	/** The newest season holding pitch-type facts, as `max(season)` reads it. */
+	private newestFactsSeason(): number | null
+	{
+		const seasons = [...this.playerFacts.factsTables().pitchTypes.values()].filter((stored) => stored.rows.length > 0).map((stored) => stored.season);
+		return seasons.length === 0 ? null : Math.max(...seasons);
+	}
+
+	/** The season's newest `extractedAt`. */
+	private newestExtractedAt(season: number): string | null
+	{
+		const extracted = [...this.playerFacts.factsTables().records.values()].filter((record) => record.season === season && record.extractedAt !== null)
+			.map((record) => record.extractedAt!).sort();
+		return extracted.at(-1) ?? null;
+	}
+
+	async check(q: PitchTypeCheckQuery): Promise<PitchTypeCheckReading>
+	{
+		const listed = await this.listed(q.year, q.today, q.today);
+		const tables = this.playerFacts.factsTables();
+		const current = this.states.get(`${q.year}:current`);
+		const dated = [...this.totals.values()].filter((row) => row.season === q.year && row.officialDate === q.today).map((row) => row.gamePk);
+		const listedPks = listed.map((game) => game.gamePk);
+		// Yesterday's kept games, each one's record by key (`PITCH_TYPE_TOTALS_GAMES` for yesterday, as Postgres reads it).
+		const yesterday = await this.listed(q.year, addDays(q.today, -1), addDays(q.today, -1));
+		const lateExtraction = current?.todayWatermark != null && yesterday.some((game) =>
+		{
+			const record = tables.records.get(game.gamePk);
+			return record?.extractedAt != null && record.extractedAt > current.todayWatermark!;
+		});
+		return jsonCopy({
+			newestFactsSeason: this.newestFactsSeason(),
+			states: [...this.states.values()].filter((state) => state.season >= q.year - 1 && state.season <= q.year),
+			passesFinished: tables.cursor?.passesFinished ?? 0,
+			passExtractorVersion: tables.cursor?.passExtractorVersion ?? null,
+			newestExtractedAt: {
+				[q.year]: this.newestExtractedAt(q.year),
+				[q.year - 1]: this.newestExtractedAt(q.year - 1),
+			},
+			todayDue: current !== undefined && (listedPks.some((gamePk) => !dated.includes(gamePk)) || dated.some((gamePk) => !listedPks.includes(gamePk))
+				|| (listed.length > 0 && lateExtraction)),
+		});
+	}
+
+	/** Each member of each listed game with his totals before it (S230 AC 3), as `PitchTypePlayerTotals` by game. */
+	private computeTotals(season: number, listed: readonly PitchTypeListedGame[]): Map<number, PitchTypePlayerTotals[]>
+	{
+		const tables = this.playerFacts.factsTables();
+		const dated: (PlayerGamePitchTypeFacts & { gamePk: number;
+			date: string; })[] = [];
+		for (const [gamePk, stored] of tables.pitchTypes)
+		{
+			if (stored.season !== season) continue;
+			const date = tables.records.get(gamePk)?.officialDate;
+			if (date === undefined) continue;
+			for (const row of stored.rows) dated.push({
+				...row,
+				gamePk,
+				date,
+			});
+		}
+		// Each player's teams through the season (S233's facts), for the games not yet extracted: his latest game dated on or
+		// before a game's date says which team he is with then.
+		const played: { playerId: number;
+			date: string;
+			gamePk: number;
+			teamId: number; }[] = [];
+		for (const [gamePk, rows] of tables.facts)
+		{
+			const record = tables.records.get(gamePk);
+			if (record?.season !== season) continue;
+			for (const row of rows) played.push({
+				playerId: row.playerId,
+				date: record.officialDate,
+				gamePk,
+				teamId: row.teamId,
+			});
+		}
+		const latestOn = (date: string) =>
+		{
+			const latest = new Map<number, { date: string;
+				gamePk: number;
+				teamId: number; }>();
+			for (const seen of played)
+			{
+				if (seen.date > date) continue;
+				const before = latest.get(seen.playerId);
+				if (!before || seen.date > before.date || (seen.date === before.date && seen.gamePk > before.gamePk)) latest.set(seen.playerId, seen);
+			}
+			return latest;
+		};
+		const result = new Map<number, PitchTypePlayerTotals[]>();
+		for (const game of listed)
+		{
+			const own = dated.filter((row) => row.gamePk === game.gamePk);
+			const members = own.length > 0
+				? [...new Set(own.map((row) => row.playerId))]
+				: [...latestOn(game.officialDate)].filter(([, seen]) => seen.teamId === game.homeTeamId || seen.teamId === game.awayTeamId).map(([playerId]) => playerId);
+			result.set(game.gamePk, members.sort((a, b) => a - b).map((playerId) =>
+			{
+				const entries = new Map<string, PitchTypeEntry>();
+				for (const row of dated)
+				{
+					if (row.playerId !== playerId || row.date >= game.officialDate || row.gamePk === game.gamePk) continue;
+					const key = `${row.role}:${row.pitchType}`;
+					const entry = entries.get(key) ?? {
+						role: row.role,
+						pitchType: row.pitchType,
+						...emptyPitchTypeCounts(),
+					};
+					for (const field of PITCH_TYPE_COUNT_FIELDS) entry[field] += row[field];
+					entries.set(key, entry);
+				}
+				return {
+					playerId,
+					entries: [...entries.values()].filter((entry) => entry.pitches > 0 || entry.plateAppearances > 0)
+						.sort((a, b) => codePointOrder(a.role, b.role) || codePointOrder(a.pitchType, b.pitchType)),
+				};
+			}));
+		}
+		return result;
+	}
+
+	async write(w: PitchTypeWrite): Promise<PitchTypeWriteResult>
+	{
+		if (w.kind === "today" && w.read === null) throw new Error("the today step runs only after the season's first daily pass");
+		for (const [column, value] of [["watermark", w.watermark], ["ran_at", w.at], ["computed_at", w.at]] as const) assertInstant(column, value);
+		const tables = this.playerFacts.factsTables();
+		const nothing: PitchTypeWriteResult = {
+			written: false,
+			from: null,
+			to: null,
+			complete: false,
+			rows: 0,
+			changed: 0,
+			moved: 0,
+			otherSeasons: 0,
+			earlierRows: 0,
+			earlierRemoved: 0,
+			retired: 0,
+		};
+		const daily = w.kind === "daily";
+		const seasonStart = `${w.season}-01-01`;
+		// The span's end: today, or the season's last day for a season that is over; a run reaching it completes the pass.
+		const bound = [w.today, `${w.season}-12-31`].sort()[0]!;
+		const least = (...dates: string[]) => dates.sort()[0]!;
+		const extracted = [...tables.records.values()].filter((record) => record.season === w.season && record.extractedAt !== null);
+		const changed = (w.read === null ? extracted : extracted.filter((record) => record.extractedAt! > w.read!.watermark)).map((record) => record.officialDate);
+		const from = !daily ? w.today : [least(w.read?.resumeDate ?? bound, least(...changed, bound), bound), seasonStart].sort()[1]!;
+		const to = !daily ? w.today : least(addDays(from, PITCH_TYPE_PASS_MAX_DATES - 1), bound);
+		const complete = to === bound;
+		const listed = await this.listed(w.season, from, to);
+		// No await from here on: the guard, the rows and the state apply whole, as one statement does.
+		const claimed = [...tables.records.values()].some((record) => record.season === w.season && record.claimedAt !== null && record.claimedAt > w.leaseAfter);
+		const key = `${w.season}:current`;
+		const stored = this.states.get(key);
+		const matches = w.read === null ? stored === undefined
+			: stored !== undefined && stored.watermark === w.read.watermark && stored.ranAt === w.read.ranAt && stored.todayWatermark === w.read.todayWatermark
+				&& stored.todayDate === w.read.todayDate && stored.resumeDate === w.read.resumeDate && stored.writtenAt === w.read.writtenAt;
+		if (claimed || !matches) return nothing;
+		// The state row as the statement's guard sets it: every write sets writtenAt; a daily run moves the watermark and the
+		// resume date, sets ranAt only when it completes (or first runs), and the today watermark and date only when it completes.
+		this.states.set(key, !daily ? {
+			...stored!,
+			todayWatermark: w.watermark,
+			todayDate: w.today,
+			writtenAt: w.at,
+		} : {
+			season: w.season,
+			kind: "current",
+			watermark: w.watermark,
+			ranAt: complete || stored === undefined ? w.at : stored.ranAt,
+			todayWatermark: complete ? w.watermark : stored?.todayWatermark ?? null,
+			todayDate: complete ? w.today : stored?.todayDate ?? null,
+			resumeDate: complete ? null : addDays(to, 1),
+			writtenAt: w.at,
+		});
+		const computed = this.computeTotals(w.season, listed);
+		let rows = 0;
+		let changedRows = 0;
+		for (const game of listed)
+		{
+			const existing = this.totals.get(game.gamePk);
+			if (existing && w.watermark < existing.watermark) continue;
+			const players = computed.get(game.gamePk) ?? [];
+			// The watermark always moves; the date, totals and computedAt only when the date or totals differ.
+			const differs = !existing || existing.officialDate !== game.officialDate || JSON.stringify(existing.players) !== JSON.stringify(players);
+			this.totals.set(game.gamePk, jsonCopy({
+				gamePk: game.gamePk,
+				season: w.season,
+				officialDate: differs ? game.officialDate : existing.officialDate,
+				watermark: w.watermark,
+				computedAt: differs ? w.at : existing.computedAt,
+				players: differs ? players : existing.players,
+			}));
+			rows++;
+			if (differs) changedRows++;
+		}
+		const result = {
+			...nothing,
+			written: true,
+			from,
+			to,
+			complete,
+			rows,
+			changed: changedRows,
+		};
+		for (const row of [...this.totals.values()])
+		{
+			if (row.season === w.season && row.officialDate >= from && row.officialDate <= to && !listed.some((game) => game.gamePk === row.gamePk))
+			{
+				this.totals.delete(row.gamePk);
+				result.moved++;
+			}
+			else if (daily && row.season !== w.season)
+			{
+				this.totals.delete(row.gamePk);
+				result.otherSeasons++;
+			}
+		}
+		if (!daily) return result;
+		const earlier = w.earlier;
+		if (earlier !== null)
+		{
+			const earlierKey = `${earlier.season}:earlier`;
+			const earlierStored = this.states.get(earlierKey);
+			const earlierMatches = earlier.read === null ? earlierStored === undefined
+				: earlierStored !== undefined && earlierStored.watermark === earlier.read.watermark && earlierStored.ranAt === earlier.read.ranAt
+					&& earlierStored.writtenAt === earlier.read.writtenAt;
+			if (earlierMatches)
+			{
+				this.states.set(earlierKey, {
+					season: earlier.season,
+					kind: "earlier",
+					watermark: earlier.watermark,
+					ranAt: w.at,
+					todayWatermark: null,
+					todayDate: null,
+					resumeDate: null,
+					writtenAt: w.at,
+				});
+				const summed = new Map<string, PitchTypeEntry & { season: number;
+					playerId: number; }>();
+				for (const stored of tables.pitchTypes.values())
+				{
+					if (stored.season !== earlier.season) continue;
+					for (const row of stored.rows)
+					{
+						const resultKey = `${earlier.season}:${row.playerId}:${row.role}:${row.pitchType}`;
+						const entry = summed.get(resultKey) ?? {
+							season: earlier.season,
+							playerId: row.playerId,
+							role: row.role,
+							pitchType: row.pitchType,
+							...emptyPitchTypeCounts(),
+						};
+						for (const field of PITCH_TYPE_COUNT_FIELDS) entry[field] += row[field];
+						summed.set(resultKey, entry);
+					}
+				}
+				for (const [resultKey, entry] of this.results)
+				{
+					if (entry.season === earlier.season && !summed.has(resultKey))
+					{
+						this.results.delete(resultKey);
+						result.earlierRemoved++;
+					}
+				}
+				for (const [resultKey, entry] of summed) this.results.set(resultKey, entry);
+				result.earlierRows = summed.size;
+			}
+		}
+		const floor = w.year - 1;
+		result.retired += this.playerFacts.retirePitchTypeFacts(floor, PITCH_TYPE_RETENTION_MAX_ROWS);
+		for (const [resultKey, entry] of this.results)
+		{
+			if (entry.season < floor)
+			{
+				this.results.delete(resultKey);
+				result.retired++;
+			}
+		}
+		for (const [stateKey, state] of this.states)
+		{
+			if (state.season < floor)
+			{
+				this.states.delete(stateKey);
+				result.retired++;
+			}
+		}
+		return result;
+	}
+
+	async gameReading(gamePk: number): Promise<PitchTypeGameReading>
+	{
+		const tables = this.playerFacts.factsTables();
+		const state = await this.gameStates.getByPk(gamePk);
+		const record = tables.records.get(gamePk);
+		const date = state?.officialDate ?? record?.officialDate;
+		const day = record?.gameType == null && date !== undefined ? await this.schedules.getByDate(date) : null;
+		return jsonCopy({
+			stateDate: state?.officialDate ?? null,
+			record: record ? {
+				season: record.season,
+				officialDate: record.officialDate,
+				gameType: record.gameType,
+				extracted: (tables.pitchTypes.get(gamePk)?.rows.length ?? 0) > 0,
+				extractedAt: record.extractedAt,
+			} : null,
+			earlierTotals: record !== undefined && this.states.has(`${record.season}:earlier`),
+			listedType: record?.gameType ?? factsGameType(gamePk, day?.games ?? null),
+			totals: this.totals.get(gamePk) ?? null,
+			newestFactsSeason: this.newestFactsSeason(),
+		});
+	}
+
+	async seasonTotals(season: number, gamePk: number): Promise<PitchTypePlayerTotals[]>
+	{
+		const players = [...new Set((this.playerFacts.factsTables().pitchTypes.get(gamePk)?.rows ?? []).map((row) => row.playerId))].sort((a, b) => a - b);
+		return jsonCopy(players.map((playerId) => ({
+			playerId,
+			entries: [...this.results.values()].filter((entry) => entry.season === season && entry.playerId === playerId)
+				.sort((a, b) => codePointOrder(a.role, b.role) || codePointOrder(a.pitchType, b.pitchType))
+				.map(({
+					season: _season, playerId: _playerId, ...entry
+				}) => entry),
+		})));
+	}
+
+	async state(season: number, kind: PitchTypeAggregationKind): Promise<PitchTypeAggregationState | null>
+	{
+		const state = this.states.get(`${season}:${kind}`);
+		return state ? jsonCopy(state) : null;
+	}
+
+	async gameTotals(gamePk: number): Promise<PitchTypeGameTotals | null>
+	{
+		const row = this.totals.get(gamePk);
+		return row ? jsonCopy(row) : null;
 	}
 }

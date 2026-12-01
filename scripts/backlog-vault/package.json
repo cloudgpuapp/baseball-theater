@@ -1,0 +1,12 @@
+{
+	"name": "@bt/backlog-vault",
+	"private": true,
+	"type": "module",
+	"description": "The repository's own tooling: the backlog vault, the ledger and audit helpers, the run journal and claims, the debt scripts' helpers, the local check's narrowing, ledger record and stamp, and the commit hook. Its tests read their own code and temporary repositories; the law tests that read the product tree are @bt/laws (ADR-030 rule 4, S225).",
+	"scripts": {
+		"lint": "eslint .",
+		"typecheck": "tsc -p tsconfig.json --noEmit",
+		"test": "vitest run --coverage --coverage.reporter=text-summary --coverage.reporter=json-summary --reporter=dot --silent=passed-only ${BT_VITEST_MAX_WORKERS:+--maxWorkers=$BT_VITEST_MAX_WORKERS}",
+		"test:fast": "vitest run"
+	}
+}

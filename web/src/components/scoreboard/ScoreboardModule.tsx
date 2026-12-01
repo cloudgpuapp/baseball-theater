@@ -51,10 +51,34 @@ function cardLabel(game: ScoreboardGame, scored: boolean): string
 	return `${matchup}, probable pitchers ${spoken(away)}, and ${spoken(home)}`;
 }
 
+/**
+ * The card's padding, in px: A19's 12px measured from the card's outer edge, which in the frames
+ * includes the 1px hairline drawn inside it, so 11px inside the CSS border (S269).
+ */
+const CARD_PADDING = 11;
+
+/**
+ * The status line's height, in px: a final card's `FINAL` line (A19 ## Heights), which every phase
+ * keeps, so live, final and scheduled cards are each 126px tall (owner, 2026-11-29: "Make it 126px
+ * too"). Its text keeps its own line height and overhangs the line above and below, unclipped, as
+ * A19 draws the 16px start time and status marker (`STATUS_OVERHANG`).
+ */
+const STATUS_HEIGHT = 14;
+
+/**
+ * How far the status line's content may reach past `STATUS_HEIGHT` on each side without growing it,
+ * in px: Mantine's `xs` text (12px on a 16.8px line) overhangs it by 1.4px each way, as A19 draws
+ * its 16px line overhanging by 1px, so one line keeps the line at 14px, while a delayed start or a
+ * reason that wraps to a second line still grows the row, as it should (`StatusLine`).
+ */
+const STATUS_OVERHANG = 2;
+
+/** The R · H · E heads, on the status line: their line height is that line's, so they never make it taller. */
 const HEAD: CSSProperties = {
 	color: "var(--bt-muted)",
 	fontSize: 11,
 	fontWeight: 700,
+	lineHeight: `${STATUS_HEIGHT}px`,
 	textAlign: "center",
 };
 
@@ -187,7 +211,7 @@ export function ScoreboardModule({ game }: { game: ScoreboardGame })
 			data-phase={phase}
 			bg="var(--bt-raised)"
 			radius="md"
-			p={12}
+			p={CARD_PADDING}
 			className="bt-card"
 			style={{
 				position: "relative",
@@ -212,14 +236,22 @@ export function ScoreboardModule({ game }: { game: ScoreboardGame })
 					rowGap: 8,
 				}}
 			>
-				<Box mih={20} style={{
+				<Box mih={STATUS_HEIGHT} style={{
 					display: "flex",
 					alignItems: "center",
 					minWidth: 0,
 					gridColumn: scored ? undefined : "1 / -1",
 				}}
 				>
-					<StatusLine game={game} phase={phase} />
+					<Box style={{
+						display: "flex",
+						alignItems: "center",
+						minWidth: 0,
+						marginBlock: -STATUS_OVERHANG,
+					}}
+					>
+						<StatusLine game={game} phase={phase} />
+					</Box>
 				</Box>
 				{scored ? ["R", "H", "E"].map((h) => <Text key={h} span style={HEAD}>{h}</Text>) : null}
 				{teams.map((team, i) => (

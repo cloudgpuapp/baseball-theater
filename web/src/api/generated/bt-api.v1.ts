@@ -54,6 +54,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/games/{gamePk}/pitch-types": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** BT's own results by pitch type for a game's players (S230): for each player, role (batter, pitcher) and pitch type, every count (pitches, swings, whiffs, batted balls, hard-hit balls, two-strike pitches, put-aways, plate appearances, at-bats, hits, total bases, strikeouts, walks) beside its rates (usage, batting average, slugging, whiff, strikeout, put-away and hard-hit rates; null when a rate's denominator is 0). The figures are BT's own, computed from the pitches it stores, not fetched from Baseball Savant, so they may differ slightly from Savant's (`source: "bt"`). `kind` says which: `before-game`, the current season's totals of the game's players before the game's date (never the game's own result); `full-season`, an earlier season's full totals for the game's players, which include the game shown and the games after it; `unavailable`, no players (no row yet, a season BT has no figures for, or a game that isn't regular season). An answer that can't change is cacheable for a day; one that may (a game dated today, or one that may yet get a row) for at most the edge floor. */
+        get: operations["getGamePitchTypes"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/me": {
         parameters: {
             query?: never;
@@ -408,7 +425,7 @@ export interface components {
         /**
          * @description A run that scored during an at-bat rather than on its result (S266): a wild pitch, a passed ball, a steal of home, a balk. Game-rooms A9 (## Rules, **Runs**) draws it as its own play row, `Wild Pitch` with MLB's description, the pitcher, the outs and the score, on the owner's answer (2026-11-29): *"Its own row (Recommended)"*. S203 builds that row from this.
          *
-         *     The keep rule (applied by `mapActions` in `functions/src/mappers/live.ts`, which `mapAtBat` calls with the score before the at-bat that `mapPlays` carries): a non-pitch play event of the at-bat is kept when it carries both scores and either MLB marks it `isScoringPlay` or one of its scores is above the running score just before it: the previous kept action's in the same at-bat, else the `result` score of the nearest earlier at-bat whose result has both scores, else 0–0. The at-bat's last event is not kept when its `event` is the at-bat's own `result.event` (a walk-off wild pitch), since the at-bat's row already shows it.
+         *     The keep rule (applied by `mapActions` in `functions/src/mappers/live.ts`, which `mapAtBat` calls with the score before the at-bat that `mapPlays` carries): a non-pitch play event of the at-bat is kept when it carries both scores and either MLB marks it `isScoringPlay` or one of its scores is above the running score just before it: the previous kept action's in the same at-bat, else the `result` score of the nearest earlier at-bat whose result has both scores, else 0–0. The last event that rule would keep is dropped when it is the at-bat's last non-pitch event whose `event` is the at-bat's own `result.event` (a walk-off wild pitch), since the at-bat's row already shows it, even when other events follow it (B794).
          */
         AtBatAction: {
             /** @description MLB's id for the action event: its `actionPlayId`, else its `playId`, else null. Every recorded action carries `actionPlayId` or no id at all; it is not a pitch's `playId`, and no one has checked whether Savant serves a video for it. */
@@ -604,6 +621,21 @@ export interface components {
                 second: number | null;
                 third: number | null;
             };
+        };
+        /** @description The answer of `GET /api/v1/games/:gamePk/pitch-types` (S230 AC 6): BT's own results by pitch type for a game's players, computed from the pitches BT stores (`source: "bt"`), not Savant's. */
+        GamePitchTypesResponse: {
+            /** @description `before-game`: the date the totals stop before (the game's official date); null otherwise. */
+            before: string | null;
+            gamePk: number;
+            kind: components["schemas"]["PitchTypeAnswerKind"];
+            players: components["schemas"]["PitchTypePlayerResponse"][];
+            /** @description The game's season (its official date's year). */
+            season: number;
+            /**
+             * @description Always `"bt"`: the figures are BT's own, so they may differ slightly from Savant's.
+             * @constant
+             */
+            source: "bt";
         };
         /** @description A game's play metrics (S93): every at-bat MLB measured, in game order. */
         GamePlayMetrics: {
@@ -866,6 +898,51 @@ export interface components {
             y0: number;
             z0: number;
         };
+        /**
+         * @description Which numbers a pitch-types answer holds (S230 AC 6): `before-game`, the current season's totals of the game's players before its date; `full-season`, an earlier season's full totals, which include the game shown and those after it; `unavailable`, none (no row yet, a season BT has no figures for, or a game that isn't regular season). Named apart from the pitch type `PITCH_TYPE_NONE`.
+         * @enum {string}
+         */
+        PitchTypeAnswerKind: "before-game" | "full-season" | "unavailable";
+        /** @description One player's results with one pitch type in one role (S230 AC 6): every count beside its rates (`pitchTypeRates`), so a view's small-sample floors can apply to the counts. */
+        PitchTypeEntryResponse: {
+            atBats: number;
+            battedBalls: number;
+            hardHitBalls: number;
+            hits: number;
+            /** @description MLB's pitch type code (`details.type`), or `"none"` for a result no pitch decided and a pitch with no type. */
+            pitchType: string;
+            pitches: number;
+            plateAppearances: number;
+            putAways: number;
+            rates: components["schemas"]["PitchTypeRates"];
+            role: components["schemas"]["PlayerFactsRole"];
+            strikeouts: number;
+            swings: number;
+            totalBases: number;
+            twoStrikePitches: number;
+            walks: number;
+            whiffs: number;
+        };
+        /** @description A player's entries in a pitch-types answer: every role and pitch type he has; none before his first game of the season. */
+        PitchTypePlayerResponse: {
+            entries: components["schemas"]["PitchTypeEntryResponse"][];
+            playerId: number;
+        };
+        /** @description The rates served beside a pitch type's counts (S230 AC 6), each a fraction (0 to 1; a view multiplies a percentage by 100), null when its denominator is 0: usage (the type's pitches over the player's pitches in that role with a type that is a pitch choice, `none`, intentional balls `IN` and pitchouts `PO` left out; null for those types themselves), batting average (hits over at-bats), slugging (total bases over at-bats), whiff rate (whiffs over swings), strikeout rate (strikeouts over plate appearances), put-away rate (put-aways over two-strike pitches) and hard-hit rate (hard-hit over batted balls). */
+        PitchTypeRates: {
+            battingAverage: number | null;
+            hardHitRate: number | null;
+            putAwayRate: number | null;
+            slugging: number | null;
+            strikeoutRate: number | null;
+            usage: number | null;
+            whiffRate: number | null;
+        };
+        /**
+         * @description A player's side in a row: the pitches they saw as a batter, or threw as a pitcher.
+         * @enum {string}
+         */
+        PlayerFactsRole: "batter" | "pitcher";
         /** @description A player's ids on the sites BT links to: MLB's own (MLBAM, which MLB.com and Baseball Savant key their pages by), and FanGraphs' and Baseball-Reference's, each null when BT doesn't know it (neither the Chadwick register nor MLB's cross-references has it for this player). */
         PlayerIds: {
             bbref: string | null;
@@ -1448,6 +1525,47 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["GameSnapshotResponse"];
+                };
+            };
+            /** @description No game with that id. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description `version_unsupported`: this API version has been retired (ADR-015); the client should reload to update. */
+            426: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    getGamePitchTypes: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description MLB game id. */
+                gamePk: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GamePitchTypesResponse"];
                 };
             };
             /** @description No game with that id. */

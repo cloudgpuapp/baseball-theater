@@ -4,7 +4,7 @@ import {
 import { entitlementsForTier, PATRON_TIERS } from "./entitlements.js";
 import type { PlayerIds, StatsProvider } from "./player-links.js";
 import {
-	effectiveStatsProvider, gamePersonIds, mlbVideoPageUrl, playerProfileUrl, STATS_PROVIDERS,
+	effectiveStatsProvider, gamePersonIds, mlbVideoPageUrl, PERSON_ID_MAX, playerHeadshotUrl, playerProfileUrl, STATS_PROVIDERS,
 } from "./player-links.js";
 import type { GameSnapshot } from "./types.js";
 
@@ -88,6 +88,32 @@ describe("mlbVideoPageUrl (S253 AC 1)", () =>
 	it("S253 AC 1: any other character (a space, #, %, a dot, a non-ASCII letter) has no page", () =>
 	{
 		for (const slug of ["a b", "a#b", "a%2Fb", "a.b", "café", "a_b", " clip"]) expect(mlbVideoPageUrl(slug), slug).toBeNull();
+	});
+});
+
+describe("playerHeadshotUrl (S267 AC 5)", () =>
+{
+	it("S267 AC 5: builds the player's headshot on MLB's image server from MLB's person id", () =>
+	{
+		// This address answered 200 with a JPEG on 2026-11-29 (Ryan Gusto, the live fixture's pitcher).
+		expect(playerHeadshotUrl(687473)).toBe("https://img.mlbstatic.com/mlb-photos/image/upload/d_people:generic:headshot:67:current.png/w_120,q_auto:best/v1/people/687473/headshot/67/current");
+		expect(playerHeadshotUrl(PERSON_ID_MAX)).toContain(`/people/${PERSON_ID_MAX}/headshot/`);
+	});
+
+	it("S267 AC 5: id 0, what mapAtBat writes for a player MLB left out, has no headshot", () =>
+	{
+		expect(playerHeadshotUrl(0)).toBeNull();
+	});
+
+	it("S267 AC 5: a negative id has no headshot", () =>
+	{
+		expect(playerHeadshotUrl(-1)).toBeNull();
+		expect(playerHeadshotUrl(-687473)).toBeNull();
+	});
+
+	it("S267 AC 5: an id that isn't an integer (a fraction, NaN, Infinity, past the safe range) has no headshot", () =>
+	{
+		for (const id of [1.5, Number.NaN, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER + 1]) expect(playerHeadshotUrl(id), String(id)).toBeNull();
 	});
 });
 

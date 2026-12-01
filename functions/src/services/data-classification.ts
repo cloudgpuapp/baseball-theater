@@ -73,6 +73,14 @@ export const DATA_CLASSIFICATION = {
 			kind: "none",
 			why: "MLB live-feed replay patches; no user data",
 		},
+		InMemoryPlayerFactsRepository: {
+			kind: "none",
+			why: "BT's own per-player facts from stored MLB games (counts and sums per player, role and game), each game's extraction record and the sweep's cursor (S233); public facts about players, no user data",
+		},
+		InMemoryPitchTypeResultsRepository: {
+			kind: "none",
+			why: "BT's own results by pitch type from stored MLB games (counts per player, role, pitch type and game, the current season's totals before each game, an earlier season's totals) and the step's state rows (S230); public facts about players, no user data",
+		},
 		InMemoryPlayerIdRepository: {
 			kind: "none",
 			why: "MLB person ids and their FanGraphs and Baseball-Reference ids (S209), public facts about players; no user data",
@@ -133,6 +141,14 @@ export const DATA_CLASSIFICATION = {
 		PostgresReplayArtifactRepository: {
 			kind: "none",
 			why: "MLB live-feed replay patches; no user data",
+		},
+		PostgresPlayerFactsRepository: {
+			kind: "none",
+			why: "BT's own per-player facts from stored MLB games (counts and sums per player, role and game), each game's extraction record and the sweep's cursor (S233); public facts about players, no user data",
+		},
+		PostgresPitchTypeResultsRepository: {
+			kind: "none",
+			why: "BT's own results by pitch type from stored MLB games (counts per player, role, pitch type and game, the current season's totals before each game, an earlier season's totals) and the step's state rows (S230); public facts about players, no user data",
 		},
 		PostgresPlayerIdRepository: {
 			kind: "none",
@@ -199,6 +215,34 @@ export const DATA_CLASSIFICATION = {
 		replay_artifacts: {
 			kind: "none",
 			why: "MLB live-feed replay patches; no user data",
+		},
+		player_game_facts: {
+			kind: "none",
+			why: "per MLB game, player (player_id) and role, the player's team and BT's counts and sums from the game's pitches (plate appearances, strikeouts, launch speeds, pitch speeds and spins, …), S233; public facts about players, no user data",
+		},
+		player_facts_games: {
+			kind: "none",
+			why: "per MLB game, its season, date, game type, teams and final code, and when BT extracted, claimed and last tried its player facts at which versions (S233); no user data",
+		},
+		player_facts_sweep: {
+			kind: "none",
+			why: "one row: the player-facts sweep's date, the extractor version of its pass, the passes finished, when the pass started and until when it rests (S233); no user data",
+		},
+		player_game_pitch_type_facts: {
+			kind: "none",
+			why: "per MLB game, player (player_id), role and pitch type, BT's counts from the game's pitches (pitches, swings, whiffs, put-aways, plate appearances, hits, strikeouts, …), S230; public facts about players, no user data",
+		},
+		game_pitch_type_totals: {
+			kind: "none",
+			why: "per MLB game, its season, date and a JSON blob of its players' results by pitch type before that date (counts per player id, role and pitch type), with the facts watermark it was last computed at and when its numbers last changed (S230); public facts about players, no user data",
+		},
+		player_pitch_type_results: {
+			kind: "none",
+			why: "per season, player (player_id), role and pitch type, BT's counts summed over the season (S230); public facts about players, no user data",
+		},
+		player_pitch_type_aggregations: {
+			kind: "none",
+			why: "per season and kind (current, earlier), the facts watermark and time the results-by-pitch-type step last ran at, the today step's watermark and date, the resume date of a pass not yet through and when any write last set the row (S230); no user data",
 		},
 		player_ids: {
 			kind: "none",

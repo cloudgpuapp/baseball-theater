@@ -4,16 +4,25 @@
  * `run start|event`, {@link RunJournal}); `scripts/audit.sh run` turns it into a ledger entry through
  * this file, and the next run reads those entries back (ledger.ts, the one parser) to choose `C`.
  *
- * Owner, 2026-11-20, asked whether to write up a definition of a run: "Yes"; asked what a run's Claude-review
- * findings per pull request are compared against: "First C=2 run sets it (Recommended)" ("Each later run is
- * clean on this point if its findings per pull request are no higher than the lowest earlier recorded run's.
- * The first run passes this condition by definition."); asked what follows an unclean run at 3: "Drop back to
- * 2 (Recommended)". S156's Phase 2 exit criteria add the rest: at least four items, a drain under 3 hours.
- * Claude's in-pull-request review was retired on 2026-11-26; asked what should replace its findings, the owner
- * chose "Count pre-PR findings (Recommended)": findings per pull request are now the real findings of each item's
- * pre-PR review, logged in the journal as `findings` events ({@link prePrFindingsByPr}), against the same bar.
+ * Owner, 2026-11-20, asked whether to write up a definition of a run: "Yes"; asked what follows an unclean run at 3:
+ * "Drop back to 2 (Recommended)". S156's Phase 2 exit criteria set what counts: at least four items started.
  *
- * Everything but the CLI is pure (runs.test.ts). CLI (from the repository root):
+ * **Clean is a judgment** (S224, folding in S227). A run is clean when it counts, no tripwire fired, and a fresh run
+ * judge (`.claude/agents/run-judge.md`, started once per run, never the coordinator) answered `clean` to its one
+ * question: did running this many items side by side cause problems in this run, and would running one more have?
+ * Its input is the run's evidence record ({@link runEvidence}); its answer is the journal's `clean-verdict` event, and
+ * the three tripwires (`stage` went red, a merged pull request reverted, an escape; claims.ts `TRIPWIRE_KINDS`) override
+ * it. The owner, 2026-11-27, on the speed review's finding that the fixed bar could not be met and marked runs unclean
+ * for thorough review: "Can the judgment of what is clean actually be a judgment rather than be deterministic and based
+ * on outcomes? … maybe it should just be something where an agent is asked the question"; then, 2026-11-28, asked
+ * whether to file the speed review's tooling stories: "Yes, all seven". That **replaced** the fixed formula: no conflict,
+ * no duplicate, a drain under 3 hours, and pre-PR findings per pull request no higher than the lowest earlier counted
+ * run's at C = 2 (owner, 2026-11-20: "First C=2 run sets it (Recommended)"; 2026-11-26, after Claude's in-pull-request
+ * review was retired: "Count pre-PR findings (Recommended)"). Those figures stay in the entry and the evidence, for the
+ * judge to weigh; they are no longer conditions.
+ *
+ * Everything but the CLI and what it reaches through {@link RunsIo} (`gh`, `git`, the clock: {@link readStageCi}) is pure
+ * (runs.test.ts). CLI (from the repository root):
  *
  *   node scripts/backlog-vault/runs.ts concurrency [--audit <ledger>] [--run-dir <main checkout>/.run]
  *       prints 2 or 3 from the run entries; 2, naming the run on stderr, while an ended run's journal
@@ -28,13 +37,29 @@
  *       (b) this run already has an entry; (c) an item is still in flight (not checked for --abandoned); (d) a story
  *       merged in the run and its end-of-run backlog and parity reviews haven't both started after the last one and
  *       logged a verdict ({@link endReviewProblems}; not checked for --abandoned or --rerecord).
+ *       When nothing refuses, it then reads `stage`'s CI runs since the run started (S281, {@link readStageCi}; owner,
+ *       2026-11-30, asked whether the end-of-run check should look at CI history itself: "Yes, check CI (Recommended)"):
+ *       `gh api` (REST) on ci.yml's push runs on `stage`, the repository from the checkout's `origin` remote, waiting about
+ *       once a minute, for at most {@link STAGE_CI_WAIT_MS}, until each run created before it started has settled and a run
+ *       exists for the commit `origin/stage` pointed at (after a `git fetch`). It logs each red run as a `red-stage`
+ *       tripwire (once, refs compared by run ID, {@link ciRunId}) and prints it, writing a `stage-ci-start` record before
+ *       the read and a `stage-ci` record with its result after it (claims.ts `STAGE_CI_KINDS`). Offline, unauthenticated or
+ *       given a non-2xx answer it does not refuse: it warns on stderr and records "stage CI not read" with the reason, and
+ *       a run still in progress at the limit "stage CI not settled"; either records the run not clean (the agent's reading:
+ *       the owner chose to check CI, not what an unread history means). --rerecord and
+ *       --abandoned read no CI: a re-recorded run uses the CI records its journal holds.
  *       A journal marked `"abandoned": true` (claims.ts `run end --abandoned`) counts as --abandoned here and
  *       in `fragment`. Any command that fails other than by refusing exits 2.
  *   node scripts/backlog-vault/runs.ts fragment --journal <run.json> --date <d> --stamp <s>
  *       --head <text> [--audit <ledger>] [--abandoned]   prints the run entry (`audit.sh run` writes it), its
  *       findings per pull request from the journal's `findings` events alone (no GitHub read), over the pull requests
  *       of items this run started: any with none leaves the run unmeasured, its figure unknown; carried-over ones are
- *       left out; check-end names both
+ *       left out; check-end names both, and warns when no run judge's verdict is logged (the run is then recorded not clean)
+ *   node scripts/backlog-vault/runs.ts evidence --journal <run.json>
+ *       the run judge's input, as JSON ({@link runEvidence}): the coordinator gives it to a fresh run-judge before
+ *       `audit.sh run` and logs its answer as claims.ts `run event clean-verdict`. Its `stageCi` is one read of `stage`'s
+ *       CI runs since the run started (S281, `gh api`, REST, no waiting; owner, 2026-11-30: "Yes, check CI (Recommended)"):
+ *       the red runs, those in progress and the number read, or, offline or refused, that stage CI was not read and why
  *   node scripts/backlog-vault/runs.ts turn-caps [--audit <ledger>] [--run-dir <main checkout>/.run]
  *       one line per item with a turn-cap hit no backlog review lists: `<ID>\t<turn-cap event JSON>`
  *   node scripts/backlog-vault/runs.ts debt-hits --debt-json <file>     the hits a review's seed held, as its row's text
@@ -56,24 +81,29 @@ import {
 	existsSync, readdirSync, readFileSync,
 } from "node:fs";
 import { execFileSync } from "node:child_process";
-import { dirname, join } from "node:path";
+import {
+	dirname, join, resolve,
+} from "node:path";
 import { isRunDirectly } from "./run-directly.ts";
 import { parseArgs } from "node:util";
 import type {
 	RunEvent, RunJournal, TrackedReview,
 } from "./claims.ts";
-import { RUN_ITEM_KINDS, TRACKED_REVIEWS } from "./claims.ts";
+import {
+	RUN_ITEM_KINDS, STAGE_CI_KINDS, TRACKED_REVIEWS, withClaimsLock, writeRunJournal,
+} from "./claims.ts";
+import type { GhRunner, Sleep } from "./github.ts";
+import {
+	ghRunner, GithubError, nextPage, ok, request, sleepSync,
+} from "./github.ts";
 import type { LedgerEntry, TurnCapHit } from "./ledger.ts";
 import { formatHits, readLedger } from "./ledger.ts";
+import { shadowRow, type ShadowResult } from "./shadow-result.ts";
 
-/** S156's Phase 2 exit criteria: a counted run started at least this many items, and drained in under this long. */
+/** S156's Phase 2 exit criteria: a counted run started at least this many items. (Its drain under 3 hours went with the fixed bar, S224: evidence now.) */
 export const MIN_ITEMS = 4;
-export const MAX_DRAIN_MS = 3 * 60 * 60 * 1000;
 
-/**
- * A run entry's findings per pull request, rounded to 3 places: the value the entry stores, so a run is
- * compared with the bar in the unit the bar was read back in (1 finding over 3 pull requests is 0.333 on both sides).
- */
+/** A run entry's findings per pull request, rounded to 3 places: the value the entry stores (1 finding over 3 pull requests is 0.333). */
 export const roundFindings = (x: number) => Math.round(x * 1000) / 1000;
 
 /**
@@ -173,7 +203,7 @@ export interface ItemTimes
 	stillParked: boolean;
 }
 
-/** An earlier run, as its ledger entry records it: what {@link summarizeRun} needs for the findings bar and {@link concurrencyFromRuns} for `C`. */
+/** A run, as its ledger entry records it: what {@link concurrencyFromRuns} reads for `C` ({@link runRecordOf}). */
 export interface RunRecord
 {
 	id?: string;
@@ -208,7 +238,87 @@ export interface RunSummary extends RunRecord
 	turnCaps: TurnCapHit[];
 	/** Items still in flight at the journal's end (`audit.sh run` refuses to record such a run unless it is abandoned). */
 	inFlightAtEnd: string[];
+	/** `claim-refused` events: the admission check holding an item (evidence, S224). */
+	claimsRefused: number;
+	/** Items with a `park`, and items whose newest item event is `held` (set aside), in first-seen order. */
+	parks: string[];
+	setAside: string[];
+	/** This run's tripwires (no `--run`, or this run's ID): any makes it not clean. */
+	tripwires: TripwireHit[];
+	/** Tripwires logged here for an earlier run (`--run`): recorded in this entry, read back against that run ({@link runRecordOf}). */
+	lateTripwires: TripwireHit[];
+	/** The run judge's newest `clean-verdict`, if any; with none the run is not clean. */
+	verdict: "clean" | "not-clean" | null;
+	verdictReason: string | null;
+	/**
+	 * What the run's end check read of `stage`'s CI (S281), from the journal's newest `stage-ci-start` or `stage-ci` record
+	 * ({@link stageCiOf}); null when it holds neither (a run recorded before S281, or an abandoned one), which changes nothing.
+	 * Anything but `read` makes the run not clean.
+	 */
+	stageCi: StageCiRecord | null;
+	/**
+	 * The run's shadow gate results (S226 AC 4), from its `shadow` events in journal order: one per finishing gate an item
+	 * ran under the run, a bug's included, so the result outlives the item's worktree. The run entry gives each its
+	 * `Shadow gate` row (shadow-result.ts shadowRow); they move no figure. Each whose item opened a pull request in the
+	 * run (its first `pr-open`) carries that `pullRequest`, which counts the item toward the trial's pull requests
+	 * observed (verify-shadow.ts shadowReport); one whose item opened none here carries none.
+	 */
+	shadows: ShadowResult[];
 }
+
+/** A run's end-check CI result, as {@link summarizeRun} reads it from the journal (S281). */
+export interface StageCiRecord
+{
+	result: "read" | "not-read" | "not-settled";
+	/** Why it was not read or not settled; null when read. */
+	reason: string | null;
+	/** The `stage` CI runs it read; null when it read none. */
+	runsRead: number | null;
+}
+
+/** One `tripwire` event: its kind, what shows it, and the earlier run it marks when `run` is set. */
+export interface TripwireHit
+{
+	kind: string;
+	ref: string;
+	run?: string;
+}
+
+/**
+ * The run judge's input (S224 AC 9): the run's own record, every figure a number or a list it can cite. Findings per
+ * pull request map each measured pull request to its count, or to `"unknown"` when its item logged none.
+ */
+export interface RunEvidence
+{
+	run: string;
+	c: number;
+	peak: number;
+	itemsStarted: number;
+	merged: number;
+	conflicts: number;
+	claimsRefused: number;
+	duplicates: number;
+	turnCaps: TurnCapHit[];
+	parks: string[];
+	setAside: string[];
+	/** Active minutes from the first `ready` to the last `merged`; null when nothing merged. */
+	drainMinutes: number | null;
+	findingsByPr: Record<number, number | "unknown">;
+	findingsPerPr: number | null;
+	unknownFindingsPrs: number;
+	carriedOverPrs: number;
+	tripwires: TripwireHit[];
+	/**
+	 * `stage`'s CI runs since the run started, read once when the evidence is printed (S281): the red runs, those still in
+	 * progress and the number read, or `notRead` saying why they couldn't be read. Absent when the caller read none.
+	 */
+	stageCi?: StageCiEvidence;
+}
+
+/** {@link RunEvidence.stageCi}: one read of `stage`'s CI runs, or why there is none. */
+export type StageCiEvidence = { read: number;
+	red: CiRun[];
+	inProgress: CiRun[] } | { notRead: string };
 
 const ms = (at: string) => Date.parse(at);
 
@@ -275,18 +385,36 @@ export function prePrFindingsByPr(journal: RunJournal): Record<number, number | 
 }
 
 /**
- * Summarize a run's journal (S158 ACs 2, 3 and 7), pure. `findingsByPr` maps a pull request number to its
+ * Summarize a run's journal (S158 ACs 2, 3 and 7; S224 AC 11), pure: the one computation of every figure a run entry
+ * and the run judge's evidence ({@link runEvidence}) carry. `findingsByPr` maps a pull request number to its
  * findings ({@link prePrFindingsByPr}: its item's pre-PR review findings), a pull request it leaves out or maps to
- * null being unknown: one unknown pull request leaves the run unmeasured (no findings figure, see below); `earlierRuns` are the earlier run entries (any order); `abandoned`
+ * null being unknown: one unknown pull request leaves the run unmeasured (no findings figure); `abandoned`
  * is a run the owner chose not to finish, which never counts. Active time leaves out every span from
  * `interrupted` to the next `run-resume`; an item is in flight from `item-start` to its `merged`, `park` or
  * `held`, and again from each `resume` (one with no `item-start` never is). Only items this run started count
  * toward its merges and drain: a previous run's pull request that step 0 joins to the merge train never does.
+ *
+ * **Clean** is: counted (at least {@link MIN_ITEMS} started, the non-barrier peak reached `C`, one merge, not abandoned),
+ * no tripwire of this run's, the run judge's newest `clean-verdict` is `clean` (a run with no verdict is not clean), and
+ * `stage`'s CI was read (S281). Conflicts, duplicates, the drain and the pre-PR findings are the judge's evidence, not
+ * conditions: the owner's question (2026-11-27, "Can the judgment of what is clean actually be a judgment rather than be
+ * deterministic and based on outcomes?") replaced the fixed findings bar of 2026-11-20 and 2026-11-26 (the file's header).
+ *
+ * **Stage's CI** (S281; owner, 2026-11-30, asked whether the end-of-run check should look at CI history itself instead of
+ * relying on someone logging a tripwire: "Yes, check CI (Recommended)"): `check-end` reads `stage`'s CI runs through
+ * `gh api` (REST) and logs each red one as a `red-stage` tripwire, which this reads like any other; it makes no GitHub
+ * read of its own (`fragment` reads the journal alone). Only the newest CI record counts ({@link stageCiOf}): a `stage-ci`
+ * result of `read` leaves the run clean of it, `not-read` (offline, unauthenticated, a non-2xx answer) is "stage CI not
+ * read" with its reason, `not-settled` is "stage CI not settled", and a `stage-ci-start` with no result after it is
+ * "stage CI not read: check-end did not finish"; each of those makes the run not clean, as no verdict does (the agent's
+ * reading: the owner chose to check CI, not what an unread history means). A journal with neither record, a run recorded
+ * before S281, is summarized as before. The records' own times never move the run's end, since `check-end` may wait up
+ * to {@link STAGE_CI_WAIT_MS} after the run's last event.
  */
-export function summarizeRun(journal: RunJournal, findingsByPr: Record<number, number | null>, earlierRuns: RunRecord[], opts: { abandoned: boolean }): RunSummary
+export function summarizeRun(journal: RunJournal, findingsByPr: Record<number, number | null>, opts: { abandoned: boolean }): RunSummary
 {
 	const events = journal.events;
-	const end = Math.max(ms(journal.startedAt), ...events.map((e) => ms(e.at)));
+	const end = Math.max(ms(journal.startedAt), ...events.filter((e) => !STAGE_CI_KINDS.includes(e.kind)).map((e) => ms(e.at)));
 	const stopped = stoppedSpans(events, end);
 	const active = (a: number, b: number) => Math.max(0, b - a - stopped.reduce((sum, [x, y]) => sum + Math.max(0, Math.min(b, y) - Math.max(a, x)), 0));
 
@@ -310,8 +438,20 @@ export function summarizeRun(journal: RunJournal, findingsByPr: Record<number, n
 	let merged = 0;
 	let drainFrom: number | undefined;
 	let drainTo: number | undefined;
+	let claimsRefused = 0;
+	const parks: string[] = [];
+	/** Each item's newest item event, for the set-aside list. */
+	const newest = new Map<string, string>();
+	const tripwires: TripwireHit[] = [];
+	const lateTripwires: TripwireHit[] = [];
+	let verdict: RunEvent | undefined;
 	for (const e of events)
 	{
+		// A `shadow` (S226) records a gate, not a step of the item, so it never makes a held item look picked up again.
+		if (e.id && RUN_ITEM_KINDS.includes(e.kind) && e.kind !== "shadow")
+		{
+			newest.set(e.id, e.kind);
+		}
 		const t = ms(e.at);
 		const id = e.id ?? "";
 		switch (e.kind)
@@ -341,6 +481,10 @@ export function summarizeRun(journal: RunJournal, findingsByPr: Record<number, n
 				break;
 			case "park":
 				open.delete(id);
+				if (!parks.includes(id))
+				{
+					parks.push(id);
+				}
 				if (!parkedAt.has(id))
 				{
 					parkedAt.set(id, t);
@@ -402,10 +546,30 @@ export function summarizeRun(journal: RunJournal, findingsByPr: Record<number, n
 					gateFrom = undefined;
 				}
 				break;
+			case "claim-refused":
+				// The admission check working: evidence for the judge, never a duplicate.
+				claimsRefused++;
+				break;
+			case "tripwire":
+			{
+				const hit: TripwireHit = {
+					kind: e.tripwire ?? "",
+					ref: e.ref ?? "",
+					...(e.run && e.run !== journal.id ? {
+						run: e.run,
+					} : {}),
+				};
+				(hit.run ? lateTripwires : tripwires).push(hit);
+				break;
+			}
+			case "clean-verdict":
+				verdict = e;
+				break;
 			default:
-				// claim, claim-refused (the admission check working: never a duplicate), needs-lead,
-				// interrupted, run-resume, plan (runProgress reads it), the review tracker's review-score and review-start, and findings
-				// (read by prePrFindingsByPr, whose result comes in as findingsByPr) move no figure here.
+				// claim, needs-lead, interrupted, run-resume, plan (runProgress reads it), the review tracker's review-score and
+				// review-start, findings (read by prePrFindingsByPr, whose result comes in as findingsByPr), check-end's CI
+				// records (read by stageCiOf below) and shadow (S226: a finishing gate's shadow result, gathered into shadows
+				// below for the entry's rows) move no figure here.
 				break;
 		}
 		peak = Math.max(peak, [...open].filter((i) => !barrier.has(i)).length);
@@ -441,16 +605,10 @@ export function summarizeRun(journal: RunJournal, findingsByPr: Record<number, n
 	// `--count 0` among twelve unrecorded pull requests read 0 and become the bar for every later run.
 	const findingsPerPr = measured.length === 0 || unknownFindingsPrs > 0 ? null : roundFindings(known.reduce((a, b) => a + b, 0) / known.length);
 	const counted = started.size >= MIN_ITEMS && peak >= journal.c && merged >= 1 && !opts.abandoned;
-	// The bar (owner, 2026-11-20: "First C=2 run sets it"): the lowest findings per pull request of the earlier
-	// counted runs at C = 2. None yet, and this run meets it. A run too small to count never sets it.
-	const bars = earlierRuns.filter((r) => r.counted && r.c === 2 && r.findingsPerPr !== null).map((r) => roundFindings(r.findingsPerPr!));
-	// An unmeasured run (pull requests opened, any of them with no recorded findings) is not clean on this point, even
-	// with no bar yet, and its null figure never sets the bar (filtered above): the owner chose to count pre-PR findings
-	// (2026-11-26: "Count pre-PR findings (Recommended)"), and "the first run passes this condition by definition" was
-	// said of a run whose findings were counted. Passing it would let C climb with nothing measured.
-	const unmeasured = measured.length > 0 && findingsPerPr === null;
-	const underBar = !unmeasured && (bars.length === 0 || (findingsPerPr ?? 0) <= Math.min(...bars));
-	const clean = counted && conflicts === 0 && duplicates === 0 && drain !== null && drain < MAX_DRAIN_MS && underBar;
+	// S224 AC 11: the judge's verdict decides, the tripwires override it, and no verdict is not clean. S281: nor is a
+	// `stage` CI history the end check couldn't read or that never settled.
+	const stageCi = stageCiOf(journal);
+	const clean = counted && tripwires.length === 0 && verdict?.verdict === "clean" && (stageCi === null || stageCi.result === "read");
 	return {
 		id: journal.id,
 		n: journal.n,
@@ -471,9 +629,514 @@ export function summarizeRun(journal: RunJournal, findingsByPr: Record<number, n
 		carriedOverPrs,
 		turnCaps,
 		inFlightAtEnd: [...open],
+		claimsRefused,
+		parks,
+		setAside: [...newest].filter(([, kind]) => kind === "held").map(([id]) => id),
+		tripwires,
+		lateTripwires,
+		verdict: verdict?.verdict ?? null,
+		verdictReason: verdict?.reason ?? null,
+		stageCi,
+		shadows: events.filter((e) => e.kind === "shadow" && e.shadow !== undefined).map((e) =>
+		{
+			// The pull request is the run's own word (the item's first `pr-open`), never one the event carried.
+			const { pullRequest: _carried, ...gate } = e.shadow!;
+			const pr = [...prItem].find(([, item]) => item === gate.item)?.[0];
+			return pr === undefined ? gate : {
+				...gate,
+				pullRequest: pr,
+			};
+		}),
 		counted,
 		clean,
 	};
+}
+
+/**
+ * The run's end-check CI result (S281): its newest `stage-ci-start` or `stage-ci` record, so only the newest read decides
+ * (a `check-end` that recorded "not settled" and is run again once `stage` settled green leaves the run clean of it). A
+ * start with no result after it is `not-read`, "check-end did not finish" (killed while it waited); null with neither.
+ */
+export function stageCiOf(journal: RunJournal): StageCiRecord | null
+{
+	const last = [...journal.events].reverse().find((e) => STAGE_CI_KINDS.includes(e.kind));
+	if (!last)
+	{
+		return null;
+	}
+	if (last.kind === "stage-ci-start")
+	{
+		return {
+			result: "not-read",
+			reason: "check-end did not finish",
+			runsRead: null,
+		};
+	}
+	return {
+		result: last.ci ?? "not-read",
+		reason: last.ci === "read" ? null : last.reason ?? "no reason recorded",
+		runsRead: last.runsRead ?? null,
+	};
+}
+
+/** A CI record as a run entry's row and `check-end`'s warning say it: "read: …", "stage CI not read: …" or "stage CI not settled: …". */
+export function stageCiText(ci: StageCiRecord | null): string
+{
+	if (ci === null)
+	{
+		return "—";
+	}
+	if (ci.result === "read")
+	{
+		return `read: ${ci.runsRead ?? 0} stage CI run${ci.runsRead === 1 ? "" : "s"} since the run started`;
+	}
+	return `stage CI ${ci.result === "not-settled" ? "not settled" : "not read"}: ${ci.reason ?? "no reason recorded"}`;
+}
+
+/**
+ * The run judge's input (S224 AC 9; ADR-025: one builder, which `runs.ts evidence` prints): the figures of
+ * {@link summarizeRun}, the one computation, that bear on whether running this many items side by side caused trouble.
+ * `C` and the peak in flight, items started and merged, merge conflicts, refused claims, duplicates, turn-cap hits, parks
+ * and set-asides, the drain, pre-PR findings per pull request (a pull request whose item logged none named `"unknown"`,
+ * never 0), this run's tripwires, and `stageCi`, the caller's one read of `stage`'s CI runs (S281, {@link readStageCi}),
+ * or why it couldn't read them. They are its evidence, not the verdict: the owner asked (2026-11-27),
+ * "Can the judgment of what is clean actually be a judgment rather than be deterministic and based on outcomes? … maybe
+ * it should just be something where an agent is asked the question".
+ */
+export function runEvidence(journal: RunJournal, findingsByPr: Record<number, number | null>, stageCi?: StageCiEvidence): RunEvidence
+{
+	const s = summarizeRun(journal, findingsByPr, {
+		abandoned: false,
+	});
+	const started = new Set(s.items.map((i) => i.id));
+	const firstItem = new Map<number, string>();
+	journal.events.filter((e) => e.kind === "pr-open" && e.pr !== undefined && !firstItem.has(e.pr)).forEach((e) => firstItem.set(e.pr!, e.id ?? ""));
+	const byPr: Record<number, number | "unknown"> = {};
+	for (const [pr, id] of firstItem)
+	{
+		if (started.has(id))
+		{
+			byPr[pr] = findingsByPr[pr] ?? "unknown";
+		}
+	}
+	return {
+		run: s.id,
+		c: s.c,
+		peak: s.peak,
+		itemsStarted: s.itemsStarted,
+		merged: s.merged,
+		conflicts: s.conflicts,
+		claimsRefused: s.claimsRefused,
+		duplicates: s.duplicates,
+		turnCaps: s.turnCaps,
+		parks: s.parks,
+		setAside: s.setAside,
+		drainMinutes: s.drain === null ? null : Math.round(s.drain / 60000),
+		findingsByPr: byPr,
+		findingsPerPr: s.findingsPerPr,
+		unknownFindingsPrs: s.unknownFindingsPrs,
+		carriedOverPrs: s.carriedOverPrs,
+		tripwires: s.tripwires,
+		...(stageCi ? {
+			stageCi,
+		} : {}),
+	};
+}
+
+/**
+ * How long `check-end` waits for `stage`'s CI to settle (S281): 30 minutes. The run's last merge usually leaves `stage`'s CI
+ * running when `check-end` starts, and a `stage` push's CI (every task, fresh) took 5 to 12 minutes in late November 2026, so
+ * 30 minutes covers one run queued behind another; past it the run is recorded "stage CI not settled", not clean, rather
+ * than waiting on a stuck runner. A foreground Bash call is stopped well before it, so run-backlog step 6 runs
+ * `scripts/audit.sh run` (which calls `check-end`) in the background.
+ */
+export const STAGE_CI_WAIT_MS = 30 * 60_000;
+/** How often `check-end` reads `stage`'s CI again while it waits (S281): about once a minute. */
+export const STAGE_CI_POLL_MS = 60_000;
+
+/** The conclusions that make a `stage` CI run red (S281), the latest attempt's as REST reports it; `cancelled`, `skipped`, `neutral` and the rest are not. */
+const RED_CONCLUSIONS = ["failure", "timed_out", "startup_failure"];
+
+/** One workflow run as GitHub's REST API lists it: the fields {@link stageCiRuns} reads. */
+export interface RestWorkflowRun
+{
+	id: number;
+	html_url?: string;
+	head_branch?: string | null;
+	head_sha?: string;
+	event?: string;
+	status?: string | null;
+	conclusion?: string | null;
+	run_attempt?: number;
+	created_at?: string;
+}
+
+/** One page of `GET /repos/{owner}/{repo}/actions/workflows/ci.yml/runs`. */
+export interface RestRunsPage
+{
+	total_count?: number;
+	workflow_runs?: RestWorkflowRun[];
+}
+
+/** A `stage` CI run as a run's evidence and tripwires name it. */
+export interface CiRun
+{
+	id: number;
+	url: string;
+	headSha: string;
+	createdAt: string;
+	/** `completed` once settled; `queued`, `in_progress`, `waiting` and the like while not. */
+	status: string;
+	/** The latest attempt's conclusion; null while it runs. */
+	conclusion: string | null;
+	attempt: number;
+}
+
+/** What {@link stageCiRuns} read: the red runs, those not settled, and how many runs it read. */
+export interface StageCiRuns
+{
+	red: CiRun[];
+	inProgress: CiRun[];
+	read: number;
+}
+
+/**
+ * The start of the second `startedAt` falls in: GitHub's `created_at` has whole seconds, so a run created in the run's
+ * first second is read, never passed over for the milliseconds the journal's time carries.
+ */
+const startSecond = (startedAt: string) => Math.floor(ms(startedAt) / 1000) * 1000;
+
+/**
+ * `stage`'s CI runs since a run started (S281 AC 1; ADR-025: the one reading, which `check-end` and `evidence` both call).
+ * The owner, 2026-11-30, asked whether the end-of-run check should look at CI history itself instead of relying on someone
+ * logging a tripwire: "Yes, check CI (Recommended)". Pure: it takes GitHub's REST answer for the CI workflow's runs, every
+ * page of `GET /repos/{owner}/{repo}/actions/workflows/ci.yml/runs?branch=stage&event=push&created=>=<start>` as
+ * {@link readStageCi} fetches it through `gh api` (REST; Claude Code sessions reach no GraphQL), and the run's `startedAt`.
+ * It reads a run that is on `stage`, a push, and created at or after `startedAt` (to the second, `created_at` having no
+ * milliseconds; a run created a second before is not read), each once by its ID (a run that moved between two pages while
+ * they were read counts once, its later copy standing). Red is a settled run whose conclusion is `failure`, `timed_out` or
+ * `startup_failure`: the latest attempt's, as REST reports it, so a run re-run to green reads green. A `cancelled` or
+ * `skipped` run is not red; a run not yet `completed` is in progress, never green. Offline handling is the caller's: this
+ * reads only what it is given.
+ */
+export function stageCiRuns(pages: RestRunsPage[], startedAt: string): StageCiRuns
+{
+	const from = startSecond(startedAt);
+	const byId = new Map<number, CiRun>();
+	for (const run of pages.flatMap((p) => p?.workflow_runs ?? []))
+	{
+		if (run.head_branch !== "stage" || run.event !== "push" || !(ms(run.created_at ?? "") >= from))
+		{
+			continue;
+		}
+		byId.set(run.id, {
+			id: run.id,
+			url: run.html_url ?? String(run.id),
+			headSha: run.head_sha ?? "",
+			createdAt: run.created_at ?? "",
+			status: run.status ?? "",
+			conclusion: run.conclusion ?? null,
+			attempt: run.run_attempt ?? 1,
+		});
+	}
+	const runs = [...byId.values()];
+	return {
+		red: runs.filter((r) => r.status === "completed" && RED_CONCLUSIONS.includes(r.conclusion ?? "")),
+		inProgress: runs.filter((r) => r.status !== "completed"),
+		read: runs.length,
+	};
+}
+
+/**
+ * The CI run a tripwire's ref names (S281 AC 3), as its ID: a bare ID, or a URL ending `/actions/runs/<id>`, with or
+ * without an `/attempts/<n>` or `/job/<n>` tail (a query or fragment ignored). Undefined for any other ref (`#<pull request>`),
+ * so `check-end` logs a red run once whether it was logged by hand or by an earlier `check-end`.
+ */
+export function ciRunId(ref: string): string | undefined
+{
+	const t = ref.trim();
+	if (/^\d+$/.test(t))
+	{
+		return t;
+	}
+	return /\/actions\/runs\/(\d+)(?:\/(?:attempts|job)\/\d+)?\/?(?:[?#].*)?$/.exec(t)?.[1];
+}
+
+/** `owner/repo` from a GitHub remote URL (`https://github.com/owner/repo(.git)`, `git@github.com:owner/repo.git`, `ssh://git@github.com/…`), or undefined. */
+export function repoFromRemote(url: string): string | undefined
+{
+	const m = /^(?:https?:\/\/(?:[^@/]+@)?github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([^/\s]+)\/([^/\s]+?)(?:\.git)?\/?$/.exec(url.trim());
+	return m ? `${m[1]}/${m[2]}` : undefined;
+}
+
+/** What the CLI reaches the world through (S281), injected so tests never reach GitHub, git's remote or the clock. */
+export interface RunsIo
+{
+	/** `gh` itself (github.ts `ghRunner`). */
+	gh: GhRunner;
+	/** `git` in the checkout the command runs in; its stdout, trimmed. Throws when git fails. */
+	git: (args: string[]) => string;
+	now: () => number;
+	sleep: Sleep;
+}
+
+/** The real world: `gh`, `git`, the wall clock and a blocking sleep (the CLI is a sequential script). */
+export const realIo: RunsIo = {
+	gh: ghRunner,
+	// A fetch that hangs on the network fails after two minutes instead of holding the end check (read as not read).
+	git: (args) => execFileSync("git", args, {
+		encoding: "utf8",
+		stdio: ["ignore", "pipe", "pipe"],
+		timeout: 120_000,
+	}).trim(),
+	now: () => Date.now(),
+	sleep: sleepSync,
+};
+
+/** Why `stage`'s CI could not be read; its message is the reason the journal records. */
+class StageCiUnread extends Error
+{
+	override name = "StageCiUnread";
+}
+
+/** An error's first meaningful line: a failed command's stderr when it has one, else its message. */
+function firstLine(e: unknown): string
+{
+	const err = e as { stderr?: unknown;
+		message?: unknown };
+	const text = (typeof err.stderr === "string" && err.stderr.trim()) || (typeof err.message === "string" ? err.message : String(e));
+	return text.split("\n").map((l) => l.trim()).find(Boolean) ?? text;
+}
+
+/** The reason a read failed: a non-2xx answer as github.ts `ok` names it, ours as written, anything else as `gh failed: …`. */
+function unreadReason(e: unknown): string
+{
+	return e instanceof GithubError || e instanceof StageCiUnread ? e.message : `gh failed: ${firstLine(e)}`;
+}
+
+/** The repository the checkout's `origin` remote names (never a hard-coded name). */
+function originRepo(io: RunsIo): string
+{
+	let url: string;
+	try
+	{
+		url = io.git(["remote", "get-url", "origin"]);
+	}
+	catch (e)
+	{
+		throw new StageCiUnread(`the checkout has no origin remote (${firstLine(e)})`);
+	}
+	const repo = repoFromRemote(url);
+	if (!repo)
+	{
+		throw new StageCiUnread(`origin (${url}) is not a GitHub repository`);
+	}
+	return repo;
+}
+
+/** The commit `origin/stage` points at after a `git fetch`. */
+function stageHead(io: RunsIo): string
+{
+	try
+	{
+		io.git(["fetch", "--quiet", "origin", "stage"]);
+		return io.git(["rev-parse", "origin/stage"]);
+	}
+	catch (e)
+	{
+		throw new StageCiUnread(`git fetch origin stage failed (${firstLine(e)})`);
+	}
+}
+
+/** Every page of ci.yml's push runs on `stage` created since the run's start (github.ts `request`, `ok` and `nextPage`). */
+function stagePages(io: RunsIo, repo: string, startedAt: string): RestRunsPage[]
+{
+	const since = new Date(startSecond(startedAt)).toISOString().replace(/\.\d+Z$/, "Z");
+	let path: string | undefined = `repos/${repo}/actions/workflows/ci.yml/runs?branch=stage&event=push&created=${encodeURIComponent(`>=${since}`)}&per_page=100`;
+	const pages: RestRunsPage[] = [];
+	while (path)
+	{
+		const response = request(io.gh, "GET", path, [], io.sleep);
+		pages.push(ok<RestRunsPage | null>(response, "reading stage's CI runs") ?? {});
+		path = nextPage(response.headers);
+	}
+	return pages;
+}
+
+/** Whether ci.yml has a push run on `stage` for `sha`, whenever it was created. */
+function headRunExists(io: RunsIo, repo: string, sha: string): boolean
+{
+	const page = ok<RestRunsPage | null>(request(io.gh, "GET", `repos/${repo}/actions/workflows/ci.yml/runs?branch=stage&event=push&head_sha=${sha}&per_page=100`, [], io.sleep),
+		"reading the CI run of stage's head");
+	return (page?.workflow_runs ?? []).some((r) => r.head_sha === sha);
+}
+
+/** {@link readStageCi}'s answer: read (every run counted), not settled at the limit (with the reason), or not read (with the reason). */
+export type StageCiRead = ({ result: "read" } & StageCiRuns) | ({ result: "not-settled";
+	reason: string } & StageCiRuns) | { result: "not-read";
+		reason: string;
+		/** The red runs an earlier read in the same wait found, still logged. */
+		red: CiRun[] };
+
+/**
+ * Read `stage`'s CI runs since `startedAt` through `gh api` (S281 ACs 2 and 4): the repository from the checkout's `origin`
+ * remote, every page through github.ts `request` (which waits out a secondary rate limit) and `nextPage`, read by
+ * {@link stageCiRuns}. With `settle` (`check-end`) it first fetches `origin/stage` and notes its head commit, then reads
+ * again every {@link STAGE_CI_POLL_MS} until every run created before it began has settled and a run exists for that head
+ * commit (looked up by its `head_sha`, whenever created: GitHub creates a push's run a few seconds after the push, and
+ * without the wait a run whose last merge landed just before `check-end` would read green before that merge's CI
+ * existed); at {@link STAGE_CI_WAIT_MS} it gives up, `not-settled`, naming each run still in progress or the head commit.
+ * Without `settle` (`evidence`) it reads once. `gh` missing or unauthenticated, the network refusing, a non-2xx answer,
+ * or no GitHub `origin` gives `not-read` with the reason: never an exception, since the run can still be recorded offline.
+ */
+export function readStageCi(io: RunsIo, startedAt: string, opts: { settle: boolean;
+	waitMs?: number;
+	pollMs?: number }): StageCiRead
+{
+	const waitMs = opts.waitMs ?? STAGE_CI_WAIT_MS;
+	const begin = io.now();
+	let red: CiRun[] = [];
+	try
+	{
+		const repo = originRepo(io);
+		const head = opts.settle ? stageHead(io) : undefined;
+		let headSeen = head === undefined;
+		for (;;)
+		{
+			const runs = stageCiRuns(stagePages(io, repo, startedAt), startedAt);
+			red = runs.red;
+			headSeen ||= headRunExists(io, repo, head!);
+			// A run created after `check-end` began is not waited for (a later push isn't this run's), unless it is the head's.
+			const pending = opts.settle ? runs.inProgress.filter((r) => ms(r.createdAt) <= begin || r.headSha === head) : [];
+			if (headSeen && pending.length === 0)
+			{
+				return {
+					result: "read",
+					...runs,
+				};
+			}
+			if (io.now() - begin >= waitMs)
+			{
+				const why = [
+					...pending.map((r) => `run ${r.id} ${r.url} still ${r.status}`),
+					...(headSeen ? [] : [`no CI run for origin/stage's head ${head}`]),
+				];
+				return {
+					result: "not-settled",
+					reason: `${why.join("; ")} after ${Math.round(waitMs / 60_000)} minutes`,
+					...runs,
+				};
+			}
+			io.sleep(opts.pollMs ?? STAGE_CI_POLL_MS);
+		}
+	}
+	catch (e)
+	{
+		return {
+			result: "not-read",
+			reason: unreadReason(e),
+			red,
+		};
+	}
+}
+
+/** A read as the judge's evidence (S281 AC 5): the runs, or `notRead` with the reason. */
+export function stageCiEvidence(read: StageCiRead): StageCiEvidence
+{
+	return read.result === "not-read" ? {
+		notRead: read.reason,
+	} : {
+		read: read.read,
+		red: read.red,
+		inProgress: read.inProgress,
+	};
+}
+
+/**
+ * The journal records one finished read adds (S281 AC 3), pure: a `red-stage` tripwire for each red run the journal doesn't
+ * already hold one for this run (refs compared by {@link ciRunId}, so a run logged by hand as its bare ID or its URL with a
+ * tail is not logged twice), stamped `at` (when `check-end` began reading: the wait never moves the run's end, though a
+ * tripwire, like one logged by hand then, moves it to that moment), then the `stage-ci` result record, stamped `now`. A read
+ * that found no `stage` run at all in a run that merged something is recorded `not-read`, since each merge pushes to `stage`
+ * and starts a CI run: a wrong filter or a token that can't see the runs must not pass as a green history. `read` is the
+ * result as recorded.
+ */
+export function stageCiEvents(journal: RunJournal, read: StageCiRead, at: string, now: string): { logged: CiRun[];
+	events: RunEvent[];
+	read: StageCiRead }
+{
+	if (read.result === "read" && read.read === 0 && journal.events.some((e) => e.kind === "merged"))
+	{
+		read = {
+			result: "not-read",
+			reason: "no stage CI run read since the run started, though the run merged into stage",
+			red: [],
+		};
+	}
+	// Only this run's own: a red-stage logged here for an earlier run (`--run`) marks that run, not this one.
+	const held = new Set(journal.events.filter((e) => e.kind === "tripwire" && e.tripwire === "red-stage" && (e.run === undefined || e.run === journal.id))
+		.map((e) => ciRunId(e.ref ?? "")).filter(Boolean));
+	const logged = read.red.filter((r) => !held.has(String(r.id)));
+	return {
+		logged,
+		read,
+		events: [
+			...logged.map((r): RunEvent => ({
+				kind: "tripwire",
+				tripwire: "red-stage",
+				ref: r.url,
+				at,
+			})),
+			{
+				kind: "stage-ci",
+				ci: read.result,
+				...(read.result === "read" ? {} : {
+					reason: read.reason,
+				}),
+				...(read.result === "not-read" ? {} : {
+					runsRead: read.read,
+				}),
+				at: now,
+			},
+		],
+	};
+}
+
+/**
+ * `check-end`'s CI read (S281 ACs 3–4): a `stage-ci-start` record, the read ({@link readStageCi} with `settle`), then the
+ * tripwires and result record ({@link stageCiEvents}), each write under the claims lock on a freshly read journal, so an
+ * event logged meanwhile is kept. Prints each tripwire it logged; warns on stderr when the history was not read or not settled.
+ */
+function checkStageCi(journalPath: string, lockRoot: string, startedAt: string, io: RunsIo): void
+{
+	const append = (add: (j: RunJournal) => RunEvent[]) => withClaimsLock(lockRoot, () =>
+	{
+		const j = JSON.parse(readFileSync(journalPath, "utf8")) as RunJournal;
+		j.events.push(...add(j));
+		writeRunJournal(lockRoot, j, journalPath);
+	});
+	const at = new Date(io.now()).toISOString();
+	append(() => [{
+		kind: "stage-ci-start",
+		at,
+	}]);
+	const read = readStageCi(io, startedAt, {
+		settle: true,
+	});
+	let logged: CiRun[] = [];
+	let recorded: StageCiRead = read;
+	append((j) =>
+	{
+		const out = stageCiEvents(j, read, at, new Date(io.now()).toISOString());
+		logged = out.logged;
+		recorded = out.read;
+		return out.events;
+	});
+	logged.forEach((r) => console.log(`runs.ts check-end: logged a red-stage tripwire for stage CI run ${r.id} (${r.conclusion}): ${r.url}`));
+	if (recorded.result === "read")
+	{
+		console.log(`runs.ts check-end: read ${recorded.read} stage CI run${recorded.read === 1 ? "" : "s"} since the run started; ${recorded.red.length} red`);
+	}
 }
 
 /**
@@ -492,14 +1155,19 @@ export function concurrencyFromRuns(newestFirst: RunRecord[]): 2 | 3
 	return a?.c === 2 && a.clean && b?.c === 2 && b.clean ? 3 : 2;
 }
 
-/** A run entry's record, from its ledger entry. */
-export function runRecordOf(entry: LedgerEntry): RunRecord
+/**
+ * A run entry's record, from its ledger entry. `all` are the run entries read beside it: one that records a tripwire for
+ * this run (a revert or escape found after this entry was written, logged in a later run with `--run`; ledger.ts
+ * `lateTripwireRuns`) makes this record not clean, so a later run never rises to 3 on it (S224 AC 10).
+ */
+export function runRecordOf(entry: LedgerEntry, all: LedgerEntry[] = []): RunRecord
 {
+	const tripped = entry.run !== undefined && all.some((e) => e.lateTripwireRuns?.includes(entry.run!));
 	return {
 		id: entry.run,
 		c: entry.runC ?? 2,
 		counted: entry.counted ?? false,
-		clean: entry.clean ?? false,
+		clean: (entry.clean ?? false) && !tripped,
 		findingsPerPr: entry.findingsPerPr ?? null,
 	};
 }
@@ -507,9 +1175,21 @@ export function runRecordOf(entry: LedgerEntry): RunRecord
 const minutes = (d: number | null) => (d === null ? "—" : String(Math.round(d / 60000)));
 const yesNo = (b: boolean) => (b ? "yes" : "no");
 
+/** One table cell's text: a pipe escaped and line breaks folded, so a judge's reason can't break the row. */
+const cell = (text: string) => text.replace(/\s*\n\s*/g, " ").replace(/\|/g, "\\|");
+/**
+ * Tripwires as a row's text: `<kind> <ref>`, with `(for <run>)` for an earlier run's; "none" when there are none. The ref
+ * goes through {@link cell}: `run event tripwire` refuses a line break or `|` in one, but a journal can be edited by hand.
+ */
+const tripwireList = (hits: TripwireHit[]) => hits.map((h) => `${h.kind} ${cell(h.ref)}${h.run ? ` (for ${h.run})` : ""}`).join("; ") || "none";
+
 /**
  * The run entry's Markdown, from its heading down (`audit.sh run` writes it). Rows ledger.ts reads: C, Counted, Clean,
- * Findings per pull request ("none" with no pull request, "unknown" with no recorded findings), Turn-cap hits.
+ * Findings per pull request ("none" with no pull request, "unknown" with no recorded findings), Turn-cap hits, and
+ * Tripwires for earlier runs (S224). The judge's verdict and reason and the evidence rows sit beside the older figures,
+ * and Stage CI (S281, {@link stageCiText}): what the end check read of `stage`'s CI, "—" for a run recorded before it.
+ * Last, one `Shadow gate` row per finishing gate the run's items ran (S226, shadow-result.ts shadowRow), which ledger.ts
+ * reads back for the shadow trial's report (verify-shadow.ts); none when no gate logged one.
  */
 export function renderRunEntry(s: RunSummary, meta: { date: string;
 	stamp: string;
@@ -536,15 +1216,24 @@ export function renderRunEntry(s: RunSummary, meta: { date: string;
 		`| Carried-over pull requests (not measured) | ${s.carriedOverPrs} |`,
 		`| Record conflicts | ${s.conflicts} |`,
 		`| Duplicate implementations | ${s.duplicates} |`,
+		`| Claims refused | ${s.claimsRefused} |`,
+		`| Parked | ${s.parks.join(", ") || "none"} |`,
+		`| Set aside | ${s.setAside.join(", ") || "none"} |`,
 		`| Drain (active minutes) | ${minutes(s.drain)} |`,
 		`| Build (active minutes, all items) | ${minutes(total((i) => i.build))} |`,
 		`| Merge wait (active minutes, all items) | ${minutes(total((i) => i.mergeWait))} |`,
 		`| Owner wait (active minutes, all items) | ${minutes(total((i) => i.ownerWait))} |`,
 		`| Gate (active minutes) | ${minutes(s.gate)} |`,
 		`| Turn-cap hits | ${formatHits(s.turnCaps)} |`,
+		`| Tripwires | ${tripwireList(s.tripwires)} |`,
+		`| Tripwires for earlier runs | ${tripwireList(s.lateTripwires)} |`,
+		`| Stage CI | ${cell(stageCiText(s.stageCi))} |`,
+		`| Judge's verdict | ${s.verdict ?? "none"} |`,
+		`| Judge's reason | ${s.verdictReason === null ? "—" : cell(s.verdictReason)} |`,
 		`| Abandoned | ${yesNo(s.abandoned)} |`,
 		`| Counted | ${yesNo(s.counted)} |`,
 		`| Clean | ${yesNo(s.clean)} |`,
+		...s.shadows.map(shadowRow),
 		"",
 		"**Items** (active minutes)",
 		"",
@@ -662,7 +1351,9 @@ const UNPARK = ["resume", "item-start", "merged", "held"];
  * **Finished** is an item whose newest item event is `merged`. Only item events set an item's state: `claim`,
  * `claim-refused` and the review tracker's `review-score` and `review-start` also carry an item's ID, but the journal logs a
  * `review-score` for an item right after its `merged` (and a `claim` can follow a `resume`), so reading them as the item's
- * newest event would move a finished item back to in flight. The one exception is a **park**, which holds until a `resume`,
+ * newest event would move a finished item back to in flight. Nor does a `shadow` (S226): verify.sh logs it for whatever
+ * item branch ran a finishing gate while the run was open, a record of the gate rather than a step of the item, so it
+ * neither plans an item nor moves one. The one exception is a **park**, which holds until a `resume`,
  * `item-start`, `merged` or `held`: a parked design match is reviewed, its `findings` logged and its checkpoint's pull
  * request opened (`pr-open`) after the park (run-backlog step 4), and a `turn-cap`, `needs-lead`, `ready`, `conflict` or
  * `duplicate` can follow one too, none of which means work has restarted. A `resume` moves the item back to in flight; a `held` item
@@ -686,7 +1377,7 @@ export function runProgress(journal: RunJournal): RunProgress
 		{
 			(e.items ?? []).forEach(plan);
 		}
-		else if (e.id && RUN_ITEM_KINDS.includes(e.kind))
+		else if (e.id && RUN_ITEM_KINDS.includes(e.kind) && e.kind !== "shadow")
 		{
 			plan(e.id);
 			if (state.get(e.id) !== "park" || UNPARK.includes(e.kind))
@@ -820,7 +1511,8 @@ export function debtHits(report: { events?: { kind: string;
 	})));
 }
 
-function main(argv: string[]): number
+/** The CLI (the file's header); `io` is injected so tests drive `check-end` and `evidence` with no network (S281). */
+export function main(argv: string[], io: RunsIo = realIo): number
 {
 	const { values, positionals } = parseArgs({
 		args: argv,
@@ -889,7 +1581,7 @@ function main(argv: string[]): number
 				console.log(2);
 				return 0;
 			}
-			console.log(concurrencyFromRuns(entries.reverse().map(runRecordOf)));
+			console.log(concurrencyFromRuns([...entries].reverse().map((e) => runRecordOf(e, entries))));
 			return 0;
 		}
 		case "id":
@@ -913,7 +1605,7 @@ function main(argv: string[]): number
 					problems.push(`run ${id} ended but its entry is not in this tree: merge its backlog/run-${id} pull request and branch from the updated origin/stage; or, if its run-${id} worktree still holds the entry uncommitted, commit it there and open its pull request; or, once gh pr view shows that pull request CLOSED (not MERGED), re-record it in a fresh backlog/run-${id} worktree with scripts/audit.sh run --journal <main checkout>/.run/ended/${id}.json (several such runs re-record oldest first, in one such worktree and one pull request)`);
 				}
 			}
-			const inFlight = summarizeRun(journal, {}, [], {
+			const inFlight = summarizeRun(journal, {}, {
 				abandoned: false,
 			}).inFlightAtEnd;
 			if (!abandoned && inFlight.length > 0)
@@ -926,11 +1618,31 @@ function main(argv: string[]): number
 				problems.push(...endReviewProblems(journal, readLedger(audit)));
 			}
 			problems.forEach((p) => console.error(`runs.ts check-end: ${p}`));
-			// Not a refusal: a pull request for an item this run started with no findings event leaves the run unmeasured,
-			// and a carried-over one is left out (summarizeRun); the coordinator should know before the entry is written,
-			// while it can still log the missing counts.
+			// S281: a live end check reads stage's CI once nothing above refuses (a refused run is checked again, and reading it
+			// first could wait STAGE_CI_WAIT_MS for nothing). --rerecord reads none: a fresh read, bounded only below by
+			// startedAt, would take a later run's red stage as this one's; --abandoned reads none: its entry never counts.
+			if (!abandoned && !values.rerecord)
+			{
+				if (problems.length === 0)
+				{
+					checkStageCi(values.journal ?? "", dirname(resolve(values["run-dir"] ?? ".run")), journal.startedAt, io);
+				}
+				else
+				{
+					console.error("runs.ts check-end: stage's CI is read once nothing above refuses");
+				}
+			}
+			const ci = abandoned ? null : stageCiOf(readJournal());
+			if (ci !== null && ci.result !== "read")
+			{
+				console.error(`runs.ts check-end: ${stageCiText(ci)}, so the run is recorded not clean (the agent's reading; scripts/audit.sh run writes the entry so; `
+					+ "to wait for stage's CI first, run runs.ts check-end alone before audit.sh run: the newest read decides)");
+			}
+			// Not a refusal: a pull request for an item this run started with no findings event leaves the run unmeasured
+			// (its findings read unknown in the judge's evidence, never a condition of clean), and a carried-over one is left
+			// out (summarizeRun); the coordinator should know before the entry is written, while it can still log the counts.
 			const findings = prePrFindingsByPr(journal);
-			const startedIds = new Set(summarizeRun(journal, findings, [], {
+			const startedIds = new Set(summarizeRun(journal, findings, {
 				abandoned: false,
 			}).items.map((i) => i.id));
 			const firstItem = new Map<number, string>();
@@ -941,19 +1653,34 @@ function main(argv: string[]): number
 			if (unknown.length > 0)
 			{
 				console.error(`runs.ts check-end: ${unknown.length} of ${ours.length} pull requests for items this run started have no recorded pre-PR findings (${unknown.join(", ")}): `
-					+ "the run is recorded unmeasured (findings per pull request unknown, not clean, never the bar); log run event findings <ID> --count <n> for each item first if the counts are known");
+					+ "the run is recorded unmeasured (findings per pull request unknown in the judge's evidence, runs.ts evidence); log run event findings <ID> --count <n> for each item first if the counts are known");
 			}
 			if (carried.length > 0)
 			{
 				console.error(`runs.ts check-end: ${carried.length} pull request${carried.length === 1 ? "" : "s"} carried over from an earlier run (${carried.join(", ")}) left out of the findings measure`);
 			}
+			// Not a refusal either (S224 AC 11): a run with no verdict is recorded not clean.
+			if (!abandoned && !journal.events.some((e) => e.kind === "clean-verdict"))
+			{
+				console.error("runs.ts check-end: no run judge's verdict is logged, so the run is recorded not clean: give a fresh run-judge runs.ts evidence's output and log "
+					+ "claims.ts run event clean-verdict --verdict clean|not-clean --reason \"<its reason>\" first (run-backlog step 6)");
+			}
 			return problems.length > 0 ? 1 : 0;
+		}
+		case "evidence":
+		{
+			const journal = readJournal();
+			// S281 AC 5: one read of stage's CI, no waiting; offline it says why it could not read.
+			const ci = stageCiEvidence(readStageCi(io, journal.startedAt, {
+				settle: false,
+			}));
+			console.log(JSON.stringify(runEvidence(journal, prePrFindingsByPr(journal), ci), null, "\t"));
+			return 0;
 		}
 		case "fragment":
 		{
 			const journal = readJournal();
-			// Only runs that started before this one are earlier (a run re-recorded later still sits in its place).
-			const summary = summarizeRun(journal, prePrFindingsByPr(journal), runs().filter((e) => (e.run ?? "") < journal.id).map(runRecordOf), {
+			const summary = summarizeRun(journal, prePrFindingsByPr(journal), {
 				abandoned: values.abandoned === true || journal.abandoned === true,
 			});
 			process.stdout.write(renderRunEntry(summary, {
@@ -1020,7 +1747,7 @@ function main(argv: string[]): number
 			return state.due ? 1 : 0;
 		}
 		default:
-			console.error("usage: runs.ts concurrency|id|check-end|fragment|turn-caps|debt-hits|review-state|review-base|progress … (see the file's header)");
+			console.error("usage: runs.ts concurrency|id|check-end|evidence|fragment|turn-caps|debt-hits|review-state|review-base|progress … (see the file's header)");
 			return 2;
 	}
 }

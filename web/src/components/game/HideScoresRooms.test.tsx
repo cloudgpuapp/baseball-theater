@@ -217,7 +217,8 @@ describe("Hide Scores in the rooms (S75)", () =>
 		for (const [i, row] of hidden.entries())
 		{
 			expect(row.masked).toBe(1);
-			expect(row.text).toMatch(/ · –$/);
+			// S203's play row: the right side ends "<n> pitches · <k> outs", then one "–" for the runs and score.
+			expect(row.text).toMatch(/ outs?–$/);
 			expect(row.text).not.toMatch(/\d+–\d+/);
 			expect(shown[i]!.text).toMatch(/\d+–\d+$/);
 		}

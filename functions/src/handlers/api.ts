@@ -5,8 +5,9 @@ import type {
 } from "@bt/domain";
 import type { ClipEngagementRepository, SettingsRepository } from "@bt/ports";
 import {
-	API_VERSIONS, clipViewDay, DEFAULT_SETTINGS, entitlementsForTier, PERSON_IDS_PATTERN, PLAYER_PROFILES_MAX_IDS, playerProfileUrl, SEARCH_QUERY_MAX_LENGTH, STATS_PROVIDERS,
-	SEASON_PHASES, STANDINGS_CACHE_LIFETIME_LADDER, apiVersionOf, deprecationHeaders, isCalendarDate,
+	API_VERSIONS, CLIP_VIEW_GAME_PK_MAX, clipViewDay, DEFAULT_SETTINGS, entitlementsForTier, parsePersonIds, PLAYER_PROFILES_MAX_IDS, playerProfileUrl,
+	SEARCH_QUERY_MAX_LENGTH, STATS_PROVIDERS,
+	PITCH_TYPES_CACHE_LIFETIME_LADDER, SEASON_PHASES, STANDINGS_CACHE_LIFETIME_LADDER, apiVersionOf, deprecationHeaders, isCalendarDate,
 	isCalendarMonth, isPastFinishedGame, latestScheduleMonth, scheduleMonthAnswer, scheduleMonthVersion,
 	isPatronTier, mlbDayEndsAt, mlbToday, parseAccountSettings, parseClipViewRequest, parseSearchFilters, seasonSettling,
 	toGameSnapshotResponse, toMeResponse, toScheduleDayResponse,
@@ -35,8 +36,9 @@ import type { StandingsRead } from "../services/standings.js";
 import { getStandings, standingsNothingYet } from "../services/standings.js";
 import type { IngestDeps } from "../services/ingest.js";
 import { getOrRefreshGame, getScheduleRead } from "../services/ingest.js";
+import { readGamePitchTypes } from "../services/pitch-type-results.js";
 import {
-	edgeCacheControl, PARTIAL_PAST_DIGEST_CACHE_CONTROL, PAST_CACHE_CONTROL, PLAYER_PROFILES_CACHE_CONTROL,
+	edgeCacheControl, PARTIAL_PAST_DIGEST_CACHE_CONTROL, PAST_CACHE_CONTROL, PITCH_TYPES_PENDING_CACHE_CONTROL, PLAYER_DAILY_FIGURES_CACHE_CONTROL, PLAYER_PROFILES_CACHE_CONTROL,
 	RELEASES_CACHE_CONTROL, SCHEDULE_MONTH_VERSIONS_CACHE_CONTROL, VENUE_FIELD_CACHE_CONTROL,
 	versionedMonthCacheControl,
 } from "./cache-control.js";
@@ -71,9 +73,6 @@ export type ApiContext = {
 	 */
 	clipEngagement?: ClipEngagementRepository;
 };
-
-/** `personIds`' form, from the one pattern the OpenAPI spec publishes (S209 AC 3). */
-const PERSON_IDS = new RegExp(PERSON_IDS_PATTERN);
 
 const CORS_HEADERS = {
 	"Access-Control-Allow-Origin": "*",
@@ -703,17 +702,16 @@ export const API_ROUTER: readonly RouteEntry[] = [
 		handle: async (url, _params, ctx) =>
 		{
 			// S209 AC 3: 1 to PLAYER_PROFILES_MAX_IDS ids in PERSON_IDS_PATTERN's form (the spec's pattern); an id past
-			// PERSON_ID_MAX is never cast (the repository leaves it out, so it is "no row", not a database error).
-			const personIds = url.searchParams.get("personIds") ?? "";
-			const parts = personIds.split(",");
-			if (parts.length > PLAYER_PROFILES_MAX_IDS || !PERSON_IDS.test(personIds))
+			// PERSON_ID_MAX is dropped by parsePersonIds (S233 AC 8), so it is "no row", not a database error.
+			const personIds = parsePersonIds(url.searchParams.get("personIds") ?? "", PLAYER_PROFILES_MAX_IDS);
+			if (personIds === null)
 			{
 				return sendError(400, {
 					error: "person_ids_invalid",
 					hint: `personIds: 1 to ${PLAYER_PROFILES_MAX_IDS} comma-separated MLB person ids`,
 				});
 			}
-			const rows = await ctx.ingest.playerIds?.getMany(parts.map(Number)) ?? [];
+			const rows = await ctx.ingest.playerIds?.getMany(personIds) ?? [];
 			const response = sendJson(200, "GET /api/v1/players/profiles", {
 				players: rows.map((row) =>
 				{
@@ -763,6 +761,33 @@ export const API_ROUTER: readonly RouteEntry[] = [
 				lifetime: isPastFinishedGame(game, ctx.ingest.now?.() ?? new Date()) ? "past" : "ladder",
 				force,
 			}, game, ctx);
+		},
+	},
+	{
+		route: "GET /api/v1/games/:gamePk/pitch-types",
+		params: {
+			gamePk: /^\d+$/,
+		},
+		handle: async (_url, params, ctx) =>
+		{
+			// S230 AC 6: BT's own results by pitch type, read from what the cron stored (one row, or for an earlier season the
+			// game's players' totals); it never totals. A game BT knows nothing of, or an id past Postgres's integer range, is
+			// a 404, as the game route answers an unknown game: `CLIP_VIEW_GAME_PK_MAX` is that `integer` top, the bound every
+			// game id column has, not anything of clip views'.
+			const gamePk = Number(params.gamePk);
+			const repo = ctx.ingest.pitchTypes;
+			if (!repo || gamePk > CLIP_VIEW_GAME_PK_MAX) return notFound();
+			const now = ctx.ingest.now?.() ?? new Date();
+			const answer = await readGamePitchTypes(repo, gamePk, now);
+			if (!answer) return notFound();
+			const response = sendJson(200, "GET /api/v1/games/:gamePk/pitch-types", answer.body);
+			response.headers.set("Cache-Control", answer.lifetime === "settled" ? PLAYER_DAILY_FIGURES_CACHE_CONTROL
+				: answer.lifetime === "pending" ? PITCH_TYPES_PENDING_CACHE_CONTROL
+					: edgeCacheControl({
+						windowMode: "cache",
+						lastChangedAt: answer.lifetime.changedAt,
+					}, now, PITCH_TYPES_CACHE_LIFETIME_LADDER));
+			return response;
 		},
 	},
 	{

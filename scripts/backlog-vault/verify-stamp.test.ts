@@ -1,22 +1,24 @@
 /**
- * The finishing gate's stamp and the commit hook's skip (scripts/verify-stamp.ts, S222). Each test builds a
+ * The finishing gate's stamp and the commit hook's skip (scripts/backlog-vault/verify-stamp.ts, S222). Each test builds a
  * temporary repository; the verify.sh and hook cases copy the real scripts into it, with a fake `pnpm` on
  * PATH standing in for Turborepo, so they prove the wiring, not just the functions.
  */
 import { execFileSync, spawnSync } from "node:child_process";
 import {
-	chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync,
+	chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { pathToFileURL } from "node:url";
 import {
 	afterEach, describe, expect, it,
 } from "vitest";
 import {
 	beginGate, compareToStamp, endGate, itemOfBranch, manifestHash, readStamp, stampPath, stampSkip, STAMP_FILE, treeManifest,
-} from "../verify-stamp.ts";
+} from "./verify-stamp.ts";
 
-const SCRIPTS = join(import.meta.dirname, "..");
+const VAULT = import.meta.dirname;
+const SCRIPTS = join(VAULT, "..");
 const temps: string[] = [];
 
 afterEach(() =>
@@ -414,7 +416,15 @@ describe("S222 AC 2: the commit hook skips only on the stamped tree", () =>
 		for (const dir of ["packages/domain", "packages/mlb-api", "packages/ports", "functions", "web"]) write(root, `${dir}/package.json`, JSON.stringify({
 			name: `@t/${dir.replace("/", "-")}`,
 		}));
+		// The hook as .husky/pre-commit runs it: the entry in scripts/ and the hook it calls in the backlog
+		// tool's unit (S225), which reads turbo.json and the tooling units' manifests to pick its suites.
 		copyFileSync(join(SCRIPTS, "pre-commit-tests.ts"), join(root, "scripts", "pre-commit-tests.ts"));
+		copyFileSync(join(VAULT, "pre-commit-tests.ts"), join(root, "scripts", "backlog-vault", "pre-commit-tests.ts"));
+		write(root, "turbo.json", "{\"tasks\": {}}\n");
+		// Since S226 the hook reads the units from the workspace list (test-selection.ts, verify-plan.ts readUnits).
+		write(root, "pnpm-workspace.yaml", "packages:\n    - \"packages/*\"\n    - \"functions\"\n    - \"web\"\n    - \"scripts/backlog-vault\"\n    - \"scripts/laws\"\n    - \"tools\"\n");
+		write(root, "scripts/laws/package.json", "{\"name\": \"@t/laws\"}\n");
+		write(root, "tools/package.json", "{\"name\": \"@t/tools\"}\n");
 		write(root, ".hooks/pre-commit", "#!/bin/sh\nexec node scripts/pre-commit-tests.ts\n");
 		chmodSync(join(root, ".hooks/pre-commit"), 0o755);
 		git(root, "config", "core.hooksPath", ".hooks");
@@ -504,26 +514,33 @@ describe("compareToStamp", () =>
 });
 
 /**
- * A repository holding copies of scripts/verify.sh and scripts/verify-stamp.ts (the backlog tool linked in
- * for isOwnRecord), a stub verify-plan.ts and a fake `pnpm` that stands in for Turborepo: it exits
- * FAKE_STATUS and, given FAKE_TOUCH, appends to that file first (a file changed while the gate runs).
+ * A repository holding copies of scripts/verify.sh and scripts/backlog-vault/verify-stamp.ts, the rest of
+ * the backlog tool linked in file by file (isOwnRecord and what it imports), a stub verify-plan.ts and a
+ * fake `pnpm` that stands in for Turborepo: it exits FAKE_STATUS and, given FAKE_TOUCH, appends to that
+ * file first (a file changed while the gate runs). The stamp is a copy, not a link, because a linked
+ * module's import.meta resolves to the real file; the stub re-exports the real planner's functions, which
+ * the commit hook imports, and answers verify.sh's CLI call itself.
  */
 function verifyRepo(): string
 {
 	const root = repo();
-	mkdirSync(join(root, "scripts"), {
+	mkdirSync(join(root, "scripts", "backlog-vault"), {
 		recursive: true,
 	});
 	copyFileSync(join(SCRIPTS, "verify.sh"), join(root, "scripts", "verify.sh"));
-	copyFileSync(join(SCRIPTS, "verify-stamp.ts"), join(root, "scripts", "verify-stamp.ts"));
-	symlinkSync(join(SCRIPTS, "backlog-vault"), join(root, "scripts", "backlog-vault"));
-	write(root, "scripts/verify-plan.ts", [
+	copyFileSync(join(VAULT, "verify-stamp.ts"), join(root, "scripts", "backlog-vault", "verify-stamp.ts"));
+	for (const f of readdirSync(VAULT)) if (!["verify-stamp.ts", "verify-plan.ts", "pre-commit-tests.ts"].includes(f)) symlinkSync(join(VAULT, f), join(root, "scripts", "backlog-vault", f));
+	write(root, "scripts/backlog-vault/verify-plan.ts", [
+		`export * from ${JSON.stringify(pathToFileURL(join(VAULT, "verify-plan.ts")).href)};`,
+		"if (process.argv[1]?.endsWith(\"verify-plan.ts\"))",
+		"{",
 		"if (process.env.FAKE_PLAN_FAIL) process.exit(1);",
 		"const all = process.argv.includes(\"--all\");",
 		"console.log(all ? \"mode all\" : `mode ${process.env.FAKE_PLAN_MODE ?? \"narrow\"}`);",
 		"console.log(\"filters --filter=//\");",
 		"console.log(\"orphan 0\");",
 		"console.log(\"changed 1\");",
+		"}",
 	].join("\n"));
 	write(root, ".bin/pnpm", "#!/bin/sh\n[ -n \"$FAKE_TOUCH\" ] && echo changed >>\"$FAKE_TOUCH\"\nexit \"${FAKE_STATUS:-0}\"\n");
 	chmodSync(join(root, ".bin/pnpm"), 0o755);

@@ -6,18 +6,16 @@
  */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { PGlite } from "@electric-sql/pglite";
 import type { GameSnapshot } from "@bt/domain";
 import { applyIfNewer, projectGame } from "@bt/domain";
 import { sql } from "drizzle-orm";
 import type { SQL } from "drizzle-orm";
 import { PgDialect } from "drizzle-orm/pg-core";
-import { drizzle as drizzlePglite } from "drizzle-orm/pglite";
 import { migrate as migratePglite } from "drizzle-orm/pglite/migrator";
 import {
-	afterEach, describe, expect, it, vi,
+	describe, expect, it, vi,
 } from "vitest";
-import { MIGRATIONS_FOLDER, migratedPglite } from "../adapters/postgres/migrate.js";
+import { MIGRATIONS_FOLDER } from "../adapters/postgres/migrate.js";
 import { FixtureMlbStatsClient } from "../adapters/fixtures/mlb.js";
 import type { PostgresDb } from "../adapters/postgres/repos.js";
 import { PostgresGameProjectionRepository, upsertGame } from "../adapters/postgres/repos.js";
@@ -28,33 +26,24 @@ import {
 } from "./baseball-copy.js";
 import { DATA_CLASSIFICATION } from "./data-classification.js";
 import { FIRST_WHEN, migrationsWith } from "../test/migrations-folder.js";
+import type { ReusedPglite } from "../test/reused-pglite.js";
+import { reusedPglites } from "../test/reused-pglite.js";
 
 /**
- * Every database a test here opened, closed once it ends. This file opens one or two per test, ~60 in all, each holding
- * 100–200 MB; left open, they took a worker past 8 GB once each was loaded from the migrated-database snapshot (whose
- * copies weigh more), and CI's functions shard ran out of memory (#398).
+ * The databases this file's tests share (S223; `reusedPglites`): four, the most one test takes (the refusal test's two
+ * productions, its target and its keyless target). A test used to open one or two of its own, ~60 in all, at ~0.6 s each
+ * (a bare `new PGlite()` for an unmigrated target ~1.9 s), most of the file's time; each now takes them reset to what a
+ * new one would be, so whatever a test left in a database (rows, a column added, a trigger, a role, `SET ROLE`) is gone
+ * before the next test takes it, and no state passes from test to test. Never close one. Four open at once also keep the
+ * worker's memory down, which ~60 opened in turn once took past 8 GB until each was closed (#398).
  */
-const opened: PGlite[] = [];
+const databases = reusedPglites(4);
 
-/** Records `pglite` to be closed after the current test, and returns it. */
-function opening(pglite: PGlite): PGlite
+/** A migrated database with no rows, as a newly opened `migratedPglite` is. */
+function openDb(): Promise<ReusedPglite>
 {
-	opened.push(pglite);
-	return pglite;
+	return databases.migrated();
 }
-
-/** A fresh migrated database (`migratedPglite`) that is closed after the current test. */
-async function openDb(): ReturnType<typeof migratedPglite>
-{
-	const made = await migratedPglite();
-	opened.push(made.pglite);
-	return made;
-}
-
-afterEach(async () =>
-{
-	await Promise.all(opened.splice(0).map((pglite) => pglite.close()));
-});
 
 const PERSONAL_TABLES = Object.entries(DATA_CLASSIFICATION.postgresTables).filter(([, label]) => label.kind !== "none").map(([table]) => table);
 
@@ -214,10 +203,10 @@ function copy(source: PostgresDb, target: PostgresDb, extra: Partial<CopyDeps> =
 
 const NOW = new Date("2026-11-13T12:00:00.000Z");
 
-/** A fresh PGlite migrated from `folder`. */
+/** A database migrated from nothing from `folder`, as a fresh PGlite would be. */
 async function migratedFrom(folder: string): Promise<PostgresDb>
 {
-	const db = drizzlePglite(opening(new PGlite())) as unknown as PostgresDb;
+	const { db } = await databases.unmigrated();
 	await migratePglite(db as Parameters<typeof migratePglite>[0], {
 		migrationsFolder: folder,
 	});
@@ -269,7 +258,8 @@ describe("copyBaseballData (S117)", () =>
 		const { db: target } = await openDb();
 		await forbid(target, PERSONAL_TABLES, ["INSERT", "UPDATE", "DELETE", "TRUNCATE"]);
 		const copies = await copy(source, target);
-		expect(copies.map((entry) => entry.table)).toEqual(["schedule_days", "game_states", "schedule_months", "game_rechecks", "owed_edge_purges", "games", "extras_repair", "game_projections", "replay_artifacts", "player_ids", "player_register_files", "clip_engagement", "venue_fields"]);
+		expect(copies.map((entry) => entry.table)).toEqual(["schedule_days", "game_states", "schedule_months", "game_rechecks", "owed_edge_purges", "games", "extras_repair", "game_projections", "replay_artifacts", "player_game_facts", "player_facts_games", "player_facts_sweep", "player_game_pitch_type_facts", "game_pitch_type_totals", "player_pitch_type_results",
+			"player_pitch_type_aggregations", "player_ids", "player_register_files", "clip_engagement", "venue_fields"]);
 		expect(PERSONAL_TABLES.sort()).toEqual(["account_settings", "deletion_log", "entitlements", "identity_links", "tier_overrides", "users"]);
 		for (const table of COPIED_TABLES) expect(await dump(target, table)).toEqual(await dump(source, table));
 		for (const table of PERSONAL_TABLES) expect(await dump(target, table)).toEqual([]);
@@ -298,12 +288,12 @@ describe("copyBaseballData (S117)", () =>
 		expect(COPY_RULES.schedule_months).toBe("neverCopied");
 	});
 
-	it("S209, S105, S174, S260: the player register, field drawing, clip count and extras repair tables are skipped with a reason that names them, not only refresh checks and edge purges", async () =>
+	it("S209, S105, S174, S260, S233 AC 9: the player register, field drawing, clip count, extras repair and player facts tables are skipped with a reason that names them, not only refresh checks and edge purges", async () =>
 	{
 		const source = await production();
 		const { db: target } = await openDb();
 		const copies = await copy(source, target);
-		for (const table of ["player_ids", "player_register_files", "venue_fields", "clip_engagement", "extras_repair"])
+		for (const table of ["player_ids", "player_register_files", "venue_fields", "clip_engagement", "extras_repair", "player_game_facts", "player_facts_games", "player_facts_sweep"])
 		{
 			expect(copies.find((entry) => entry.table === table)).toMatchObject({
 				read: 0,
@@ -315,6 +305,28 @@ describe("copyBaseballData (S117)", () =>
 		expect(NEVER_COPIED_WHY).toMatch(/field drawings/);
 		expect(NEVER_COPIED_WHY).toMatch(/clip counts/);
 		expect(NEVER_COPIED_WHY).toMatch(/extras repair walk/);
+		for (const table of ["player_game_facts", "player_facts_games", "player_facts_sweep"])
+		{
+			expect(NEVER_COPIED_WHY).toContain(table);
+			expect(COPY_RULES[table]).toBe("neverCopied");
+		}
+	});
+
+	it("S230 AC 7: the results-by-pitch-type tables are never copied, with a reason that names them", async () =>
+	{
+		const source = await production();
+		const { db: target } = await openDb();
+		const copies = await copy(source, target);
+		for (const table of ["player_game_pitch_type_facts", "game_pitch_type_totals", "player_pitch_type_results", "player_pitch_type_aggregations"])
+		{
+			expect(copies.find((entry) => entry.table === table)).toMatchObject({
+				read: 0,
+				written: 0,
+				skipped: NEVER_COPIED_WHY,
+			});
+			expect(NEVER_COPIED_WHY).toContain(table);
+			expect(COPY_RULES[table]).toBe("neverCopied");
+		}
 	});
 
 	it("AC 1 personal: pages through a table larger than one batch", async () =>
@@ -366,7 +378,7 @@ describe("copyBaseballData (S117)", () =>
 		await source.execute(sql`RESET ROLE`);
 		// schedule_months (S194), game_rechecks and owed_edge_purges (S212), player_ids and player_register_files (S209), and
 		// venue_fields (S105) and clip_engagement (S174) are never copied, so they are never read.
-		expect(copies.map((entry) => entry.read)).toEqual([2, 0, 0, 0, 0, 3, 0, 0, 1, 0, 0, 0, 0]);
+		expect(copies.map((entry) => entry.read)).toEqual([2, 0, 0, 0, 0, 3, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
 		for (const table of COPIED_TABLES) expect(await dump(target, table)).toEqual(await dump(source, table));
 	});
 
@@ -377,8 +389,8 @@ describe("copyBaseballData (S117)", () =>
 		await copy(source, target);
 		const before = await Promise.all(baseballTables().map((table) => dump(target, table)));
 		const again = await copy(source, target);
-		expect(again.map((entry) => entry.written)).toEqual([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
-		expect(again.map((entry) => entry.read)).toEqual([2, 0, 0, 0, 0, 3, 0, 0, 1, 0, 0, 0, 0]);
+		expect(again.map((entry) => entry.written)).toEqual([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+		expect(again.map((entry) => entry.read)).toEqual([2, 0, 0, 0, 0, 3, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
 		expect(await Promise.all(baseballTables().map((table) => dump(target, table)))).toEqual(before);
 	});
 
@@ -852,7 +864,7 @@ describe("copyBaseballData (S117)", () =>
 	it("AC 3 ahead: an unmigrated target is migrated, from the folder the copy compares against, before anything is copied", async () =>
 	{
 		const source = await production();
-		const target = drizzlePglite(opening(new PGlite())) as unknown as PostgresDb;
+		const { db: target } = await databases.unmigrated();
 		const folders: string[] = [];
 		await copy(source, target, {
 			migrateTarget: async (folder) =>

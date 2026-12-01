@@ -38,7 +38,8 @@ export function edgeCacheControl(entity: { windowMode?: "active" | "cache";
 {
 	const changedAt = entity.lastChangedAt ? Date.parse(entity.lastChangedAt) : Number.NaN;
 	if (entity.windowMode !== "cache" || Number.isNaN(changedAt)) return "no-store";
-	// `ladder` is the standings' own (S139); everything else keeps ADR-021's default.
+	// `ladder` is the standings' own (S139) or the pitch-types route's day-capped one (S230); everything else keeps
+	// ADR-021's default.
 	const lifetimeS = cacheLifetimeMs(now.getTime() - changedAt, ladder) / 1000;
 	return `public, s-maxage=${lifetimeS}, stale-while-revalidate=${STALE_WHILE_REVALIDATE_S}`;
 }
@@ -135,3 +136,19 @@ export const PARTIAL_PAST_DIGEST_CACHE_CONTROL = `public, s-maxage=${CACHE_LIFET
  * most once a day a file, so the edge and the browser may keep any answer (a player with no row included) for a day.
  */
 export const PLAYER_PROFILES_CACHE_CONTROL = "public, max-age=86400, s-maxage=86400";
+
+/**
+ * The cache lifetime of the routes that serve BT's own daily player figures (S233 AC 8, for S230's, S234's and S237's
+ * routes): the same day-long value as {@link PLAYER_PROFILES_CACHE_CONTROL}, held once, under its own name because those
+ * figures change at most once a day (the daily batch over the player facts) for reasons of their own, not the profiles'.
+ */
+export const PLAYER_DAILY_FIGURES_CACHE_CONTROL = PLAYER_PROFILES_CACHE_CONTROL;
+
+/**
+ * A pitch-types answer that may change soon (S230 AC 6: a game dated today, a row whose game moved or whose game's facts
+ * are newer than it, or whose game isn't extracted yet, or `unavailable` for a game that may yet get a row): kept no longer than the edge floor
+ * `CACHE_LIFETIME_FLOOR_MS`, by the browser and the edge alike, with no stale window, so a row the cron writes shows
+ * within that floor. An answer that can't change gets {@link PLAYER_DAILY_FIGURES_CACHE_CONTROL}, and a row a pass may
+ * still rewrite {@link edgeCacheControl} with `PITCH_TYPES_CACHE_LIFETIME_LADDER`.
+ */
+export const PITCH_TYPES_PENDING_CACHE_CONTROL = `public, max-age=${CACHE_LIFETIME_FLOOR_MS / 1000}, s-maxage=${CACHE_LIFETIME_FLOOR_MS / 1000}`;
