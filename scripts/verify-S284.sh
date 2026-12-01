@@ -129,9 +129,12 @@ else
 	done
 	hasre "$rules" 'About, Support & Community, Changelog,? and Your Data' || bad 2 "## Rules does not list More's links in order (About, Support & Community, Changelog and Your Data)"
 	interp=$(section "$A" Interpretation)
-	for w in A13 A18 'Your Data' always copyrightYear 'AC 1(c)' More; do
+	for w in A13 A18 'Your Data' always copyrightYear 'AC 1(c)'; do
 		has "$interp" "$w" || bad 2 "## Interpretation does not label the reading about $w"
 	done
+	# AC 2: where More sits relative to the foot is drawn for ratification, so it is a labelled reading of its
+	# own; "More" alone appears in the other readings too.
+	hasre "$interp" "^- \*\*More's place:\*\*" || bad 2 "## Interpretation has no labelled reading of More's place (- **More's place:** …)"
 	has "$interp" '"as drafted"' || bad 2 "## Interpretation does not quote the owner's \"as drafted\" for Your Data signed out"
 	if ! hasre "$body" '^Go-ahead:[[:space:]]*".+"'; then
 		hasre "$(head -5 "$A")" '[Tt]his amendment is a draft' || bad 2 "$A is not ratified and its opening lines do not say 'This amendment is a draft'"
@@ -204,7 +207,8 @@ else
 		bad 6 "no Go-ahead words to find in FEATURES' Site footer row"
 	fi
 	hasre "$footer" "A$n[^|]*20[0-9]{2}-[0-9]{2}-[0-9]{2}|20[0-9]{2}-[0-9]{2}-[0-9]{2}[^|]*A$n" || bad 6 "FEATURES' Site footer row does not date A$n's ratification"
-	has "$footer" 'More' && hasre "$footer" '(menu|sidebar|rail)' || bad 6 "FEATURES' Site footer row does not say the links are in the menu's More list and foot"
+	# After the A<N> mention, so the row's older words (which already say More, menu and sidebar) can't pass it.
+	hasre "$footer" "A$n[^|]*More[^|]*(menu|sidebar|rail)" || bad 6 "FEATURES' Site footer row does not say, after naming A$n, that the links are in the menu's More list and foot"
 	hasre "$update" '[Vv]ersion link' || bad 6 "FEATURES' Update / change log UX row does not name the version link as the pointer's target"
 fi
 
