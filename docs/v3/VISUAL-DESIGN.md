@@ -314,7 +314,7 @@ The slot is the same hole; contents swap. Do not invent a second row species for
 Design the **mobile** game first: ← back top bar + room switcher + one room. **Medium** is the same rooms with more parallel modules. **Desktop** is medium plus the nav rail.
 
 - **← back** is a control on the top bar. It returns to that day’s scoreboard (or dismisses this view), not a generic home.
-- **Top bar** (the whole game header): ← back · both teams as abbreviations · live indicator while in progress · date. **The score never goes in the header**, there is no team/score header module, and the top bar shows no other status ([owner decision](./visual/game-shell/DESIGN.md)). Live shows the score in its status block; Plays and Box in the linescore; Videos and Recap show no score.
+- **Top bar** (the whole game header): ← back · both teams as abbreviations · live indicator while in progress · date. **The score never goes in the header**, there is no team/score header module, and the top bar shows no other status ([owner decision](./visual/game-shell/DESIGN.md)). Live shows the score in its status block; Plays and Box in the linescore; Videos and Recap show no score. On phone and tablet the app's top bar (menu button, wordmark, account) always sits above it, so the menu is always one tap away ([shell-scoreboard A20](./visual/shell-scoreboard/amendments/A20.md), ratified 2026-12-01); desktop has the rail.
 - Room switcher in the URL when the game is the main route (`/game/:gamePk/:tab`). Another host may keep room state locally or still sync the URL — **open** (§9). The chrome follows **pairing**, not the route.
 
 **Mobile room chrome:** scrollable **top tabs** under the top bar, for every `mobile` game. No bottom bar ([decided](./visual/game-shell/DESIGN.md)).
