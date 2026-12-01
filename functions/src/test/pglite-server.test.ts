@@ -1,18 +1,19 @@
 /**
  * B850 (#850): the workerd tests' Postgres (`pglite-server.ts`) runs one connection's
- * extended-protocol query whole. These check {@link keepQueriesWhole} in Node: the flag the
- * socket server's queue reads stays up from Parse to Sync, and a connection dropped mid-query
- * neither stalls the next one nor leaves it the dropped one's half-finished query. The two
- * connections interleaved inside workerd are `worker.workerd.test.ts`'s B850 test.
+ * extended-protocol query whole. These check {@link keepQueriesWhole} and {@link serveTestPglite}
+ * in Node: the flag the socket server's queue reads stays up from Parse to Sync, a connection
+ * dropped mid-query never stalls the next one (even when it drops while its first message is still
+ * running), and nothing runs into a pglite-socket upgrade unnoticed. The two connections
+ * interleaved inside workerd are `worker.workerd.test.ts`'s B850 test.
  */
 import { connect } from "node:net";
+import type { Socket } from "node:net";
 import { PGlite } from "@electric-sql/pglite";
-import { PGLiteSocketServer } from "@electric-sql/pglite-socket";
 import pg from "pg";
 import {
 	afterEach, describe, expect, it,
 } from "vitest";
-import { keepQueriesWhole } from "./pglite-server.js";
+import { keepQueriesWhole, serveTestPglite } from "./pglite-server.js";
 
 /** One frontend message: type letter, length (itself included), body. */
 function frame(type: string, body: number[] = []): Uint8Array
@@ -29,7 +30,11 @@ const cstring = (text: string): number[] => [...new TextEncoder().encode(`${text
 
 const parse = (sql: string) => frame("P", [...cstring(""), ...cstring(sql), 0, 0]);
 const bind = () => frame("B", [...cstring(""), ...cstring(""), 0, 0, 0, 0, 0, 0]);
+const execute = () => frame("E", [...cstring(""), 0, 0, 0, 0]);
 const sync = () => frame("S");
+const query = (sql: string) => frame("Q", cstring(sql));
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** Runs one frontend message through `db` as the socket server's queue does, returning the reply's message types. */
 async function run(db: PGlite, message: Uint8Array): Promise<string>
@@ -44,7 +49,69 @@ async function run(db: PGlite, message: Uint8Array): Promise<string>
 	return reply;
 }
 
-const open: { close(): Promise<unknown> }[] = [];
+/** Closed after each test, last opened first (sockets, then clients, the server, the PGlite). */
+const open: { close(): Promise<unknown> | void }[] = [];
+
+/** A bare wire-protocol connection: started up (trust auth), its backend messages' types collected in order. */
+interface RawConnection
+{
+	socket: Socket;
+	send(...messages: Uint8Array[]): void;
+	/** Resolves once a message of `type` arrives after the last one this returned for. */
+	next(type: string): Promise<void>;
+}
+
+function rawConnection(port: number): RawConnection
+{
+	const socket = connect({
+		host: "127.0.0.1",
+		port,
+	});
+	open.push({
+		close: () => void socket.destroy(),
+	});
+	socket.on("error", () => undefined);
+	let buffered = new Uint8Array(0);
+	const types: string[] = [];
+	let seen = 0;
+	let arrived = () => undefined as void;
+	socket.on("data", (chunk: Uint8Array) =>
+	{
+		buffered = new Uint8Array([...buffered, ...chunk]);
+		while (buffered.length >= 5 && buffered.length >= 1 + new DataView(buffered.buffer).getInt32(1))
+		{
+			types.push(String.fromCharCode(buffered[0]!));
+			buffered = buffered.slice(1 + new DataView(buffered.buffer).getInt32(1));
+		}
+		arrived();
+	});
+	const params = [...cstring("user"), ...cstring("postgres"), ...cstring("database"), ...cstring("postgres"), 0];
+	const startup = new Uint8Array(8 + params.length);
+	new DataView(startup.buffer).setInt32(0, startup.length);
+	new DataView(startup.buffer).setInt32(4, 196608);
+	startup.set(params, 8);
+	socket.write(startup);
+	return {
+		socket,
+		send: (...messages) => void socket.write(new Uint8Array(messages.flatMap((message) => [...message]))),
+		next: async (type) =>
+		{
+			for (;;)
+			{
+				const at = types.indexOf(type, seen);
+				if (at >= 0)
+				{
+					seen = at + 1;
+					return;
+				}
+				await new Promise<void>((resolve) =>
+				{
+					arrived = resolve;
+				});
+			}
+		},
+	};
+}
 
 afterEach(async () =>
 {
@@ -57,7 +124,7 @@ describe("keepQueriesWhole (B850)", () =>
 	{
 		const pglite = await PGlite.create();
 		open.push(pglite);
-		const db = keepQueriesWhole(pglite);
+		const { db } = keepQueriesWhole(pglite);
 		expect(db.isInTransaction()).toBe(false);
 		expect(await run(db, parse("select 1"))).toBe("1");
 		expect(db.isInTransaction()).toBe(true);
@@ -71,11 +138,11 @@ describe("keepQueriesWhole (B850)", () =>
 		}]);
 	});
 
-	it("ends a dropped connection's open query when the server rolls back for it, so the next query runs (#850)", async () =>
+	it("ends an open query when `exec('ROLLBACK')` is called, as the server does for a dropped connection, so the next query runs (#850)", async () =>
 	{
 		const pglite = await PGlite.create();
 		open.push(pglite);
-		const db = keepQueriesWhole(pglite);
+		const { db } = keepQueriesWhole(pglite);
 		// A connection that parsed and bound, then hung up: the server's queue would wait for it
 		// for good while the flag stayed up, so the ROLLBACK the server sends for it must drop it.
 		expect(await run(db, parse("select 1"))).toBe("1");
@@ -88,47 +155,24 @@ describe("keepQueriesWhole (B850)", () =>
 		}]);
 	});
 
-	it("serves the next connection when one closes in the middle of its query (#850)", async () =>
+	it("smoke: serves the next connection after one hangs up after BindComplete (#850)", async () =>
 	{
 		const pglite = await PGlite.create();
 		open.push(pglite);
-		const server = new PGLiteSocketServer({
-			db: keepQueriesWhole(pglite),
-			host: "127.0.0.1",
+		const server = await serveTestPglite(pglite, {
 			port: 0,
 			maxConnections: 4,
 		});
-		await server.start();
 		open.push({
 			close: () => server.stop(),
 		});
-		const port = Number(server.getServerConn().split(":").at(-1));
+		const dropped = rawConnection(server.port);
+		await dropped.next("Z");
+		dropped.send(parse("select 1"), bind(), frame("H"));
+		await dropped.next("2");
+		dropped.socket.destroy();
 
-		// A bare connection starts up, parses and binds, waits for BindComplete, then hangs up.
-		const dropped = connect({
-			host: "127.0.0.1",
-			port,
-		});
-		let received = new Uint8Array(0);
-		const bound = new Promise<void>((resolve) =>
-		{
-			dropped.on("data", (chunk: Uint8Array) =>
-			{
-				received = new Uint8Array([...received, ...chunk]);
-				if (received.at(-5) === "2".charCodeAt(0)) resolve(); // BindComplete is the last message so far
-			});
-		});
-		const params = cstring("user").concat(cstring("postgres"), cstring("database"), cstring("postgres"), [0]);
-		const startup = new Uint8Array(8 + params.length);
-		new DataView(startup.buffer).setInt32(0, startup.length);
-		new DataView(startup.buffer).setInt32(4, 196608);
-		startup.set(params, 8);
-		dropped.write(startup);
-		dropped.write(new Uint8Array([...parse("select 1"), ...bind(), ...frame("H")]));
-		await bound;
-		dropped.destroy();
-
-		const client = new pg.Client(`postgres://postgres:postgres@127.0.0.1:${port}/postgres`);
+		const client = new pg.Client(`postgres://postgres:postgres@127.0.0.1:${server.port}/postgres`);
 		await client.connect();
 		open.push({
 			close: () => client.end(),
@@ -136,5 +180,58 @@ describe("keepQueriesWhole (B850)", () =>
 		expect((await client.query<{ n: number }>("select 4 as n")).rows).toEqual([{
 			n: 4,
 		}]);
+	});
+
+	it("serves a waiting connection after one drops while its first message still runs (#850)", async () =>
+	{
+		const pglite = await PGlite.create();
+		open.push(pglite);
+		const server = await serveTestPglite(pglite, {
+			port: 0,
+			maxConnections: 4,
+			idleMs: 200,
+		});
+		open.push({
+			close: () => server.stop(),
+		});
+		const dropped = rawConnection(server.port);
+		await dropped.next("Z");
+		// Another connection's message runs last, so the server won't roll back for the dropped one.
+		const client = new pg.Client(`postgres://postgres:postgres@127.0.0.1:${server.port}/postgres`);
+		await client.connect();
+		open.push({
+			close: () => client.end(),
+		});
+		await client.query("select 1");
+
+		// Hold PGlite so the dropped connection's Parse is taken off the queue but can't run yet,
+		// then hang up while it waits: it finishes after the connection is gone, flag up.
+		let release = () => undefined as void;
+		const held = pglite.runExclusive(() => new Promise<void>((resolve) =>
+		{
+			release = resolve;
+		}));
+		try
+		{
+			dropped.send(parse("select 1"), bind(), execute(), sync());
+			await sleep(100);
+			dropped.socket.destroy();
+			await sleep(50);
+		}
+		finally
+		{
+			release();
+			await held;
+		}
+
+		const waiting = rawConnection(server.port);
+		const served = (async () =>
+		{
+			await waiting.next("Z");
+			waiting.send(query("select 2"));
+			await waiting.next("Z");
+			return "served";
+		})();
+		expect(await Promise.race([served, sleep(3000).then(() => "still waiting")])).toBe("served");
 	});
 });

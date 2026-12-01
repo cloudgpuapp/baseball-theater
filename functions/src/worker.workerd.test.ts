@@ -247,24 +247,37 @@ describe("the test Postgres serves several connections (B850)", () =>
 	{
 		const port = inject("pglitePort");
 		const first = await WireConnection.open(port);
-		const second = await WireConnection.open(port);
-		// The first connection parses and binds the unnamed portal, then waits, as a driver does
-		// between Flush and the rest of its query (S114 AC 7 lost its portal in this gap).
-		await first.send(first.message("P", "", "select 1", [0, 0]), first.message("B", "", "", [0, 0, 0, 0, 0, 0]), first.message("H"));
-		expect((await first.readUntil("2")).map((message) => message.type)).toEqual(["1", "2"]);
-		// The second connection's query must wait for the first one's Sync: run in the gap, it
-		// drops the unnamed portal and the first connection's Describe fails with 34000.
-		await second.send(second.message("Q", "select 2"));
-		const secondReply = second.readUntil("Z");
-		await Promise.race([secondReply, new Promise((resolve) => setTimeout(resolve, 300))]);
-		await first.send(first.message("D", [0x50], ""), first.message("E", "", [0, 0, 0, 0]), first.message("S"));
-		const firstReply = await first.readUntil("Z");
-		expect(errorCodes(firstReply)).toEqual([]);
-		// ParameterStatus ("S") may come at any time, so only the query's own replies are compared.
-		expect(firstReply.map((message) => message.type).filter((type) => type !== "S")).toEqual(["T", "D", "C", "Z"]);
-		expect(errorCodes(await secondReply)).toEqual([]);
-		await first.close();
-		await second.close();
+		// Closed whatever the outcome, so a failed run leaves no query open for the next test.
+		try
+		{
+			const second = await WireConnection.open(port);
+			try
+			{
+				// The first connection parses and binds the unnamed portal, then waits, as a driver does
+				// between Flush and the rest of its query (S114 AC 7 lost its portal in this gap).
+				await first.send(first.message("P", "", "select 1", [0, 0]), first.message("B", "", "", [0, 0, 0, 0, 0, 0]), first.message("H"));
+				expect((await first.readUntil("2")).map((message) => message.type)).toEqual(["1", "2"]);
+				// The second connection's query must wait for the first one's Sync: run in the gap, it
+				// drops the unnamed portal and the first connection's Describe fails with 34000.
+				await second.send(second.message("Q", "select 2"));
+				const secondReply = second.readUntil("Z");
+				await Promise.race([secondReply, new Promise((resolve) => setTimeout(resolve, 300))]);
+				await first.send(first.message("D", [0x50], ""), first.message("E", "", [0, 0, 0, 0]), first.message("S"));
+				const firstReply = await first.readUntil("Z");
+				expect(errorCodes(firstReply)).toEqual([]);
+				// ParameterStatus ("S") may come at any time, so only the query's own replies are compared.
+				expect(firstReply.map((message) => message.type).filter((type) => type !== "S")).toEqual(["T", "D", "C", "Z"]);
+				expect(errorCodes(await secondReply)).toEqual([]);
+			}
+			finally
+			{
+				await second.close();
+			}
+		}
+		finally
+		{
+			await first.close();
+		}
 	});
 });
 
