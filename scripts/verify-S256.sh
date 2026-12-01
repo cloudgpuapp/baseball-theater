@@ -18,17 +18,17 @@ source "$(dirname "$0")/lib/checks.sh"
 check 1 "AC 1: SUPPORT-MODEL.md opens with an inventory table naming every Entitlements flag (with the files that read it, the grep command and the commit it ran on), S215's override, S209, S190, S91, S92, S178-S182, the AI game companion row and push notifications, and the pnpm backlog:search used; S184 is not a row"
 check 2 "AC 2: Model A: no perks, Model B: one membership and Model C: tiers each have their own ### section in which Perks, Legal exposure, Entitlement code, Gated stories and Former backers each carry non-empty text; the document states the note's points and says it is research, not legal advice"
 check 3 "AC 3: a Candidate perks table (AI companion, next-pitch odds, push, supporter badge or credit, early access) gives for each: BT's own work in the note's sense, built from MLB's data (the agent's observation), running cost a month at a stated number of supporters (S176's \$100 cap, estimates marked), the owner's compute rule and FEATURES' 'power, not a paywall' principle; it says where the line falls and why the raw feed, MLB's clips and Savant's values are excluded"
-check 4 "AC 4: SUPPORT-MODEL.md ends with a Recommendation and a Question for the owner (recommended choice first) before its last section; the story's **Owner answer (support model):** line quotes the owner's answer, *\"One membership\"* (2026-11-29), and the document, FEATURES' Free vs paid and Modern membership rows and its Tiers section quote it word for word"
-check 5 "AC 5: SUPPORT-MODEL.md's last section, What follows, lists S91, S92, S178, S179, S180, S181, S182, S190 and S259 and how each changes, and lists S209's and S215's changes as new stories; S256 records no other item's text"
+check 4 "AC 4: SUPPORT-MODEL.md ends with a Recommendation and a Question for the owner (recommended choice first) before its last section; the story's **Owner answer (support model):** line quotes the owner's answer, *\"One membership\"* (2026-11-29), and the document, FEATURES' Free vs paid, Modern membership and Patreon login + tier gates rows, its Tiers section, its Modern membership (G3) User-visible and Entitlements bullets and INTENT's Free vs patron entitlements row quote it word for word (INTENT's no longer calls it open); the story's **Owner answer (tip):** line quotes the owner's 2026-12-01 superfan answer, which the document and FEATURES' Free vs paid row quote too"
+check 5 "AC 5: SUPPORT-MODEL.md's last section, What follows, lists S91, S92, S178, S179, S180, S181, S182, S190 and S259 and how each changes, says the AI stories document the superfan upgrade's AI credits (the owner's 2026-12-01 answer), and lists S209's and S215's changes as new stories; S256 records no other item's text"
 check 6 "AC 6: PAYMENTS-RESEARCH.md compares Patreon (the baseline), Stripe Billing with Stripe Tax, Paddle, Polar and Stripe Managed Payments, says what Link is and what became of Lemon Squeezy, and says it is research, not financial, tax or legal advice"
 check 7 "AC 7: the fee table's first row is Patreon; every candidate has a US-card and an EU-card row with a one-off \$3/\$5/\$10, monthly \$3/\$5/\$10 and annual column, each row citing an https source and a YYYY-MM-DD read date; the story's **Owner answer (Patreon plan):** line quotes the owner's answer, *\"Assume it's pro\"* (2026-11-29), the document quotes it, and the table marks Pro, the plan it names, and no other as BT's"
 check 8 "AC 8: a ## Tax section gives each candidate's seller of record, US sales tax, EU VAT and what BT does, names the One-Stop Shop and cites the European Commission's own page with a read date"
 check 9 "AC 9: a ## Running it section gives each candidate's support types, refunds and disputes, payouts, customer portal, Workers fit, webhooks, event order (ADR-022), test mode and personal data (ADR-028), each non-empty"
-check 10 "AC 10: a ## By support model section says which candidates fit Model A, B and C and quotes the owner's support-model answer, *\"One membership\"*, beside Model B"
-check 11 "AC 11: PAYMENTS-RESEARCH.md ends with a Recommendation and a Question for the owner (recommended choice first); the story's **Owner answer (provider):** line quotes the owner, and the document and FEATURES' Payments / pledges row carry that answer word for word"
-check 12 "AC 12: ARCHITECTURE.md has a dated proposed amendment to ADR-019 citing S256, naming ADR-004, the provider chosen, the merchant of record, entitlements and S259, quoting the provider answer, and not marked accepted"
+check 10 "AC 10: a ## By support model section says which candidates fit Model A, B and C, quotes the owner's support-model answer, *\"One membership\"*, beside Model B, and quotes the owner's 2026-12-01 superfan answer that replaced the tip"
+check 11 "AC 11: PAYMENTS-RESEARCH.md ends with a Recommendation and a Question for the owner (recommended choice first); the story's **Owner answer (provider):** line quotes the owner's answer, *\"Mmk, then yes, go with Polar\"* (2026-12-01), and the document and FEATURES' Payments / pledges row quote it word for word"
+check 12 "AC 12: ARCHITECTURE.md has a dated proposed amendment to ADR-019 citing S256, naming ADR-004, Polar (the provider chosen), the merchant of record, entitlements and S259, quoting the provider answer, and not marked accepted"
 check 13 "AC 13: S256's Status is done: its snapshot records done"
-check 14 "S256 changed no file outside its fence (plus creating scripts/verify-S256.sh and its own records), and nothing under scripts/ or test/ but its grader, counting its checkpoint commits merged through #744"
+check 14 "S256 changed no file outside its fence (plus creating scripts/verify-S256.sh and its own records; in INTENT.md only AC 4's Free vs patron entitlements row), and nothing under scripts/ or test/ but its grader, counting its checkpoint commits merged through #744"
 
 # The commit S256's own changes start from: `git merge-base origin/stage HEAD` when the story resumed on
 # 2026-11-29 for the owner's answers. Its two checkpoint commits merged into `stage` through #744 and sit
@@ -38,14 +38,20 @@ check 14 "S256 changed no file outside its fence (plus creating scripts/verify-S
 BASE=5faade72c2e7d304d623538e1b90648927dbfefe
 CHECKPOINTS=(7812b517 256c9a4f)
 
-# The owner's answers, pinned word for word once given (AC 4 and AC 7; a grader may change until its
-# story ships, CLAUDE.md). Both were asked in chat on 2026-11-29; the story's own answer lines record how.
+# The owner's answers, pinned word for word once given (AC 4, AC 7 and AC 11; a grader may change until
+# its story ships, CLAUDE.md). The first two were asked in chat on 2026-11-29, the provider in chat on
+# 2026-12-01; the story's own answer lines record how. TIP_ANSWER is the owner's 2026-12-01 answer, in the
+# question dialog, to what replaces Model B's optional tip, which Polar's acceptable-use policy bans: its
+# first sentence, up to where it turns to the Discord work the coordinator records as stories of their own.
 SM_ANSWER="One membership"
 PLAN_ANSWER="Assume it's pro"
+PV_ANSWER="Mmk, then yes, go with Polar"
+TIP_ANSWER="Ditch the pure tip, but add a superfan upgrade which grants access to the Baseball Theater superfan Discord (and will grant AI credits if/when they exist - this should be documented with any related stories as well)"
 
 SM=docs/v3/SUPPORT-MODEL.md
 PR=docs/v3/PAYMENTS-RESEARCH.md
 FEATURES=docs/v3/FEATURES.md
+INTENT=docs/v3/INTENT.md
 ARCH=docs/v3/ARCHITECTURE.md
 TYPES=packages/domain/src/types.ts
 
@@ -208,6 +214,19 @@ else
 	grep -qF "*\"$SM_ANSWER\"*" <<<"$(grep -E '^\| \*\*Free vs paid\*\* \|' "$FEATURES")" || bad 4 "FEATURES' Free vs paid row does not quote the owner's answer '$SM_ANSWER'"
 	grep -qF "*\"$SM_ANSWER\"*" <<<"$(grep -E '^\| \*\*Modern membership\*\* \|' "$FEATURES")" || bad 4 "FEATURES' Modern membership row does not quote the owner's answer '$SM_ANSWER'"
 	grep -qF "*\"$SM_ANSWER\"*" <<<"$(awk '/^### Tiers/{f=1;next} /^##/{f=0} f' "$FEATURES")" || bad 4 "FEATURES' Tiers section does not quote the owner's answer '$SM_ANSWER'"
+	grep -qF "*\"$SM_ANSWER\"*" <<<"$(grep -E '^\| Patreon login \+ tier gates \|' "$FEATURES")" || bad 4 "FEATURES' Patreon login + tier gates row does not quote the owner's answer '$SM_ANSWER'"
+	# The Modern membership (G3) theme detail's bullets, found by heading and label, not by line.
+	g3="$(awk '/^#### Modern membership \(G3\)/{f=1;next} /^#{2,4} /{f=0} f' "$FEATURES")"
+	for b in "User-visible" "Entitlements"; do
+		grep -qF "*\"$SM_ANSWER\"*" <<<"$(grep -F -- "- **$b:**" <<<"$g3")" || bad 4 "FEATURES' Modern membership (G3) $b bullet does not quote the owner's answer '$SM_ANSWER'"
+	done
+	irow="$(grep -E '^\| Free vs patron entitlements \|' "$INTENT")"
+	grep -qF "*\"$SM_ANSWER\"*" <<<"$irow" || bad 4 "INTENT's Free vs patron entitlements row does not quote the owner's answer '$SM_ANSWER'"
+	grep -qiF "for their support is open" <<<"$irow" && bad 4 "INTENT's Free vs patron entitlements row still calls the support model open"
+	tip_ans="$(answer_of "tip")"
+	[ "$tip_ans" = "$TIP_ANSWER" ] || bad 4 "the story's **Owner answer (tip):** line does not quote the owner's superfan answer (got '$(cut -c1-60 <<<"$tip_ans")')"
+	grep -qF "*\"$TIP_ANSWER\"*" "$SM" || bad 4 "$SM does not quote the owner's superfan answer"
+	grep -qF "*\"$TIP_ANSWER\"*" <<<"$(grep -E '^\| \*\*Free vs paid\*\* \|' "$FEATURES")" || bad 4 "FEATURES' Free vs paid row does not quote the owner's superfan answer"
 
 	# --- Check 5: AC 5: what follows ---
 	last="$(tail -1 <<<"$titles")"
@@ -219,6 +238,8 @@ else
 	for s in S209 S215; do
 		grep -qiF "new story" <<<"$(grep -E "(^|[^0-9])$s([^0-9]|$)" <<<"$wf")" || bad 5 "'## What follows' does not list $s's change as a new story"
 	done
+	# The owner asked that the superfan upgrade's AI credits be "documented with any related stories".
+	grep -qE '(^|[^0-9])S17[68]([^0-9]|$)' <<<"$(grep -iF "AI credits" <<<"$wf")" || bad 5 "'## What follows' does not say the AI stories (S176, S178) document the superfan upgrade's AI credits"
 fi
 
 {
@@ -321,6 +342,7 @@ else
 	done
 	grep -qF "*\"$SM_ANSWER\"*" <<<"$bm" || bad 10 "'## By support model' does not quote the owner's support-model answer '$SM_ANSWER'"
 	grep -qF "Model B" <<<"$(grep -F "*\"$SM_ANSWER\"*" <<<"$bm")" || bad 10 "'## By support model' does not say the owner chose Model B beside the quoted answer"
+	grep -qF "*\"$TIP_ANSWER\"*" <<<"$bm" || bad 10 "'## By support model' does not quote the owner's superfan answer"
 
 	# --- Check 11: AC 11: the provider question and answer ---
 	pt="$(h2_titles "$PR")"
@@ -329,12 +351,9 @@ else
 		bad 11 "$PR does not end with Recommendation, then Question for the owner"
 	grep -qF '(Recommended)' <<<"$(grep -m1 -E '^[0-9]+\. |^- ' <<<"$(h2 "$PR" "Question for the owner")")" || bad 11 "the provider question's first choice is not the recommended one"
 	pv_ans="$(answer_of "provider")"
-	if [ -z "$pv_ans" ]; then
-		bad 11 "the story has no quoted **Owner answer (provider):** line (parked for the owner's answer)"
-	else
-		grep -qF "$pv_ans" "$PR" || bad 11 "$PR does not quote the owner's provider answer"
-		grep -qF "$pv_ans" <<<"$(grep -E '^\| \*\*Payments / pledges\*\* \|' "$FEATURES")" || bad 11 "FEATURES' Payments / pledges row does not carry the owner's provider answer"
-	fi
+	[ "$pv_ans" = "$PV_ANSWER" ] || bad 11 "the story's **Owner answer (provider):** line does not quote the owner's answer '$PV_ANSWER' (got '$pv_ans')"
+	grep -qF "*\"$PV_ANSWER\"*" "$PR" || bad 11 "$PR does not quote the owner's provider answer '$PV_ANSWER'"
+	grep -qF "*\"$PV_ANSWER\"*" <<<"$(grep -E '^\| \*\*Payments / pledges\*\* \|' "$FEATURES")" || bad 11 "FEATURES' Payments / pledges row does not quote the owner's provider answer '$PV_ANSWER'"
 fi
 
 # --- Check 12: AC 12: a proposed amendment ---
@@ -350,26 +369,29 @@ else
 	# (such as "#### Status" under a "###" amendment) stays in the body.
 	lvl="$(grep -oE '^#+' <<<"$htxt")"
 	body="$(awk -v s="$ln" -v l="${#lvl}" 'NR>s && match($0, /^#+ /) && RLENGTH - 1 <= l {exit} NR>s' "$ARCH")"
-	for w in S256 ADR-004 "merchant of record" "entitlements" S259; do
+	for w in S256 ADR-004 Polar "merchant of record" "entitlements" S259; do
 		grep -qiF "$w" <<<"$body" || bad 12 "the amendment does not name $w"
 	done
 	grep -qiE '\*\*Status:\*\* *proposed' <<<"$body" || bad 12 "the amendment has no '**Status:** proposed' line"
 	grep -qiE '\*\*Status:\*\* *accepted' <<<"$body" && bad 12 "the amendment is marked accepted"
-	pv_ans="$(answer_of "provider")"
-	[ -n "$pv_ans" ] && grep -qF "$pv_ans" <<<"$body" || bad 12 "the amendment does not quote the owner's provider answer"
+	grep -qF "*\"$PV_ANSWER\"*" <<<"$body" || bad 12 "the amendment does not quote the owner's provider answer '$PV_ANSWER'"
 fi
 
 # --- Check 13: AC 13: Status done ---
 [ "$(story_snapshot_status S256)" = "done" ] || bad 13 "S256's snapshot does not record Status done"
 
 # --- Check 14: fence ---
-fence='^(docs/v3/SUPPORT-MODEL\.md$|docs/v3/PAYMENTS-RESEARCH\.md$|docs/v3/ARCHITECTURE\.md$|docs/v3/FEATURES\.md$|docs/v3/backlog/|docs/v3/audit/|changelog\.d/S256\.md$|scripts/verify-S256\.sh$)'
+fence='^(docs/v3/SUPPORT-MODEL\.md$|docs/v3/PAYMENTS-RESEARCH\.md$|docs/v3/ARCHITECTURE\.md$|docs/v3/FEATURES\.md$|docs/v3/INTENT\.md$|docs/v3/backlog/|docs/v3/audit/|changelog\.d/S256\.md$|scripts/verify-S256\.sh$)'
 while IFS= read -r f; do
 	[ -z "$f" ] && continue
 	grep -qE "$fence" <<<"$f" || bad 14 "outside the fence: $f"
 done <"$TMP/changed"
 own_added="$(git diff-tree --no-commit-id --name-only -r --diff-filter=A "${CHECKPOINTS[0]}" -- scripts/verify-S256.sh)"
 [ -n "$own_added" ] || [ -n "$(git ls-files --others --exclude-standard -- scripts/verify-S256.sh)" ] || bad 14 "scripts/verify-S256.sh was not created by S256"
+# INTENT.md is inside the fence for AC 4's row alone: every line S256's own commits add or remove there is
+# that row.
+intent_lines="$(story_own_diff S256 "$BASE" -U0 -- "$INTENT" 2>/dev/null | grep -E '^[-+]' | grep -vE '^(\+\+\+|---) ')"
+[ -n "$intent_lines" ] && grep -vqE '^[-+]\| Free vs patron entitlements \|' <<<"$intent_lines" && bad 14 "S256 changed a line of $INTENT other than AC 4's Free vs patron entitlements row"
 stray="$(grep -E '^(scripts|test)/' "$TMP/changed" | grep -vxF 'scripts/verify-S256.sh')"
 [ -n "$stray" ] && bad 14 "S256 changed a file under scripts/ or test/: $(head -1 <<<"$stray")"
 

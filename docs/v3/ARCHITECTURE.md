@@ -579,7 +579,7 @@ Use short ADRs in-place. Status: `Proposed` → `Accepted` → `Superseded`.
 
 ### ADR-004 — Identity & patronage (accepted)
 
-**Amended 2026-10-18 by [ADR-019](#adr-019--identity-logto-behind-identity-ports-accepted-2026-10-18):** **Logto** replaces Firebase Auth; **no passkeys at launch** (email sign-in only); BT owns the user ID and issues its own session; Patreon refresh tokens are stored encrypted in Postgres (not Secret Manager). Patreon-as-linked-account, payments, and entitlements below are unchanged.
+**Amended 2026-10-18 by [ADR-019](#adr-019--identity-logto-behind-identity-ports-accepted-2026-10-18):** **Logto** replaces Firebase Auth; **no passkeys at launch** (email sign-in only); BT owns the user ID and issues its own session; Patreon refresh tokens are stored encrypted in Postgres (not Secret Manager). Patreon-as-linked-account, payments, and entitlements below are unchanged. A [proposed amendment to ADR-019](#proposed-amendment-to-adr-019-2026-12-01-s256-supporters-payments-move-from-patreon-to-polar) (2026-12-01, S256), not accepted, would move payments to Polar and retire v2's tiers.
 
 **Decision:**
 
@@ -1161,6 +1161,23 @@ The full path is: TS route table → JSON Schema → OpenAPI → generated TS cl
 **Email sign-in (owner, 2026-10-18):** *"Code if I have to choose, both if possible in a single email"* — a one-time code, plus a link in the same email if Logto supports it.
 
 **Still open:** whether Logto can send code and link in one email (verify when the sign-in design story is sliced); Patreon-link UX inside Logto's flow vs BT's settings page.
+
+#### Proposed amendment to ADR-019 (2026-12-01, S256): supporters' payments move from Patreon to Polar
+
+**Status:** proposed. Drafted by S256 from the owner's answers; accepting it is the owner's decision, and nothing about payments is built until the owner accepts it, in a story of its own. Research behind it: `docs/v3/SUPPORT-MODEL.md` (how supporters fund BT) and `docs/v3/PAYMENTS-RESEARCH.md` (which provider), both research, not legal, tax or financial advice.
+
+**What it changes in ADR-004, as amended by ADR-019:**
+
+- **Payments / membership funding** no longer *"Remain on Patreon"* (ADR-004), and payments no longer *"stay on Patreon"* (ADR-019 above): they move to **Polar**, which the owner chose on 2026-12-01: *"Mmk, then yes, go with Polar"*. Polar's Starter plan (5% + 50¢ a payment) first, its Pro plan ($20 a month, 3.8% + 40¢) once revenue passes about $441–$909 a month (PAYMENTS-RESEARCH, Fees).
+- **Merchant of record: Polar, not BT.** Polar sells to the supporter in its own name and collects and files US sales tax and EU VAT; BT registers for and files neither, and reports Polar's payouts as income.
+- **What supporters buy:** one membership, monthly or yearly (owner, 2026-11-29: *"One membership"*), whose perks are only BT's own work, and a superfan upgrade beside it (owner, 2026-12-01: *"Ditch the pure tip, but add a superfan upgrade which grants access to the Baseball Theater superfan Discord (and will grant AI credits if/when they exist - this should be documented with any related stories as well)"*); no tip, which Polar's acceptable-use policy bans. So product gates no longer *"carry v2"* (Backer → Pro → Star → Premium): v2's four tiers retire, and `PatronTier`, `entitlementsForTier` and S215's staging override are reshaped in the stories SUPPORT-MODEL's What follows lists.
+- **How a payment reaches BT's entitlements:** Polar's webhooks (Standard Webhooks: an HMAC-SHA256 that Web Crypto verifies inside the Worker) reach a BT endpoint in place of Patreon's; BT drops an event whose `webhook-id` it has already applied, then reads the customer's current state from Polar (its customer state, looked up by BT's own user id as Polar's external id) and writes the `entitlements` row from it, versioned so a late, older event never undoes a newer one. So ADR-022's *"Patreon webhooks: dedupe on Patreon's event ID, and set the tier rather than adjust it"* becomes Polar's: dedupe on `webhook-id`, and set the membership state rather than adjust it. Entitlements stay server-enforced, and Logto stays identity only.
+- **AI credits, if they are ever built:** the balance lives in BT's own Postgres ledger, and Polar is only the checkout, tax and subscription rail (the coordinator's reading of the owner's *"ok, so about managing tokens internally - I assume Polar can do webhooks or something to tell you if the amount changed for some reason internally"*, 2026-12-01, not an explicit owner choice).
+- **Personal data:** Polar's customer and subscription ids and the membership's status join ADR-028's inventory and the classification manifest (`functions/src/services/data-classification.ts`); the card and the billing address stay at Polar.
+
+**What it leaves to S259:** former Patreon backers: whether a former backer links Patreon once so BT can read the level they had, what they get for it (membership for a time, under the model the owner chose), and what becomes of ADR-004's Patreon link, its stored refresh token and its webhooks once no tier is read from Patreon.
+
+**Not decided here:** prices; whether the superfan upgrade is a second plan or an add-on to the membership; and Polar's written answers to the questions in PAYMENTS-RESEARCH (Written questions for Polar's support), among them whether its ban on *"community access"* reaches a superfan upgrade whose first benefit is a Discord server.
 
 ### ADR-020 — Live delivery & cadence: Durable Objects (accepted 2026-10-18)
 
