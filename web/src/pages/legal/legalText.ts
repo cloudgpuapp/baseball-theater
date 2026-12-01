@@ -6,10 +6,11 @@ import terms from "./terms.md?raw";
 /**
  * The four pages of words the site footer links (S154; shell-scoreboard A14): About, the Privacy
  * policy and the Terms of use from the footer's columns, and the Attributions page from its credit
- * line (S253), which names the sources BT's video and data come from. Each page's text is committed
- * beside this file as `<page>.md`, and a page is served only once the owner has approved its words
- * (S154 AC 2; the owner approved the Attributions page's on 2026-11-28: "Approve these exact words"),
- * so changing a page's words is a change to that file alone.
+ * line (S253), which names the sources BT's video, the Live room's player photos (S283) and its data
+ * come from. Each page's text is committed beside this file as `<page>.md`, and a page is served only
+ * once the owner has approved its words (S154 AC 2; the owner approved the Attributions page's on
+ * 2026-11-28: "Approve these exact words", and its Photos section on 2026-12-01: "Approve as
+ * drafted"), so changing a page's words is a change to that file alone.
  */
 export const LEGAL_TEXT = {
 	about,

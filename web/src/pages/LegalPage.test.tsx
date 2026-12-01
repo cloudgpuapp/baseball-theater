@@ -2,7 +2,8 @@
  * The footer's pages of words (S154): each page shows exactly its committed text, read straight from
  * `legal/<page>.md` (its raw bytes, not through the page's parser), so a page that drops, adds or rewords a
  * sentence fails. S253 added the Attributions page, and links (`[text](url)`) for it and the About page's
- * credit to the Chadwick Bureau Register.
+ * credit to the Chadwick Bureau Register. S283 added the Attributions page's Photos section, which
+ * thanks MLB for the player photos in the Live room.
  */
 import { MantineProvider } from "@mantine/core";
 import {
@@ -281,10 +282,11 @@ describe("the Attributions page (S253 AC 4)", () =>
 		});
 		const words = (selector: string) => [...container.querySelectorAll(selector)].map((el) => el.textContent);
 		expect(words("h1")).toEqual(["Attributions"]);
-		expect(words("h2")).toEqual(["Video", "Data"]);
+		expect(words("h2")).toEqual(["Video", "Photos", "Data"]);
 		expect(words("p")).toEqual(["Baseball Theater wouldn't exist without the generosity of others, and we're grateful to:"]);
 		expect(words("li")).toEqual([
 			"MLB Advanced Media (MLBAM), for its excellent video offerings. The highlights and game videos BT plays come straight from MLB's own servers, and the full player links each clip's page on MLB.com where MLB has one.",
+			"MLB, for the player photos in the Live room, which load straight from MLB's own image servers.",
 			"MLB, for its Stats API, which MLB could have locked down but has graciously kept open: schedules, scores, standings, box scores and play-by-play.",
 			"Baseball Savant, for its remarkable Statcast measurements of every pitch and batted ball.",
 			"The Chadwick Bureau, for the Chadwick Bureau Register, the player ids that link BT to other stats sites, shared under the Open Data Commons Attribution License.",
@@ -296,7 +298,7 @@ describe("the Attributions page (S253 AC 4)", () =>
 			["Open Data Commons Attribution License", LICENCE, "_blank", "noopener noreferrer"],
 		]);
 		// Both links sit in the Chadwick Bureau's list item.
-		const chadwick = container.querySelectorAll("li")[3]!;
+		const chadwick = container.querySelectorAll("li")[4]!;
 		expect(within(chadwick as HTMLElement).getAllByRole("link")).toHaveLength(2);
 	});
 });
