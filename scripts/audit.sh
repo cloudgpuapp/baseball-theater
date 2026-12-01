@@ -527,7 +527,7 @@ if [ "$MODE" = "story" ]; then
   # --all`; owner, 2026-11-26: "Full suite, cached"); --reverify runs every task fresh, reading no
   # cache (BT_VERIFY_FULL=1), since it judges the repository as a whole. Turborepo's run summary
   # (--summarize, .turbo/runs/*.json) gives the entry the tasks that ran, were replayed from the cache
-  # and were not affected (scripts/verify-record.ts), so a replay is never recorded as a fresh run.
+  # and were not affected (scripts/backlog-vault/verify-record.ts), so a replay is never recorded as a fresh run.
   gate_rows=""
   if [ "$RUN_VERIFY" -eq 1 ]; then
     gate_since="$(node -e 'console.log(Date.now())')"
@@ -535,7 +535,14 @@ if [ "$MODE" = "story" ]; then
     echo "audit ${ID}: running ${gate[*]:1}…"
     "${gate[@]}" >"$verify_log" 2>&1
     verify_exit=$?
-    gate_rows="$(node scripts/verify-record.ts --since "$gate_since" 2>/dev/null || echo "| Gate: tasks that ran, replayed, not affected | not recorded (scripts/verify-record.ts read no .turbo/runs/*.json summary) |")"
+    gate_rows="$(node scripts/backlog-vault/verify-record.ts --since "$gate_since" 2>/dev/null || echo "| Gate: tasks that ran, replayed, not affected | not recorded (scripts/backlog-vault/verify-record.ts read no .turbo/runs/*.json summary) |")"
+    # S226 AC 4: one `Shadow gate` row per result the worktree's shadow log holds for this story (its failed gates'
+    # first), so a failed gate's precise-and-full result outlives the fix that follows it; the gate's own exit
+    # above is still the only verdict (the shadow run beside it, scripts/backlog-vault/verify-shadow.ts).
+    shadow_rows=""
+    if [ "$LABEL" = "completion" ]; then
+      shadow_rows="$(node scripts/backlog-vault/verify-shadow.ts rows "$ID" 2>/dev/null || true)"
+    fi
   else
     verify_exit="skipped"
   fi
@@ -599,6 +606,7 @@ if [ "$MODE" = "story" ]; then
     if [ "$RUN_VERIFY" -eq 1 ]; then
       echo "| \`pnpm verify\` | exit \`${verify_exit}\` (\`${gate[*]:1}\`) |"
       [ -n "$gate_rows" ] && echo "$gate_rows"
+      [ -n "${shadow_rows:-}" ] && echo "$shadow_rows"
     else
       echo "| \`pnpm verify\` | not re-run for this entry — one repo-wide run covers the tree, recorded in the newest completion entry |"
     fi

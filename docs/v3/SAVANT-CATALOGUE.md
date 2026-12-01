@@ -134,7 +134,9 @@ Then, on percentile rankings: _"percentile rankings for qualified players is wor
 Chosen, each its own story (rule 19's feature, rule 18's ratified design for its UI):
 
 - **Pitch arsenal and pitch shape**, its results by pitch type (`pitch-arsenal-stats`, `type=pitcher` and `type=batter`: average, slugging, whiff %, strikeout %, put-away %, run value for each pitch type), for pitchers and batters alike; shown so it doesn't repeat for every batter.
+    - _Later the same day (a note added 2026-11-30; the line above stays as the answer then):_ BT is to compute these results from the pitches it stores rather than download this file. Asked whether S230 should download Savant's file every day or compute the results itself, the owner answered _"If we can compute it without exorbitant cost, do that"_ (2026-11-28; S230, and [SAVANT-DATA § BT's own figures](./SAVANT-DATA.md#bts-own-figures-s233)).
 - **Percentile rankings** for qualified players, fetched from Savant's CSV rather than computed (the research found Savant ranks each metric against its own pool of players, rounds values first, and two metrics still didn't reproduce: [§ Percentile rankings](#percentile-rankings)).
+    - _Later the same day (a note added 2026-11-30; the line above stays as the answer then):_ BT is to rank qualified players itself from the facts it stores (S233, S237) rather than fetch Savant's CSV. Asked which should stand, the owner answered _"Compute our own (Recommended)"_ (2026-11-28; [SAVANT-DATA § BT's own figures](./SAVANT-DATA.md#bts-own-figures-s233)).
 - **Batting stance and positioning**, shown as the batter's full stance (feet, width, open or closed), drawn in 3D, from prebaked assets or by 3D-to-2D projection, not only where he stands in the box.
 - **Swing path and attack angle**: an idea only, kept in the GitHub milestone "Ideas" (unscheduled and aspirational, there to document possible ideas).
 

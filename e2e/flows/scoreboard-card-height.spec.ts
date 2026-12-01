@@ -62,39 +62,44 @@ async function heights(browser: Browser, width: number, slot: DaySlot, hide: boo
 	}
 }
 
-/** At every width and slot, every card within 1px of 126px and of the others. */
-async function expectOneHeight(browser: Browser, hide: boolean): Promise<void>
+/** At `width`, with every slot, every card within 1px of 126px and of the others. */
+async function expectOneHeight(browser: Browser, width: number, hide: boolean): Promise<void>
 {
-	for (const width of WIDTHS)
+	for (const slot of SLOTS)
 	{
-		for (const slot of SLOTS)
+		const measured = await heights(browser, width, slot, hide);
+		const at = `at ${width}px with the ${slot} slot: ${JSON.stringify(measured)}`;
+		// Recorded on the test, so a run's report carries every slot's heights, passing or not.
+		test.info().annotations.push({
+			type: "heights",
+			description: at,
+		});
+		const values = Object.values(measured);
+		expect.soft(values, `three cards measured ${at}`).toHaveLength(3);
+		expect.soft(Math.max(...values) - Math.min(...values), `the cards are one height ${at}`).toBeLessThanOrEqual(1);
+		for (const [phase, height] of Object.entries(measured))
 		{
-			const measured = await heights(browser, width, slot, hide);
-			const at = `at ${width}px with the ${slot} slot: ${JSON.stringify(measured)}`;
-			// Recorded on the test, so a run's report carries every width's heights, passing or not.
-			test.info().annotations.push({
-				type: "heights",
-				description: at,
-			});
-			const values = Object.values(measured);
-			expect.soft(values, `three cards measured ${at}`).toHaveLength(3);
-			expect.soft(Math.max(...values) - Math.min(...values), `the cards are one height ${at}`).toBeLessThanOrEqual(1);
-			for (const [phase, height] of Object.entries(measured))
-			{
-				expect.soft(Math.abs(height - CARD_HEIGHT), `the ${phase} card is ${CARD_HEIGHT}px tall ${at}`).toBeLessThanOrEqual(1);
-			}
+			expect.soft(Math.abs(height - CARD_HEIGHT), `the ${phase} card is ${CARD_HEIGHT}px tall ${at}`).toBeLessThanOrEqual(1);
 		}
 	}
 }
 
-test("S269 AC 1 cards one height", async ({ browser }, testInfo) =>
+/*
+ * Each width is its own test (B831, #831): one test over all three widths opened nine pages and came near or past
+ * its 30s limit on loaded runners (the Hide Scores test timed out on a pull request's run). Three pages per test
+ * keeps every check and leaves the limit far off; each describe keeps its old title, so `--grep` still finds it.
+ */
+for (const [title, hide] of [["S269 AC 1 cards one height", false], ["S269 AC 1 cards one height with Hide Scores", true]] as const)
 {
-	test.skip(testInfo.project.name !== "mobile", "the spec sets its own widths");
-	await expectOneHeight(browser, false);
-});
-
-test("S269 AC 1 cards one height with Hide Scores", async ({ browser }, testInfo) =>
-{
-	test.skip(testInfo.project.name !== "mobile", "the spec sets its own widths");
-	await expectOneHeight(browser, true);
-});
+	test.describe(title, () =>
+	{
+		for (const width of WIDTHS)
+		{
+			test(`at ${width}px`, async ({ browser }, testInfo) =>
+			{
+				test.skip(testInfo.project.name !== "mobile", "the spec sets its own widths");
+				await expectOneHeight(browser, width, hide);
+			});
+		}
+	});
+}

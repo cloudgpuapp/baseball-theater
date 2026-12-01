@@ -16,8 +16,9 @@ import {
 } from "vitest";
 import type { Claim, RunEvent } from "./claims.ts";
 import {
-	branchesNaming, claimBarrierFlags, ClaimsError, compareClaim, hotKeys, isBarrierPath, lockDir, makeClaim, mergeFindings, normalizeEntries, orderQuestions, outsideClaim,
+	branchesNaming, ClaimsError, compareClaim, hotKeys, isBarrierPath, lockDir, makeClaim, mergeFindings, orderQuestions, outsideClaim,
 	parseFindings, parseQuestions, readClaims, reviewEditsToInFlight, reviewerFlags, rootScriptChange, uncoveredBlocked, withClaimsLock, writeClaim,
+	INSTALL_HOOKS,
 } from "./claims.ts";
 import type { CachedIssue } from "./github.ts";
 import { writeCache } from "./github.ts";
@@ -210,44 +211,6 @@ describe("barrier paths", () =>
 		expect(paths.map((p, i) => isBarrierPath(p, flags[i] ?? false))).toEqual([false, false, true, false]);
 	});
 
-	it("S224 AC 5: S151's recorded scope_files are not a barrier", () =>
-	{
-		// Its newest text record's fields block, decided against this repository's tracked files (directory entries expand).
-		const repo = join(dirname(CLI), "../..");
-		const text = spawnSync(process.execPath, [join(dirname(CLI), "text-records.ts"), "newest", "S151"], {
-			cwd: repo,
-			encoding: "utf8",
-		}).stdout;
-		const block = /^scope_files:\n((?:\s+- .*\n)+)/m.exec(text)?.[1] ?? "";
-		const files = normalizeEntries(repo, [...block.matchAll(/- "?([^"\n]+)"?/g)].map((m) => m[1] ?? ""));
-		// It ran alone for these two, files only web builds with.
-		expect(files).toEqual(expect.arrayContaining(["web/vite.config.ts", "web/tsconfig*.json", "web/src/", "packages/domain/"]));
-		expect(claimBarrierFlags(repo, files).some(Boolean)).toBe(false);
-	});
-
-	it("S224 AC 5: other stories' recorded scope_files keep the barriers they should", () =>
-	{
-		// Each story's text record as it was read for this test (records are never edited, so a later edit can't move it).
-		const repo = join(dirname(CLI), "../..");
-		const cases: [string, string, boolean][] = [
-			["S222", "docs/v3/audit/2026-11-28/20261128T183055Z-S222-edit.md", true],
-			["S223", "docs/v3/audit/2026-11-30/20261130T025524Z-S223-edit.md", true],
-			["S204", "docs/v3/audit/2026-11-30/20261130T005420Z-S204-edit.md", false],
-			["S269", "docs/v3/audit/2026-11-29/20261129T233927Z-S269-edit.md", false],
-		];
-		for (const [id, record, barrier] of cases)
-		{
-			const text = spawnSync(process.execPath, [join(dirname(CLI), "text-records.ts"), "body", record], {
-				cwd: repo,
-				encoding: "utf8",
-			}).stdout;
-			const block = /^scope_files:\n((?:\s+- .*\n)+)/m.exec(text)?.[1] ?? "";
-			const files = normalizeEntries(repo, [...block.matchAll(/- "?([^"\n]+)"?/g)].map((m) => m[1] ?? ""));
-			expect(files.length, id).toBeGreaterThan(3);
-			expect(claimBarrierFlags(repo, files).some(Boolean), id).toBe(barrier);
-		}
-	});
-
 	it("S224 AC 2: a package's build config is a hot file keyed by its own path", () =>
 	{
 		for (const p of ["web/vite.config.ts", "web/tsconfig.sw.json", "functions/vitest.workers.config.ts", "packages/domain/tsconfig.build.json", "web/tsconfig.json"])
@@ -400,6 +363,76 @@ describe("rootScriptChange (S224 AC 3)", () =>
 		}
 		expect(rootScriptChange(undefined, base)).toEqual(expect.any(String));
 		expect(rootScriptChange(base, undefined)).toEqual(expect.any(String));
+	});
+});
+
+describe("rootScriptChange hooks (S280 AC 1)", () =>
+{
+	/** A root package.json holding these scripts, formatted as the repository's is. */
+	const pkg = (scripts: Record<string, string>) => `${JSON.stringify({
+		name: "bt",
+		scripts,
+		devDependencies: {
+			t: "1",
+		},
+	}, null, "\t")}\n`;
+	const plain = {
+		lint: "eslint .",
+		verify: "turbo run verify",
+		a: "echo a",
+	};
+	/** rootScriptChange for `name` added to `scripts`. */
+	const add = (scripts: Record<string, string>, name: string) => rootScriptChange(pkg(scripts), pkg({
+		...scripts,
+		[name]: "echo x",
+	}));
+
+	it("S280 AC 1: INSTALL_HOOKS is the seven names pnpm 9's scripts page lists for pnpm install", () =>
+	{
+		expect([...INSTALL_HOOKS].sort()).toEqual(["install", "pnpm:devPreinstall", "postinstall", "postprepare", "preinstall", "prepare", "preprepare"]);
+	});
+
+	it("S280 AC 1: an added install hook is reported, naming it", () =>
+	{
+		for (const name of ["postinstall", "install", "preprepare", "postprepare", "pnpm:devPreinstall", "prepare", "preinstall"])
+		{
+			expect(add(plain, name), name).toContain(`(${name})`);
+			expect(add(plain, name), name).toContain("install hook");
+		}
+	});
+
+	it("S280 AC 1: an added run hook beside an existing script is reported, naming it", () =>
+	{
+		expect(add(plain, "prelint")).toContain("a run hook added (prelint)");
+		expect(add(plain, "postverify")).toContain("a run hook added (postverify)");
+	});
+
+	it("S280 AC 1: a script whose pre or post partner already exists is reported, naming it", () =>
+	{
+		expect(add({
+			...plain,
+			prefoo: "echo p",
+		}, "foo")).toContain("a script added (foo) whose hook prefoo already exists");
+		expect(add({
+			...plain,
+			postfoo: "echo p",
+		}, "foo")).toContain("a script added (foo) whose hook postfoo already exists");
+	});
+
+	it("S280 AC 1: a script named like an Object.prototype key is one added script, not a hook", () =>
+	{
+		for (const name of ["constructor", "toString", "__proto__", "hasOwnProperty"])
+		{
+			expect(add(plain, name), name).toBeUndefined();
+		}
+	});
+
+	it("S280 AC 1: any other one added script passes, publish-only names and a pre/post with no partner among them", () =>
+	{
+		for (const name of ["preview", "postfoo", "prefoo", "prepublishOnly", "prepublish", "prepack", "clips:engagement-export", "foo", "preconstructor"])
+		{
+			expect(add(plain, name), name).toBeUndefined();
+		}
 	});
 });
 
@@ -1440,6 +1473,22 @@ describe("CLI in a temp root", () =>
 				expect(r.stderr).toContain("touched --base needs a ref");
 			}
 			expect(touched().status).toBe(1);
+		});
+
+		it("S280 AC 2: touched reports an added postinstall, a hook, as a barrier path under a non-barrier claim", () =>
+		{
+			write(pkg({
+				a: "echo a",
+				postinstall: "echo hook",
+			}, {
+				devDependencies: {
+					t: "1",
+				},
+			}));
+			commit("a hook");
+			const r = touched();
+			expect(r.status).toBe(1);
+			expect(r.stdout).toContain("reviewer path under a non-barrier claim: package.json (an install hook added (postinstall)");
 		});
 
 		it("S224 AC 1: touched reports a turbo.json, at the root or nested, under a non-barrier claim", () =>

@@ -8,8 +8,10 @@
  * (S194, `refreshDueScheduleMonth`), so every month is checked against MLB about every six
  * hours with no second cron expression, and re-checks at most one recently finished game's full
  * detail (S212, `recheckDueGame`), syncs at most one Chadwick register file into the players' outside ids
- * (S209, `syncPlayerRegister`), and runs one tick of the extras repair pass (S260, `repairStoredExtras`: at most one stored
- * game asked for the extras it is missing). Composition lives in `worker-app.ts`.
+ * (S209, `syncPlayerRegister`), runs one tick of the extras repair pass (S260, `repairStoredExtras`: at most one stored
+ * game asked for the extras it is missing), extracts at most five due final games' player facts (S233,
+ * `extractDuePlayerFacts`), and keeps BT's results by pitch type from them (S230, `runPitchTypeResults`: two statements
+ * a tick, a third only when its daily pass or today step is due). Composition lives in `worker-app.ts`.
  */
 import { DeferredWorkQueue, withDeferredWork } from "./adapters/background-work.js";
 import { inDatabaseScope } from "./adapters/postgres/connect.js";
@@ -19,6 +21,8 @@ import { ensureIngestRunning } from "./services/game-ingest.js";
 import { retryOwedEdgePurges } from "./services/edge-purge.js";
 import { repairStoredExtras } from "./services/extras-repair.js";
 import { recheckDueGame } from "./services/game-recheck.js";
+import { runPitchTypeResults } from "./services/pitch-type-results.js";
+import { extractDuePlayerFacts } from "./services/player-facts.js";
 import { syncPlayerRegister } from "./services/player-ids.js";
 import { refreshDueScheduleMonth } from "./services/schedule-refresh.js";
 import { tickAllowed, workerApp } from "./worker-app.js";
@@ -54,7 +58,9 @@ export default {
 	 * (S212 review, `retryOwedEdgePurges`; one database read a tick, and only with purge credentials), and runs the
 	 * player-id job (S209, `syncPlayerRegister`: at most one register file a tick, a conditional request on its stored
 	 * ETag, none when no file is due; live MLB data only), and the extras repair pass (S260, `repairStoredExtras`: at most
-	 * one game's 4 MLB requests a tick, a marked game first, 2 statements a tick once its walk has ended). Each runs in its own
+	 * one game's 4 MLB requests a tick, a marked game first, 2 statements a tick once its walk has ended), and the player-facts
+	 * step (S233, `extractDuePlayerFacts`: one statement when nothing is due), and the pitch-type-results step (S230,
+	 * `runPitchTypeResults`: two statements when nothing is due). Each runs in its own
 	 * `waitUntil` and its own database scope, so one that rejects (and is logged by the runtime)
 	 * doesn't stop the others. A preview's
 	 * `crons: []` (`wrangler.jsonc`) means previews never run either.
@@ -95,6 +101,32 @@ export default {
 			kind: "cron",
 			job: "extras-repair",
 		}));
+		// S233 AC 5: the player-facts step, in a scope of its own: one due-and-claim statement, then at most
+		// PLAYER_FACTS_GAMES_PER_RUN games read and extracted (none when nothing is due).
+		const { playerFacts } = app.ingest;
+		if (playerFacts)
+		{
+			ctx.waitUntil(inDatabaseScope(env.HYPERDRIVE, () => extractDuePlayerFacts({
+				playerFacts,
+				games: app.ingest.games,
+			}), undefined, undefined, {
+				kind: "cron",
+				job: "player-facts",
+			}));
+		}
+		// S230 AC 4: the pitch-type-results step, in a scope of its own: the check and the gate (two statements), and, only
+		// when due, one write (the daily pass or the today step).
+		const { pitchTypes } = app.ingest;
+		if (playerFacts && pitchTypes)
+		{
+			ctx.waitUntil(inDatabaseScope(env.HYPERDRIVE, () => runPitchTypeResults({
+				pitchTypes,
+				playerFacts,
+			}), undefined, undefined, {
+				kind: "cron",
+				job: "pitch-type-results",
+			}));
+		}
 		// S209 AC 3: one register file's sync, in a scope of its own so its database waits show in their own round-trip line.
 		const {
 			playerIds, playerRegister, playerXrefs,

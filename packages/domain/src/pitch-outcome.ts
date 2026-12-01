@@ -35,6 +35,22 @@ export function isSwingingStrike(pitch: Pick<PitchEvent, "details">): boolean
 	return pitchOutcome(pitch) === "strike" && SWINGING_STRIKE_CALLS.has(pitch.details.call ?? "");
 }
 
+/**
+ * MLB's call codes for a swing that touched the ball without putting it in play: a foul (`F`), a foul bunt (`L`) and a
+ * foul pitchout (`R`). A foul tip (`T`) is a swinging strike, so {@link SWINGING_STRIKE_CALLS} holds it.
+ */
+const FOUL_CALLS = new Set(["F", "L", "R"]);
+
+/**
+ * Whether the batter swung at the pitch (S233 AC 1; ADR-025: the one reading every swing rate counts through): a
+ * swinging strike ({@link isSwingingStrike}'s calls, foul tips among them), a foul, a foul bunt, a foul pitchout, or a
+ * ball put in play. A called strike, a ball and a hit-by-pitch are no swing.
+ */
+export function isSwing(pitch: Pick<PitchEvent, "details">): boolean
+{
+	return isSwingingStrike(pitch) || pitchOutcome(pitch) === "inPlay" || FOUL_CALLS.has(pitch.details.call ?? "");
+}
+
 /** MLB's call code for a ball in play that scored a run ("In play, run(s)"). */
 const IN_PLAY_SCORED = "E";
 

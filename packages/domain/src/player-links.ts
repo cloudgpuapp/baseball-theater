@@ -125,6 +125,21 @@ export const PLAYER_PROFILES_MAX_IDS = 100;
  */
 export const PERSON_IDS_PATTERN = "^\\d{1,16}(,\\d{1,16})*$";
 
+const PERSON_IDS = new RegExp(PERSON_IDS_PATTERN);
+
+/**
+ * A route's `personIds` value as ids (S233 AC 8; taken out of the profiles route, which calls it, so S234's and S237's
+ * routes read the parameter the same way): null when the value isn't in {@link PERSON_IDS_PATTERN}'s form or names more
+ * than `max` ids (the route answers 400), else the ids in the order given, an id past {@link PERSON_ID_MAX} dropped,
+ * as the profiles repository drops one, since no stored row can have it.
+ */
+export function parsePersonIds(value: string, max: number): number[] | null
+{
+	const parts = value.split(",");
+	if (parts.length > max || !PERSON_IDS.test(value)) return null;
+	return parts.map(Number).filter((id) => id <= PERSON_ID_MAX);
+}
+
 /**
  * Every player a game names, sorted and without repeats (S209 AC 10): each play's batter and pitcher and
  * each box score batter and pitcher. The name links shown together pass it as their `roster`, so they ask

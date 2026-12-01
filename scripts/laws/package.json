@@ -1,0 +1,15 @@
+{
+	"name": "@bt/laws",
+	"private": true,
+	"type": "module",
+	"description": "The law-test unit (ADR-030 rule 4, S225): the tests that enforce a row of docs/v3/LAWS.md or read files outside scripts/ to check a property of the product tree. It has no source of its own; it imports the backlog tool's modules.",
+	"scripts": {
+		"lint": "eslint .",
+		"typecheck": "tsc -p tsconfig.json --noEmit",
+		"test": "vitest run --reporter=dot --silent=passed-only ${BT_VITEST_MAX_WORKERS:+--maxWorkers=$BT_VITEST_MAX_WORKERS}",
+		"test:fast": "vitest run"
+	},
+	"devDependencies": {
+		"@bt/backlog-vault": "workspace:*"
+	}
+}

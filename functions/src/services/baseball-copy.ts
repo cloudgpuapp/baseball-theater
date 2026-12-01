@@ -62,7 +62,12 @@
  *   they name the edge URLs of the database's own deployment. Nor is the player register (`player_ids` and
  *   `player_register_files`, S209): the target's cron keeps its own copy, and production's ETags would tell the
  *   target's sync that files it never wrote are current. Nor is the extras repair walk's cursor (`extras_repair`, S260):
- *   it records how far the target's own pass has walked the games it holds. A game's mark of owed late asks
+ *   it records how far the target's own pass has walked the games it holds. Nor are BT's own player facts
+ *   (`player_game_facts`, `player_facts_games` and `player_facts_sweep`, S233), following `venue_fields`' and
+ *   `player_register_files`' precedent: the target's own cron rebuilds them from the games it holds. Nor are BT's results
+ *   by pitch type (`player_game_pitch_type_facts`, `game_pitch_type_totals`, `player_pitch_type_results` and
+ *   `player_pitch_type_aggregations`, S230), for the same reason: the target's cron extracts and totals them from the
+ *   games it holds. A game's mark of owed late asks
  *   (`games.late_asks_owed_at`, S260) is a column of its `games` row, so it is copied with the document it describes.
  *
  * A table a migration production hasn't run touched is skipped whole (owner, 2026-11-13: "I think
@@ -125,7 +130,9 @@ export function baseballTables(): string[]
  * databases' counters. `rebuiltFromGames` assumes the `games` table and a projection per `game_pk`; `stateChangedLater` (S150,
  * `game_states`) is `changedLater` except for a row the target's live feed is writing (see the module comment);
  * `neverCopied` (S194, `schedule_months`; S212, `game_rechecks` and `owed_edge_purges`; S209, `player_ids` and
- * `player_register_files`; S260, `extras_repair`) reads and writes none of the table's rows.
+ * `player_register_files`; S260, `extras_repair`; S233, `player_game_facts`, `player_facts_games` and `player_facts_sweep`;
+ * S230, `player_game_pitch_type_facts`, `game_pitch_type_totals`, `player_pitch_type_results` and
+ * `player_pitch_type_aggregations`) reads and writes none of the table's rows.
  */
 export type CopyRule = "changedLater" | "stateChangedLater" | "rebuiltFromGames" | "patchCount" | "neverCopied";
 
@@ -142,9 +149,17 @@ export type CopyRule = "changedLater" | "stateChangedLater" | "rebuiltFromGames"
  * the target's ingest first stores a new game there. `clip_engagement` (S174) holds the anonymous clip counts the
  * target's own visitors made; production's fans' counts are production's, for S185's training, and never staging's.
  * `extras_repair` (S260) is how far the target's own extras repair pass has walked the games it holds.
+ * `player_game_facts`, `player_facts_games` and `player_facts_sweep` (S233) are the player facts the target's own cron
+ * extracts from the games it holds, with its records of that work: its sweep re-extracts every copied game, since a
+ * copied game has no record there. `player_game_pitch_type_facts`, `game_pitch_type_totals`, `player_pitch_type_results`
+ * and `player_pitch_type_aggregations` (S230) are the results by pitch type the target's own cron extracts with those
+ * facts and totals from them, with that step's state rows.
  */
 export const NEVER_COPIED_WHY = "never copied: it records the target's own cron work (refresh and re-check records, owed edge purges, its extras repair walk, "
-	+ "its copy of the player register and its sync state, the field drawings its ingest asked for, the clip counts its own visitors made), never production's";
+	+ "its copy of the player register and its sync state, the player facts it extracts from its games (player_game_facts, player_facts_games, "
+	+ "player_facts_sweep), the results by pitch type it extracts and totals from them (player_game_pitch_type_facts, game_pitch_type_totals, "
+	+ "player_pitch_type_results, player_pitch_type_aggregations), the field drawings its ingest asked for, the clip counts its own visitors made), "
+	+ "never production's";
 
 /** Each `none` table's {@link CopyRule} (see the module comment for why each is compared the way it is). */
 export const COPY_RULES: Readonly<Record<string, CopyRule>> = {
@@ -170,6 +185,15 @@ export const COPY_RULES: Readonly<Record<string, CopyRule>> = {
 	// S260: the target's own extras repair walk over the games it holds. A copied game's `late_asks_owed_at` comes with its
 	// `games` row (both sides have the column), so the mark travels with the document it describes.
 	extras_repair: "neverCopied",
+	// S233: the player facts the target's own cron extracts from its games, with its extraction records and sweep cursor.
+	player_game_facts: "neverCopied",
+	player_facts_games: "neverCopied",
+	player_facts_sweep: "neverCopied",
+	// S230: the results by pitch type the target's own cron extracts with those facts and totals, with its state rows.
+	player_game_pitch_type_facts: "neverCopied",
+	game_pitch_type_totals: "neverCopied",
+	player_pitch_type_results: "neverCopied",
+	player_pitch_type_aggregations: "neverCopied",
 };
 
 /**

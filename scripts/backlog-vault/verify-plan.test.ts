@@ -1,6 +1,6 @@
 /**
- * The local check's narrowing (scripts/verify-plan.ts, ADR-030 rule 7) and its ledger record
- * (scripts/verify-record.ts, rule 9), S168. Laws (a)–(d) in build-graph.test.ts check the graph's
+ * The local check's narrowing (scripts/backlog-vault/verify-plan.ts, ADR-030 rule 7) and its ledger record
+ * (scripts/backlog-vault/verify-record.ts, rule 9), S168. Laws (a)–(d) in build-graph.test.ts check the graph's
  * shape and a leaf unit's change; these check the parts a leaf can't reach: a change's dependents,
  * a cross-unit reader, a toolchain or orphan file, moves and odd file names, and the three lists a
  * finishing gate records (S168's pre-PR review found each could break with every test passing).
@@ -15,10 +15,10 @@ import {
 	afterEach, describe, expect, it, vi,
 } from "vitest";
 import {
-	changedFiles, plan, readTurbo, readUnits, unitOf, type TurboConfig, type Unit,
-} from "../verify-plan.ts";
-import { gateRecord, gateRows } from "../verify-record.ts";
-import { dryRun, ROOT } from "./build-graph.ts";
+	changedFiles, plan, unitOf, type TurboConfig, type Unit,
+} from "./verify-plan.ts";
+import { gateRecord, gateRows } from "./verify-record.ts";
+import { ROOT } from "./build-graph.ts";
 
 const units: Unit[] = [{
 	name: "@t/domain",
@@ -93,32 +93,33 @@ describe("plan: what a change runs", () =>
 		expect(plan(turbo, units, ["newdir/x.md"], false).orphan).toBe(true);
 	});
 
+	it("S225: a test file or Vitest config in no unit is an orphan even when a task declares it", () =>
+	{
+		// A root task's input (scripts/**) or a unit task's (releases/**) puts no test file in a unit, so only
+		// the orphan run (the law-test unit, law L14) sees it; a fixture under a unit's fixtures/ stays as it was.
+		const declared: TurboConfig = {
+			tasks: {
+				...turbo.tasks,
+				"//#backlog:check": {
+					inputs: ["$TURBO_ROOT$/scripts/**"],
+				},
+				"@t/web#test": {
+					inputs: ["$TURBO_DEFAULT$", "$TURBO_ROOT$/releases/**"],
+				},
+			},
+		};
+		expect(plan(declared, units, ["scripts/foo.test.ts"], false).orphan).toBe(true);
+		expect(plan(declared, units, ["releases/x.test.ts"], false).orphan).toBe(true);
+		expect(plan(declared, units, ["scripts/vitest.config.ts"], false).orphan).toBe(true);
+		expect(plan(declared, units, ["scripts/foo.sh", "releases/x.json"], false).orphan).toBe(false);
+		expect(plan(declared, units, ["web/fixtures/a.test.ts"], false).orphan).toBe(false);
+	});
+
 	it("a file in a nested unit belongs to the nearest one", () =>
 	{
 		expect(unitOf(units, "web/sub/a.ts")?.name).toBe("@t/nested");
 		expect(plan(turbo, units, ["web/sub/a.ts"], false).filters).toEqual(["//", "...@t/nested"]);
 	});
-
-	it("on the real graph, a change to a unit others depend on runs their tests too", () =>
-	{
-		const real = readUnits(ROOT);
-		const manifest = (dir: string): Record<string, string> =>
-		{
-			const pkg = JSON.parse(readFileSync(join(ROOT, dir, "package.json"), "utf8")) as { dependencies?: Record<string, string>;
-				devDependencies?: Record<string, string> };
-			return {
-				...pkg.dependencies,
-				...pkg.devDependencies,
-			};
-		};
-		// The unit the most others name as a workspace dependency, and those that do.
-		const dependents = (u: Unit): Unit[] => real.filter((o) => manifest(o.dir)[u.name]?.startsWith("workspace:"));
-		const base = [...real].sort((a, b) => dependents(b).length - dependents(a).length)[0]!;
-		expect(dependents(base).length).toBeGreaterThan(0);
-		const p = plan(readTurbo(ROOT), real, [`${base.dir}/src/s168-probe.ts`], false);
-		const ids = new Set(dryRun(ROOT, p.filters.map((f) => `--filter=${f}`)).map((t) => t.taskId));
-		for (const d of dependents(base)) expect(ids, `${d.name} depends on ${base.name}`).toContain(`${d.name}#test`);
-	}, 120_000);
 });
 
 /** A git repository holding a copy of verify-plan.ts and a two-unit workspace, on branch `stage`. */
@@ -132,7 +133,7 @@ function tempRepo(): string
 		});
 		writeFileSync(join(dir, f), text);
 	};
-	write("scripts/verify-plan.ts", readFileSync(join(ROOT, "scripts/verify-plan.ts"), "utf8"));
+	write("scripts/backlog-vault/verify-plan.ts", readFileSync(join(ROOT, "scripts/backlog-vault/verify-plan.ts"), "utf8"));
 	symlinkSync(join(ROOT, "node_modules"), join(dir, "node_modules"));
 	write(".gitignore", "node_modules\n");
 	write("pnpm-workspace.yaml", "packages:\n  - a\n  - b\n");
@@ -158,7 +159,7 @@ function git(dir: string, ...args: string[]): void
 /** The CLI's output in `dir`, with only the environment given (never the runner's BT_VERIFY_BASE). */
 function cli(dir: string, args: string[], env: Record<string, string> = {}): string
 {
-	return execFileSync("node", ["scripts/verify-plan.ts", ...args], {
+	return execFileSync("node", ["scripts/backlog-vault/verify-plan.ts", ...args], {
 		cwd: dir,
 		encoding: "utf8",
 		env: {
@@ -200,6 +201,22 @@ describe("changedFiles and the CLI", () =>
 	it("with no base named, it compares against stage (origin's when fetched)", () =>
 	{
 		const dir = repo();
+		writeFileSync(join(dir, "b/y.ts"), "export const y = 2;\n");
+		vi.stubEnv("BT_VERIFY_BASE", "");
+		expect(changedFiles(dir)).toEqual(["b/y.ts"]);
+	});
+
+	it("S225: with no base named and origin's stage fetched, it compares against origin's, not the local stage", () =>
+	{
+		// The local stage lags: origin's has a commit the work branch merged, which must not count as changed.
+		const dir = repo();
+		git(dir, "checkout", "-q", "-b", "upstream", "stage");
+		writeFileSync(join(dir, "a/z.ts"), "export const z = 3;\n");
+		git(dir, "add", "a/z.ts");
+		git(dir, "commit", "-q", "-m", "upstream");
+		git(dir, "update-ref", "refs/remotes/origin/stage", "upstream");
+		git(dir, "checkout", "-q", "work");
+		git(dir, "merge", "-q", "--no-edit", "upstream");
 		writeFileSync(join(dir, "b/y.ts"), "export const y = 2;\n");
 		vi.stubEnv("BT_VERIFY_BASE", "");
 		expect(changedFiles(dir)).toEqual(["b/y.ts"]);
@@ -325,7 +342,7 @@ describe("gateRecord: what a finishing gate did", () =>
 					command: "<NONEXISTENT>",
 				}],
 			}));
-			const out = execFileSync("node", [join(ROOT, "scripts/verify-record.ts"), "--root", dir, "--since", "0", "--graph", join(dir, "graph.json")], {
+			const out = execFileSync("node", [join(ROOT, "scripts/backlog-vault/verify-record.ts"), "--root", dir, "--since", "0", "--graph", join(dir, "graph.json")], {
 				encoding: "utf8",
 			});
 			expect(out).toContain("| Gate: tasks that ran | 1: `a#test` |");

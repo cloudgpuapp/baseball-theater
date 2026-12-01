@@ -14,7 +14,7 @@ import {
 	describeClipEngagementContract, describeGameActionsContract, describeGameHighlightContract,
 	describeExtrasRepairContract, describeGameRecheckContract, describeGameStateContract,
 	describeLateAsksMarkContract, describeOwedEdgePurgeContract,
-	describePersonalDataStoreContract, describePlayerIdContract, describeServedBaseContract,
+	describePersonalDataStoreContract, describePlayerFactsContract, describePlayerIdContract, describeServedBaseContract,
 } from "../repository-contract.js";
 import { contractGame, describeStorageContract } from "../storage-contract.js";
 import {
@@ -26,6 +26,7 @@ import {
 	InMemoryGameRepository,
 	InMemoryGameStateRepository,
 	InMemoryMailer,
+	InMemoryPlayerFactsRepository,
 	InMemoryPlayerIdRepository,
 	InMemoryReplayArtifactRepository,
 	InMemorySettingsRepository,
@@ -134,5 +135,18 @@ describeExtrasRepairContract("InMemoryExtrasRepairRepository", () =>
 		games,
 		gameStates,
 		repair: new InMemoryExtrasRepairRepository(games, gameStates),
+	};
+}, contractGame);
+
+// S233 AC 4: BT's own player facts, the same cases the Postgres adapter runs on PGlite.
+describePlayerFactsContract("InMemoryPlayerFactsRepository", () =>
+{
+	const { schedules, gameStates } = memoryScheduleStores();
+	const games = new InMemoryGameRepository(gameStates);
+	return {
+		playerFacts: new InMemoryPlayerFactsRepository(games, gameStates, schedules),
+		games,
+		gameStates,
+		schedules,
 	};
 }, contractGame);

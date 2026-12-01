@@ -16,7 +16,7 @@ import {
 import { COMMITTED_SPEC } from "../services/openapi.js";
 import { handleApiRequest } from "./api.js";
 import type { ApiContext } from "./api.js";
-import { PLAYER_PROFILES_CACHE_CONTROL } from "./cache-control.js";
+import { PLAYER_DAILY_FIGURES_CACHE_CONTROL, PLAYER_PROFILES_CACHE_CONTROL } from "./cache-control.js";
 
 async function context(): Promise<ApiContext>
 {
@@ -100,6 +100,22 @@ describe("GET /api/v1/players/profiles (S209 AC 3)", () =>
 				},
 			}],
 		});
+	});
+
+	it("S233 AC 8: an id one past PERSON_ID_MAX (2147483648) is dropped by parsePersonIds: no row, never a database error", async () =>
+	{
+		const response = await profiles("?personIds=2147483648,665871");
+		expect(response.status).toBe(200);
+		expect(await response.json()).toEqual({
+			players: [ASSAD],
+		});
+		expect((await (await profiles("?personIds=2147483648")).json() as { players: unknown[] }).players).toEqual([]);
+	});
+
+	it("S233 AC 8: the daily figures' cache lifetime is the profiles' day-long value, held once", () =>
+	{
+		expect(PLAYER_DAILY_FIGURES_CACHE_CONTROL).toBe(PLAYER_PROFILES_CACHE_CONTROL);
+		expect(PLAYER_DAILY_FIGURES_CACHE_CONTROL).toBe("public, max-age=86400, s-maxage=86400");
 	});
 
 	it("S209 AC 3: a missing, malformed or over-long list is a 400", async () =>
