@@ -216,7 +216,7 @@ else
 	grep -qF "*\"$SM_ANSWER\"*" <<<"$(awk '/^### Tiers/{f=1;next} /^##/{f=0} f' "$FEATURES")" || bad 4 "FEATURES' Tiers section does not quote the owner's answer '$SM_ANSWER'"
 	grep -qF "*\"$SM_ANSWER\"*" <<<"$(grep -E '^\| Patreon login \+ tier gates \|' "$FEATURES")" || bad 4 "FEATURES' Patreon login + tier gates row does not quote the owner's answer '$SM_ANSWER'"
 	# The Modern membership (G3) theme detail's bullets, found by heading and label, not by line.
-	g3="$(awk '/^#### Modern membership \(G3\)/{f=1;next} /^#{2,4} /{f=0} f' "$FEATURES")"
+	g3="$(awk '/^#### Modern membership \(G3\)/{f=1;next} /^(##|###|####) /{f=0} f' "$FEATURES")"
 	for b in "User-visible" "Entitlements"; do
 		grep -qF "*\"$SM_ANSWER\"*" <<<"$(grep -F -- "- **$b:**" <<<"$g3")" || bad 4 "FEATURES' Modern membership (G3) $b bullet does not quote the owner's answer '$SM_ANSWER'"
 	done
