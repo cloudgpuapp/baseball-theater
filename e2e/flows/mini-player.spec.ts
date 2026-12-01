@@ -8,7 +8,8 @@
  * found again by its mark), as the fan goes to the Box room and then the scoreboard: `paused` stays
  * false and `currentTime` keeps advancing. AC 4: the corner sits at the bottom right, a third of the
  * width on a phone and 400px wider up, above the update notice (A6), the after-update notice (A17)
- * and the footer's Live strip (A13), their boxes never overlapping.
+ * and the Live strip (A13; at the page's bottom with no footer under it since S285, A20), their boxes
+ * never overlapping.
  *
  * MLB's clip files are on MLB's servers, which the flows never reach: every `.mp4` is answered with
  * `clip.webm` beside this spec (a 20-second test pattern Chromium plays), and HLS playlists are
@@ -218,7 +219,7 @@ test("S198 AC 4: on a game page at mobile and medium widths the corner player si
 	await expectAbove(corner, notice);
 });
 
-test("S198 AC 4: the footer's Live strip (footer-live-strip) scrolls clear above the corner player", async ({ page }, testInfo) =>
+test("S198 AC 4: the Live strip (footer-live-strip, at the page's bottom since S285) scrolls clear above the corner player", async ({ page }, testInfo) =>
 {
 	// The day in its live window, as S149's spec serves it: the scoreboard's socket open, the strip drawn.
 	const schedule = JSON.parse(readFileSync(new URL("../../fixtures/schedule-2026-09-05.json", import.meta.url), "utf8"));
@@ -247,10 +248,12 @@ test("S198 AC 4: the footer's Live strip (footer-live-strip) scrolls clear above
 	await playFirst(page, page.getByTestId("day-digest").getByTestId("video-card"));
 	const corner = await toCorner(page);
 	await expectCornerPlaced(page, corner, testInfo.project.name);
-	// At the page's end, where the footer rests: the strip and the corner apart.
+	// At the page's end, where the strip rests (no footer under it since S285): the strip and the corner apart.
 	await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
 	await expect.poll(async () => overlap((await corner.boundingBox())!, (await strip.boundingBox())!)).toBe(false);
-	// The whole footer clears the corner: room is left after it.
-	const footer = (await page.getByTestId("site-footer").boundingBox())!;
-	expect(footer.y + footer.height).toBeLessThanOrEqual((await corner.boundingBox())!.y);
+	// The whole strip clears the corner: room is left after it.
+	const band = (await strip.boundingBox())!;
+	expect(band.y + band.height).toBeLessThanOrEqual((await corner.boundingBox())!.y);
+	// Nothing but that room follows it: the strip is the page's last row.
+	expect(await strip.evaluate((el) => el.nextElementSibling === null || el.nextElementSibling.getAttribute("data-testid") === "corner-space")).toBe(true);
 });

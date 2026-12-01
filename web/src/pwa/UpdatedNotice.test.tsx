@@ -580,3 +580,74 @@ describe("counts as seen (S193 AC 3)", () =>
 		expect(notice()).toBeNull();
 	});
 });
+
+describe("the menu button on a game page while the notice shows (S285 AC 2; owner: \"Notice ends, changelog opens in modal\")", () =>
+{
+	const burger = () => within(screen.getByRole("banner")).getByRole("button", {
+		name: "Open navigation",
+	});
+	// The drawer is the dialog holding the menu's foot; the change log's modal is the one holding `changelog-modal`.
+	const navigation = () => screen.queryAllByRole("dialog").find((d) => within(d).queryByTestId("menu-foot")) ?? null;
+
+	it("S285 AC 2 game pointer: medium: the modal the menu button opened gives focus back to the menu button when it closes, not to the game's Back link", async () =>
+	{
+		serve();
+		updatedLoad();
+		renderShell({
+			width: WIDTHS.medium,
+		});
+		burger().focus();
+		fireEvent.click(burger());
+		settle();
+		fireEvent.keyDown(await screen.findByTestId("changelog-modal"), {
+			key: "Escape",
+		});
+		settle();
+		await waitFor(() => expect(modal()).toBeNull());
+		await waitFor(() => expect(document.activeElement).toBe(burger()));
+	});
+
+	it("S285 AC 2 game pointer: mobile: after the notice's tap opened and closed the change log, the menu button opens the drawer", async () =>
+	{
+		serve();
+		updatedLoad();
+		renderShell();
+		await openModal();
+		fireEvent.keyDown(screen.getByTestId("changelog-modal"), {
+			key: "Escape",
+		});
+		settle();
+		await waitFor(() => expect(modal()).toBeNull());
+		fireEvent.click(burger());
+		await waitFor(() => expect(navigation()).not.toBeNull());
+		expect(modal()).toBeNull();
+	});
+
+	for (const [variant, width] of [["mobile", WIDTHS.mobile], ["medium", WIDTHS.medium]] as const)
+	{
+		it(`S285 AC 2 game pointer: ${variant}: pressing the menu button ends the notice and opens the change log in its modal, not the drawer; the next press opens the drawer, nothing highlighted`, async () =>
+		{
+			serve();
+			updatedLoad();
+			renderShell({
+				width,
+			});
+			expect(notice()).not.toBeNull();
+			fireEvent.click(burger());
+			settle();
+			expect(await screen.findByTestId("changelog-modal")).toBeInTheDocument();
+			expect(navigation()).toBeNull();
+			expect(notice()).toBeNull();
+			// The modal closed, the next press is the menu's.
+			fireEvent.keyDown(screen.getByTestId("changelog-modal"), {
+				key: "Escape",
+			});
+			settle();
+			await waitFor(() => expect(modal()).toBeNull());
+			fireEvent.click(burger());
+			await waitFor(() => expect(navigation()).not.toBeNull());
+			const drawer = navigation()!;
+			expect(within(drawer).getByTestId("version-line")).not.toHaveAttribute("data-highlighted");
+		});
+	}
+});

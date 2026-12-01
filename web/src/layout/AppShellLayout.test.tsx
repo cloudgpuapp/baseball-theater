@@ -1,7 +1,9 @@
 /**
  * The layout host (S60): the one viewport read and the `variant` it hands to
  * pages, the header and drawer on mobile and medium, the rail on desktop, game
- * routes without the app header, and the signed-out account control.
+ * routes with the app header on mobile and medium (S285, A20 answer (b)) and without it on
+ * desktop, the signed-out account control, and the page's end: no footer, only A13's Live
+ * strip while the page's socket is open (S285).
  * Widths are set by answering `matchMedia` the way a browser that wide would.
  */
 import { readFileSync } from "node:fs";
@@ -10,10 +12,11 @@ import { fileURLToPath } from "node:url";
 import { MantineProvider } from "@mantine/core";
 import { QueryClientProvider } from "@tanstack/react-query";
 import {
-	cleanup, render, screen, waitFor, within,
+	cleanup, fireEvent, render, screen, waitFor, within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import postcss from "postcss";
+import { useState } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import {
 	afterEach, beforeEach, describe, expect, it, vi,
@@ -23,7 +26,11 @@ import { DEV_SIGN_IN_TOKEN } from "../session/session.js";
 import { SessionProvider } from "../session/SessionProvider.js";
 import { setSessionToken } from "../session/token.js";
 import { stubMeApi } from "../test/meApi.js";
+import type { AfterUpdate } from "../pwa/afterUpdate.js";
 import { AppShellLayout } from "./AppShellLayout.js";
+import type { FooterMode, SetFooterMode } from "./footerMode.js";
+import { useFooterMode } from "./footerMode.js";
+import { VERSION_LINE } from "./version.js";
 
 const WIDTHS = {
 	mobile: 390,
@@ -55,7 +62,18 @@ function CurrentPath()
 	return <output aria-label="path">{useLocation().pathname}</output>;
 }
 
-function renderShell(path: string, width: number)
+/** A page that tells the shell its footer mode, as the real pages do through `useFooterMode`. */
+function Page({
+	variant, setFooter, mode,
+}: { variant: string;
+	setFooter: SetFooterMode;
+	mode: FooterMode; })
+{
+	useFooterMode(setFooter, mode);
+	return <output aria-label="variant">{variant}</output>;
+}
+
+function renderShell(path: string, width: number, mode: FooterMode = "plain", pointer: AfterUpdate | null = null)
 {
 	viewport(width);
 	render(
@@ -63,8 +81,8 @@ function renderShell(path: string, width: number)
 			<QueryClientProvider client={createQueryClient()}>
 				<SessionProvider>
 					<MemoryRouter initialEntries={[path]}>
-						<AppShellLayout>
-							{(variant) => <output aria-label="variant">{variant}</output>}
+						<AppShellLayout pointer={pointer}>
+							{(variant, setFooter) => <Page variant={variant} setFooter={setFooter} mode={mode} />}
 						</AppShellLayout>
 						<CurrentPath />
 					</MemoryRouter>
@@ -108,19 +126,17 @@ describe("layout variant", () =>
 	}
 });
 
-describe("drawer change log link (S134 AC 3)", () =>
+describe("the drawer's version link and More (S285 AC 3, AC 4)", () =>
 {
 	for (const variant of ["mobile", "medium"] as const)
 	{
-		it(`S134 AC 3: ${variant}, signed out: the drawer's 'Changelog' link sits right above the version line, plain on /standings, and choosing it opens /changelog and closes the drawer`, async () =>
+		it(`S285 AC 4: ${variant}, signed out: the drawer's version link, plain on /standings, opens /changelog and closes the drawer`, async () =>
 		{
 			renderShell("/standings", WIDTHS[variant]);
 			const drawer = await openDrawer();
-			const link = within(drawer).getByRole("link", {
-				name: "Changelog",
-			});
-			expect(link.nextElementSibling).toBe(within(drawer).getByTestId("version-line"));
-			expect(within(drawer).getByRole("list")).not.toContainElement(link);
+			const link = within(drawer).getByTestId("version-line");
+			expect(link).toHaveAttribute("href", "/changelog");
+			expect(link.getAttribute("aria-label")?.startsWith(VERSION_LINE)).toBe(true);
 			expect(link).not.toHaveAttribute("aria-current");
 			expect(link.style.background).toBe("transparent");
 			await userEvent.click(link);
@@ -128,17 +144,71 @@ describe("drawer change log link (S134 AC 3)", () =>
 			await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 		});
 
-		it(`S134 AC 3: ${variant}: on /changelog the drawer's link is current and no nav item is active`, async () =>
+		it(`S285 AC 4: ${variant}: on /changelog the drawer's version link is current and no nav item is active`, async () =>
 		{
 			renderShell("/changelog", WIDTHS[variant]);
 			const drawer = await openDrawer();
-			const link = within(drawer).getByRole("link", {
-				name: "Changelog",
-			});
+			const link = within(drawer).getByTestId("version-line");
 			expect(link).toHaveAttribute("aria-current", "page");
 			expect(link.style.background).toBe("var(--bt-primary)");
 			const current = within(drawer).getAllByRole("link").filter((a) => a.getAttribute("aria-current") === "page");
 			expect(current).toEqual([link]);
+		});
+
+		it(`S285 AC 3: ${variant}: More left expanded in the drawer starts collapsed when the drawer opens again`, async () =>
+		{
+			renderShell("/standings", WIDTHS[variant]);
+			let drawer = await openDrawer();
+			await userEvent.click(within(drawer).getByRole("button", {
+				name: "More",
+			}));
+			expect(within(drawer).getByRole("button", {
+				name: "More",
+			})).toHaveAttribute("aria-expanded", "true");
+			await userEvent.keyboard("{Escape}");
+			await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+			drawer = await openDrawer();
+			expect(within(drawer).getByRole("button", {
+				name: "More",
+			})).toHaveAttribute("aria-expanded", "false");
+			expect(within(drawer).queryByRole("link", {
+				name: "About",
+			})).toBeNull();
+		});
+
+		it(`S285 AC 3: ${variant}: reopened while its close is still running, the drawer starts More collapsed`, async () =>
+		{
+			renderShell("/standings", WIDTHS[variant]);
+			const first = await openDrawer();
+			await userEvent.click(within(first).getByRole("button", {
+				name: "More",
+			}));
+			fireEvent.keyDown(first, {
+				key: "Escape",
+			});
+			// Still mounted: the close transition is running.
+			expect(screen.queryByRole("dialog")).not.toBeNull();
+			fireEvent.click(within(screen.getByRole("banner")).getByRole("button", {
+				name: "Open navigation",
+			}));
+			const again = await screen.findByRole("dialog");
+			expect(within(again).getByRole("button", {
+				name: "More",
+			})).toHaveAttribute("aria-expanded", "false");
+		});
+
+		it(`S285 AC 3: ${variant}: choosing a link in More opens its page and closes the drawer`, async () =>
+		{
+			renderShell("/standings", WIDTHS[variant]);
+			const drawer = await openDrawer();
+			await userEvent.click(within(drawer).getByRole("button", {
+				name: "More",
+			}));
+			await userEvent.click(within(drawer).getByRole("link", {
+				name: "About",
+			}));
+			expect(screen.getByLabelText("path")).toHaveTextContent(/^\/about$/);
+			await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 		});
 	}
 });
@@ -244,23 +314,93 @@ describe("desktop rail", () =>
 
 describe("game route", () =>
 {
-	it("game route on mobile: no app header, so the page's game top bar leads", () =>
+	for (const variant of ["mobile", "medium"] as const)
 	{
-		renderShell("/game/745001", WIDTHS.mobile);
-		expect(screen.queryByRole("banner")).toBeNull();
-		expect(screen.queryByRole("button", {
+		it(`S285 AC 2: game route on ${variant}: the app's top bar is always shown, so its menu button opens the drawer with More and the menu's foot`, async () =>
+		{
+			renderShell("/game/745001", WIDTHS[variant]);
+			const header = screen.getByRole("banner");
+			expect(screen.getByLabelText("variant")).toHaveTextContent(variant);
+			// The header comes before the page, whose game top bar sits under it.
+			expect(header.compareDocumentPosition(screen.getByRole("main")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+			const drawer = await openDrawer();
+			expect(within(drawer).getByRole("button", {
+				name: "More",
+			})).toBeInTheDocument();
+			expect(within(drawer).getByTestId("menu-foot")).toContainElement(within(drawer).getByTestId("version-line"));
+			expect(within(drawer).getByRole("link", {
+				name: "Attributions",
+			})).toHaveAttribute("href", "/attributions");
+		});
+	}
+
+	for (const variant of ["mobile", "medium"] as const)
+	{
+		it(`S285 AC 2 game pointer: ${variant} game route after an update: A17's notice shows and no pointer is aimed at the app header's menu button`, () =>
+		{
+			const pointer: AfterUpdate = {
+				release: "v3.2.0",
+				end: vi.fn(),
+				timeLeft: () => 10_000,
+			};
+			renderShell("/game/745001", WIDTHS[variant], "plain", pointer);
+			expect(screen.getByTestId("after-update-notice")).toBeInTheDocument();
+			expect(screen.queryByTestId("after-update-pointer")).toBeNull();
+			expect(within(screen.getByRole("banner")).getByRole("button", {
+				name: "Open navigation",
+			})).not.toHaveAttribute("aria-describedby");
+		});
+	}
+
+	it("S285 AC 2 game pointer: off a game route at mobile the same pointer is aimed at the menu button (the contrast)", () =>
+	{
+		const pointer: AfterUpdate = {
+			release: "v3.2.0",
+			end: vi.fn(),
+			timeLeft: () => 10_000,
+		};
+		renderShell("/standings", WIDTHS.mobile, "plain", pointer);
+		expect(screen.queryByTestId("after-update-notice")).toBeNull();
+		const shown = screen.getByTestId("after-update-pointer");
+		expect(within(screen.getByRole("banner")).getByRole("button", {
 			name: "Open navigation",
-		})).toBeNull();
-		expect(screen.getByLabelText("variant")).toHaveTextContent("mobile");
+		}).getAttribute("aria-describedby")).toBe(shown.closest("[id]")?.id ?? shown.id);
 	});
 
-	it("game route on desktop: no app header, the rail stays", () =>
+	for (const how of ["the notice's tap", "the menu button"] as const)
+	{
+		it(`S285 AC 2 game pointer: mobile game route, ${how}: the moment ends exactly once and the change log's modal opens`, async () =>
+		{
+			const end = vi.fn();
+			renderShell("/game/745001", WIDTHS.mobile, "plain", {
+				release: "v3.2.0",
+				end,
+				timeLeft: () => 10_000,
+			});
+			if (how === "the menu button")
+			{
+				await userEvent.click(within(screen.getByRole("banner")).getByRole("button", {
+					name: "Open navigation",
+				}));
+			}
+			else
+			{
+				await userEvent.click(within(screen.getByTestId("after-update-notice")).getByRole("button"));
+			}
+			expect(end).toHaveBeenCalledTimes(1);
+			expect(await screen.findByTestId("changelog-modal")).toBeInTheDocument();
+			expect(screen.queryAllByRole("dialog").filter((d) => within(d).queryByTestId("menu-foot"))).toEqual([]);
+		});
+	}
+
+	it("S285 AC 2: game route on desktop: no app header, the rail stays with its foot", () =>
 	{
 		renderShell("/game/745001", WIDTHS.desktop);
 		expect(screen.queryByRole("banner")).toBeNull();
-		expect(screen.getByRole("navigation", {
+		const rail = screen.getByRole("navigation", {
 			name: "Main",
-		})).toBeInTheDocument();
+		});
+		expect(within(rail).getByTestId("menu-foot")).toBeInTheDocument();
 	});
 });
 
@@ -312,14 +452,15 @@ describe("account control, signed out and signed in", () =>
 	});
 });
 
-describe("footer at the window's bottom on a short page (#525)", () =>
+describe("no footer; the Live strip at the page's bottom (S285 AC 1; #525)", () =>
 {
-	// Owner, 2026-11-24: "It's never pinned, but the content's minimum height should be either a percentage of the
-	// viewport height or something similar to avoid a highwater footer." jsdom lays nothing out and loads no
-	// stylesheet, so this checks the flex chain that does it in a browser: the shell is at least the window's
-	// height (`.bt-shell`, `100dvh` after a `100vh` fallback), its content column stretches to it, and `<main>`
-	// takes the leftover height, so the footer after it starts at the window's bottom; taller content pushes it
-	// down. The footer itself is never pinned (A14).
+	const CREDIT = "Video is from MLBAM and data is sourced from MLB and others.";
+
+	// The owner, 2026-12-01: "Put it at the bottom as if the footer were still there but 0 height". jsdom lays
+	// nothing out and loads no stylesheet, so this checks the flex chain that puts it there in a browser: the
+	// shell is at least the window's height (`.bt-shell`, `100dvh` after a `100vh` fallback), its content column
+	// stretches to it, and `<main>` takes the leftover height, so the strip after it ends at the window's bottom
+	// on a short page (A18, A20); taller content pushes it down. The strip itself is never pinned.
 	it("the shell's stylesheet rule is at least the window's height: 100vh, then 100dvh where supported", () =>
 	{
 		const sheet = postcss.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../styles.css"), "utf8"));
@@ -334,20 +475,78 @@ describe("footer at the window's bottom on a short page (#525)", () =>
 		expect(heights).toEqual(["100vh", "100dvh"]);
 	});
 
-	it.each([
-		["mobile", 375],
-		["desktop", 1280],
-	] as const)("%s: <main> grows to fill the window's leftover height, so the footer after it sits at the bottom", (_name, width) =>
+	for (const who of ["signed out", "signed in"] as const)
 	{
-		renderShell("/", width);
+		for (const live of [false, true])
+		{
+			for (const [name, width] of [["mobile", WIDTHS.mobile], ["desktop", WIDTHS.desktop]] as const)
+			{
+				it(`S285 AC 1 ${who}, ${live ? "live" : "not live"}, ${name}: no footer, no footer headings and no credit line anywhere in the shell; ${live ? "the strip is the last thing after <main>" : "no strip"}`, async () =>
+				{
+					if (who === "signed in") setSessionToken(DEV_SIGN_IN_TOKEN);
+					renderShell("/games/2024-07-04", width, live ? "live" : "plain");
+					await screen.findByRole("button", {
+						name: who === "signed in" ? "Account" : "Sign in",
+					});
+					expect(screen.queryByRole("contentinfo")).toBeNull();
+					expect(document.querySelector("footer")).toBeNull();
+					expect(screen.queryByTestId("site-footer")).toBeNull();
+					for (const heading of ["Baseball Theater", "Legal"]) expect(screen.queryByText(heading, {
+						selector: "p, h1, h2, h3, h4, h5, h6",
+					})).toBeNull();
+					expect(document.body.textContent).not.toContain(CREDIT);
+					const main = screen.getByRole("main");
+					const column = main.parentElement!;
+					expect(column.parentElement).toHaveClass("bt-shell");
+					expect(column.style.display).toBe("flex");
+					expect(column.style.flexDirection).toBe("column");
+					expect(main.style.flexGrow).toBe("1");
+					const strip = screen.queryByTestId("footer-live-strip");
+					if (!live)
+					{
+						expect(strip).toBeNull();
+						expect(main.nextElementSibling).toBeNull();
+						return;
+					}
+					expect(strip).not.toBeNull();
+					expect(strip!.previousElementSibling).toBe(main);
+					expect(strip!.nextElementSibling).toBeNull();
+					expect(strip!.childElementCount).toBe(1);
+					expect(strip).toHaveTextContent("Live Data · Active");
+					expect(strip!.style.position).toBe("");
+				});
+			}
+		}
+	}
+
+	it("S285 AC 1: the strip goes when the page's mode turns from live to plain (its socket closed), the shell staying mounted", async () =>
+	{
+		viewport(WIDTHS.mobile);
+		function Toggle({ setFooter }: { setFooter: SetFooterMode })
+		{
+			const [live, setLive] = useState(true);
+			useFooterMode(setFooter, live ? "live" : "plain");
+			return <button type="button" onClick={() => setLive(false)}>socket closes</button>;
+		}
+		render(
+			<MantineProvider>
+				<QueryClientProvider client={createQueryClient()}>
+					<SessionProvider>
+						<MemoryRouter initialEntries={["/games/2024-07-04"]}>
+							<AppShellLayout>
+								{(_variant, setFooter) => <Toggle setFooter={setFooter} />}
+							</AppShellLayout>
+						</MemoryRouter>
+					</SessionProvider>
+				</QueryClientProvider>
+			</MantineProvider>,
+		);
 		const main = screen.getByRole("main");
-		const column = main.parentElement!;
-		expect(column.parentElement).toHaveClass("bt-shell");
-		expect(column.style.display).toBe("flex");
-		expect(column.style.flexDirection).toBe("column");
-		expect(main.style.flexGrow).toBe("1");
-		const footer = screen.getByRole("contentinfo");
-		expect(footer.previousElementSibling).toBe(main);
-		expect(footer.style.position).toBe("");
+		expect(main.nextElementSibling).toBe(screen.getByTestId("footer-live-strip"));
+		await userEvent.click(screen.getByRole("button", {
+			name: "socket closes",
+		}));
+		expect(screen.queryByTestId("footer-live-strip")).toBeNull();
+		expect(screen.getByRole("main")).toBe(main);
 	});
 });

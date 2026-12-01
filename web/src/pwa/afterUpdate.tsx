@@ -156,8 +156,9 @@ export function resetAfterUpdate(): void
 
 /**
  * The pointer itself (Figma `after-update-pointer` 651:13439; A9's `updated-pointer-*` frames): Mantine's
- * `Popover` with its arrow, opened on `children`, the menu's change log link (rail) or the menu button
- * (drawer layouts), as the shell chooses by its `LayoutVariant`. A Raised popover 264px wide with a
+ * `Popover` with its arrow, opened on `children`, the menu's version link (rail; S285, shell-scoreboard A20
+ * answer (a), owner, 2026-12-01: "The version link (Recommended)", where it aimed at the menu's Changelog link
+ * until that link went) or the menu button (drawer layouts), as the shell chooses by its `LayoutVariant`. A Raised popover 264px wide with a
  * hairline edge and 8px corners: "Update complete", "You're on <release>. What changed is in the
  * changelog." and the link "Open the changelog" (`Link=Yes`); on the change log page "… What changed is
  * on this page." and no link (`Link=No`). A 2px countdown line along its foot shrinks over the 10 seconds.

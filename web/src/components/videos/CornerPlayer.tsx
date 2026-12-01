@@ -80,8 +80,9 @@ function liftAboveFloats(): number
  * It is always mounted, hidden while it holds nothing, so a host unmounting mid-commit always has
  * somewhere to hand a playing clip. It sits above the update notice and the after-update notice
  * (`bottomFloat`) and a docked bottom bar (`bottomBar`, S202), re-measured as boxes come and go or
- * resize, as the bar moves and as the window resizes, and the shell leaves room after the footer
- * (`CornerSpace`) so the footer's Live strip scrolls clear of it. Its z-index matches the notices' (150): above the page, below Mantine's modals and drawers (200).
+ * resize, as the bar moves and as the window resizes, and the shell leaves room after the page's end
+ * (`CornerSpace`) so the Live strip there (no footer since S285) scrolls clear of it. Its z-index matches the
+ * notices' (150): above the page, below Mantine's modals and drawers (200).
  *
  * It sits last in the tab order. When a press put it there (the tool row's Mini player button, whose
  * own button goes with the dialog), each new `focusRequest` moves focus to its first control, so a

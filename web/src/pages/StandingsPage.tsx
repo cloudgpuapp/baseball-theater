@@ -196,7 +196,7 @@ export function StandingsPage({ variant = "desktop", setFooter }: { variant?: La
 		});
 	};
 
-	// No shell footer until the tables (or the error) are in, so it never jumps (S142; `FooterMode`).
+	// The shell's page end held back until the tables (or the error) are in, so nothing jumps (S142; `FooterMode`).
 	useFooterMode(setFooter, failed || display ? "plain" : "none");
 	let body;
 	if (failed)
@@ -262,8 +262,8 @@ function byLeague(divisions: readonly StandingsDivision[]): StandingsDivision[][
 /**
  * The page under its heading once a table is in: the switch (marking `shown`, the view the address
  * asks for, even while its table is still on its way), the World Series box, the drawn view's tables
- * and the clinch legend (in the switch's panel when there is a switch). The site footer after it is
- * the shell's (S142), with no Live strip: Standings opens no WebSocket (S148; A13 Which pages).
+ * and the clinch legend (in the switch's panel when there is a switch). Nothing follows it: no page ends
+ * in a footer (S285), and Standings opens no WebSocket, so no Live strip (S148; A13 Which pages).
  */
 function StandingsBody({
 	display, shown, day, date, variant, onChoose,

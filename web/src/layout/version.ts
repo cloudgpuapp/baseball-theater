@@ -2,6 +2,9 @@
  * The build's version line, printed at the foot of the nav rail and drawer with
  * no label, in the ratified shape `v3.2.0 (40767e9)`: release, then short commit
  * (S56 A2: "v3.0.0 (c46e853)"; S58 A5; #47, owner 2026-11-13: "use parentheses").
+ * Since S285 it is the menu's link to the change log, its words unchanged (shell-scoreboard
+ * A20; owner, 2026-12-01: "Turn the version/build text into a link which opens the changelog,
+ * and center it in the sidebar"; `NavRail`'s `VersionLink`).
  *
  * The release is the milestone of the pull request whose merge commit was built
  * (`scripts/build-release.sh`, run by each deploy in `.github/workflows/deploy.yml`),

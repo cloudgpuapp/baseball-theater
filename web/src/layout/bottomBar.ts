@@ -5,7 +5,8 @@
  * (owner, 2026-11-29, A9-Q7: "Above the strip (Recommended)").
  *
  * The bar is `position: sticky` in the page's content, not fixed: while the page scrolls it stays at
- * the screen's bottom edge, and at the page's end it comes to rest above the footer, higher up. So its
+ * the screen's bottom edge, and at the page's end it comes to rest above the Live strip (the footer until
+ * S285), higher up, or at the page's end where there is none. So its
  * reach is measured, not assumed: the distance from the screen's bottom to its top, re-measured as the
  * page scrolls, as the window or the bar resizes, and as the bar's parent resizes (an at-bat opening or
  * closing on a page shorter than the screen moves the bar with no scroll, and the shell's minimum
@@ -43,7 +44,7 @@ export function onBottomBar(listen: () => void): () => void
 /**
  * Records the bar's reach and height and tells the CSS variable, the scroll padding and the listeners,
  * when either changed. The scroll padding is the bar's own band (its height, at most its reach): at rest
- * above the footer the reach also spans the footer, which focus may land on and which the bar doesn't cover.
+ * above the Live strip the reach also spans the strip, which the bar doesn't cover.
  */
 function publish(next: number, height: number): void
 {

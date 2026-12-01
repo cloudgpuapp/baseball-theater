@@ -17,7 +17,7 @@ import { SIGN_IN_CALLBACK_PATH } from "@bt/domain";
 /**
  * Signed out on `/settings`: if this browser's account was just deleted, A5's
  * page, once; otherwise off to the scoreboard. The server alone knows (S87's
- * `HttpOnly` cookie), so the page stays empty while it is asked (S79). The shell's footer is
+ * `HttpOnly` cookie), so the page stays empty while it is asked (S79). The shell's page end is
  * off while it is asked as well as on the deleted page (A5; S142), and `SignedInOnly` keeps it
  * off while the session itself loads, so the deleted page never shows it at any step. The hook
  * runs before the early return, as hooks must.
@@ -40,8 +40,8 @@ function SignedInOnly({ children, setFooter }: { children: ReactNode;
 	setFooter: SetFooterMode; })
 {
 	const session = useSession();
-	// No footer while the session loads, as on any loading page (S142): Settings and the deleted page
-	// then draw it, or not, once they know.
+	// The shell's page end held back while the session loads, as on any loading page (S142): Settings and
+	// the deleted page then say, once they know.
 	useFooterMode(setFooter, session.status === "loading" ? "none" : null);
 	if (session.status === "loading") return null;
 	if (session.status === "signedOut") return <SignedOutSettings setFooter={setFooter} />;
@@ -49,7 +49,7 @@ function SignedInOnly({ children, setFooter }: { children: ReactNode;
 }
 
 /**
- * A page's loading treatment (`ViewState`'s) with the shell's footer held back until the page
+ * A page's loading treatment (`ViewState`'s) with the shell's page end held back until the page
  * settles (S142; `FooterMode`): a route's chunk arriving, the sign-in hand-off.
  */
 function Loading({ setFooter }: { setFooter: SetFooterMode })
@@ -87,9 +87,9 @@ const LegalPage = lazy(() => import("./pages/LegalPage.js").then((m) => ({
  * The routes, each page given the pairing the layout host settled (S60). While a page's
  * chunk arrives, the page area shows ViewState's loading treatment (S110), the one every
  * page uses while its data loads, so there is no extra screen. `setFooter` is the shell's say
- * over the site footer (S142), passed to the pages that change it: every page with a loading state
- * (no footer until it settles), the game page (its live socket) and the deleted-account page (no
- * footer). Required, so the app can't drop the wiring; a render with no shell passes a no-op.
+ * over the page's end, since S285 only A13's Live strip (S142), passed to the pages that change it:
+ * every page with a loading state (nothing until it settles), the game page (its live socket) and the
+ * deleted-account page (nothing). Required, so the app can't drop the wiring; a render with no shell passes a no-op.
  */
 export function AppRoutes({ variant, setFooter }: { variant: LayoutVariant;
 	setFooter: SetFooterMode; })
@@ -108,11 +108,11 @@ export function AppRoutes({ variant, setFooter }: { variant: LayoutVariant;
 				<Route path="/search" element={<SearchPage variant={variant} />} />
 				{/* The change log is for everyone, signed in or not (A9, ratified 2026-11-19). */}
 				<Route path="/changelog" element={<ChangelogPage setFooter={setFooter} />} />
-				{/* The footer's pages of words (S154), for everyone, each its own route; static text, so no loading state of their own. */}
+				{/* The pages of words the menu links (S154; S285's More and foot), for everyone, each its own route; static text, so no loading state of their own. */}
 				<Route path="/about" element={<LegalPage page="about" />} />
 				<Route path="/privacy" element={<LegalPage page="privacy" />} />
 				<Route path="/terms" element={<LegalPage page="terms" />} />
-				{/* The page the footer's credit line links (S253), naming each source of BT's video and data. */}
+				{/* The page naming each source of BT's video and data (S253), linked from the menu's foot (S285). */}
 				<Route path="/attributions" element={<LegalPage page="attributions" />} />
 				<Route path="/settings" element={<SignedInOnly setFooter={setFooter}><SettingsPage variant={variant} /></SignedInOnly>} />
 				<Route path={SIGN_IN_CALLBACK_PATH} element={<SignInCallback setFooter={setFooter} />} />

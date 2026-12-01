@@ -58,8 +58,10 @@ export default defineConfig({
 				// lines 99.1, functions 97.16, branches 98.11, statements 99.1.
 				// Raised 2026-11-22 by S130 (Standings' views, switch, box, legend and title tests; earlier lag folded in):
 				// lines 99.21, functions 98.22, branches 98.38, statements 99.21.
+				// Raised 2026-12-01 by S285 (the menu's More list and foot, no footer): functions 99.03 (lines 99.59,
+				// branches 98.12, statements 99.59 keep their floors).
 				lines: 99,
-				functions: 98,
+				functions: 99,
 				branches: 98,
 				statements: 99,
 			},

@@ -315,9 +315,9 @@ describe("GamePage live (S19)", () =>
 		// Connecting, not yet open: no marker.
 		expect(screen.queryByTestId("footer-live-strip")).toBeNull();
 		await act(async () => socket.onopen?.({}));
-		const footer = screen.getByRole("contentinfo");
-		expect(footer).toContainElement(screen.getByTestId("footer-live-strip"));
-		expect(footer.firstElementChild).toBe(screen.getByTestId("footer-live-strip"));
+		// No footer since S285: the strip alone follows <main>.
+		expect(screen.queryByRole("contentinfo")).toBeNull();
+		expect(screen.getByRole("main").nextElementSibling).toBe(screen.getByTestId("footer-live-strip"));
 		await act(async () => socket.onclose?.({}));
 		expect(screen.queryByTestId("footer-live-strip")).toBeNull();
 		expect(screen.queryByText("Live Data · Active")).toBeNull();
@@ -342,14 +342,14 @@ describe("GamePage live (S19)", () =>
 		expect(container).not.toHaveTextContent(/Fetched|baseball\.theater/);
 	});
 
-	it("S148 AC 1 game, socket open: the footer opens with the strip (S142 adds the links under it): no 'Fetched … ago', no 'baseball.theater'", async () =>
+	it("S148 AC 1 game, socket open: the strip follows <main>, with no footer since S285: no 'Fetched … ago', no 'baseball.theater'", async () =>
 	{
 		const { container } = renderGameInShell("live");
 		const socket = await opened();
 		await act(async () => socket.onopen?.({}));
-		const footer = await screen.findByRole("contentinfo");
-		expect(footer.firstElementChild).toBe(screen.getByTestId("footer-live-strip"));
-		expect(footer.firstElementChild).toHaveTextContent(/^Live Data · Active$/);
+		const strip = await screen.findByTestId("footer-live-strip");
+		expect(screen.getByRole("main").nextElementSibling).toBe(strip);
+		expect(strip).toHaveTextContent(/^Live Data · Active$/);
 		expect(container).not.toHaveTextContent(/Fetched|baseball\.theater/);
 	});
 });

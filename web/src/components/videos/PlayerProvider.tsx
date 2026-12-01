@@ -373,8 +373,8 @@ export function PlayerProvider({ children, variant = "desktop" }: { children: Re
 }
 
 /**
- * The room the corner player needs at the page's end (S198 AC 4): drawn after the site footer while
- * the corner shows, so the footer, its Live strip included, always scrolls clear above it.
+ * The room the corner player needs at the page's end (S198 AC 4): drawn after the Live strip (the site
+ * footer until S285 took it away) while the corner shows, so the strip always scrolls clear above it.
  */
 export function CornerSpace({ variant }: { variant: LayoutVariant })
 {
