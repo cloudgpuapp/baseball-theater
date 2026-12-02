@@ -21,7 +21,8 @@
 # hook but marks a forced turn with `loop_count` above 0 instead of Claude Code's
 # `stop_hook_active: true`, and sets no loop limit on Claude Code hooks (B481), so the guard keys
 # on the state file alone, never on either flag.
-# A due review already recorded on an open pull request counts as handled (same owner words):
+# A due review already recorded on an open pull request counts as handled (same owner words; in the separate
+# layout, S293, records have no pull requests, so the scan is skipped and nothing counts as handled):
 # the review ran and its entry waits to merge, so asking again only re-runs it. Its entry is an
 # added `docs/v3/audit/<date>/<stamp>-<kind>-review.md` (or `-skip.md` / `-answers.md`) on a pull
 # request from this repository (never a fork's), and it covers only what was due at its branch's
@@ -36,7 +37,12 @@ mode="${1:-stop}"
 [ -t 0 ] || cat >/dev/null # the hook payload; the guard needs none of it
 cd "$(dirname "$0")/.." || exit 0
 
-LEDGER="docs/v3/AUDIT.md"
+# The resolver's ledger (S293; scripts/lib/backlog-dir.sh): docs/v3/AUDIT.md in today's layout, as before, or the
+# backlog checkout's in the separate layout.
+# shellcheck source=lib/backlog-dir.sh
+. scripts/lib/backlog-dir.sh
+backlog_resolve 2>/dev/null
+LEDGER="${BT_AUDIT_LEDGER:-docs/v3/AUDIT.md}"
 
 # Blocked if the newest review or answers entry of the kind is a blocked review (ledger.ts
 # reviewBlocked, the ledger's one parser). A ledger that can't be read counts as blocked, so
@@ -57,6 +63,9 @@ pending_read=""
 pending_entries() {
   [ -n "$pending_read" ] && return 0
   pending_read=1
+  # In the separate layout (S293) records are committed straight to the backlog repository: they have no pull
+  # requests, so there is nothing pending to scan, and every due review is asked for.
+  [ "$BT_BACKLOG_LAYOUT" = separate ] && return 0
   local cache prs n sha files failed=""
   cache="$(git rev-parse --git-dir)/bt-review-gate-prs"
   if [ -n "$(find "$cache" -mmin -1 2>/dev/null)" ]; then

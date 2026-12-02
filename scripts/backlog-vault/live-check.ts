@@ -41,6 +41,7 @@ import type {
 import {
 	appliedKey, appliedRecords, cacheDir, closingEvent, designGate, ghRunner, isLive, itemFromIssue, listComments, NoCacheError, readCache, readIssue, STATUSES, trustedId,
 } from "./github.ts";
+import { recordsInGit, resolveBacklog } from "./backlog-dir.ts";
 import { FRAGMENT_NAME } from "./ledger.ts";
 import type { TextRecord } from "./text-records.ts";
 import {
@@ -365,15 +366,16 @@ export function liveCheck(input: LiveInput): LiveReport
 }
 
 /**
- * The text records (migration, create, edit) on `ref` under docs/v3/audit, read with `git ls-tree` and
- * one `git cat-file --batch` (no checkout), or undefined when `ref` doesn't exist.
+ * The text records (migration, create, edit) on `ref` under the records folder `dir` (docs/v3/audit in today's
+ * layout, the backlog checkout's audit/ when separate: backlog-dir.ts recordsInGit, S293), read with `git ls-tree`
+ * and one `git cat-file --batch` (no checkout) in the records' repository `root`, or undefined when `ref` doesn't exist.
  */
-export function readStageRecords(root: string, ref: string): TextRecord[] | undefined
+export function readStageRecords(root: string, ref: string, dir = "docs/v3/audit"): TextRecord[] | undefined
 {
 	let paths: string[];
 	try
 	{
-		paths = execFileSync("git", ["ls-tree", "-r", "--name-only", ref, "--", "docs/v3/audit"], {
+		paths = execFileSync("git", ["ls-tree", "-r", "--name-only", ref, "--", dir], {
 			cwd: root,
 			encoding: "utf8",
 			stdio: ["ignore", "pipe", "ignore"],
@@ -401,7 +403,7 @@ export function readStageRecords(root: string, ref: string): TextRecord[] | unde
 		const size = Number(out.subarray(at, eol).toString("utf8").split(" ")[2]);
 		const text = out.subarray(eol + 1, eol + 1 + size).toString("utf8");
 		at = eol + 1 + size + 1;
-		records.push(parseRecord(text, path.slice("docs/v3/audit/".length)));
+		records.push(parseRecord(text, path.slice(`${dir}/`.length)));
 	}
 	return records;
 }
@@ -439,9 +441,9 @@ function refExists(root: string, ref: string): boolean
  * since a local fetch) is read (S165): `git fetch --no-tags origin
  * +refs/heads/stage:refs/remotes/origin/stage`, with `--depth=1` only in a shallow checkout (CI's), so a
  * full clone never becomes shallow. Returns why it failed, or undefined. `ci.yml` stays as the owner
- * approved it: the fetch is here.
+ * approved it: the fetch is here. In the separate layout (S293) it fetches the backlog checkout's `main` instead.
  */
-export function fetchStage(root: string): string | undefined
+export function fetchStage(root: string, branch = "stage"): string | undefined
 {
 	try
 	{
@@ -450,7 +452,7 @@ export function fetchStage(root: string): string | undefined
 			encoding: "utf8",
 			stdio: ["ignore", "pipe", "ignore"],
 		}).trim() === "true";
-		execFileSync("git", ["fetch", "--quiet", "--no-tags", ...(shallow ? ["--depth=1"] : []), "origin", "+refs/heads/stage:refs/remotes/origin/stage"], {
+		execFileSync("git", ["fetch", "--quiet", "--no-tags", ...(shallow ? ["--depth=1"] : []), "origin", `+refs/heads/${branch}:refs/remotes/origin/${branch}`], {
 			cwd: root,
 			stdio: ["ignore", "ignore", "pipe"],
 		});
@@ -465,7 +467,8 @@ export function fetchStage(root: string): string | undefined
 /**
  * The live check as `cli.ts check --live` runs it: the cache in the main checkout of `root` (no cache
  * throws {@link NoCacheError}), the tree's records, `origin/stage`'s (`BT_STAGE_REF`; fetched first in
- * CI, `GITHUB_ACTIONS=true` in `env`, or when missing), and reads through `gh`.
+ * CI, `GITHUB_ACTIONS=true` in `env`, or when missing), and reads through `gh`. In the separate layout (S293) the
+ * published records are the backlog checkout's `origin/main` (backlog-dir.ts recordsInGit), fetched the same way.
  */
 export function runLiveCheck(root: string, env: Record<string, string | undefined> = process.env, run: GhRunner = ghRunner, now = new Date()): LiveReport
 {
@@ -476,15 +479,17 @@ export function runLiveCheck(root: string, env: Record<string, string | undefine
 		throw new NoCacheError(dir);
 	}
 	const ci = env.GITHUB_ACTIONS === "true";
-	const ref = env.BT_STAGE_REF ?? "origin/stage";
-	const fetchError = ref === "origin/stage" && (ci || !refExists(root, ref)) ? fetchStage(root) : undefined;
+	const at = recordsInGit(root, env);
+	const ref = at.ref;
+	const published = resolveBacklog(root, env).mainRef;
+	const fetchError = ref === published && (ci || !refExists(at.git, ref)) ? fetchStage(at.git, published.replace(/^origin\//, "")) : undefined;
 	const io = {
 		run,
 	};
 	const report = liveCheck({
 		cache,
 		records: readRecords(fragmentsDir(env)),
-		stageRecords: readStageRecords(root, ref),
+		stageRecords: readStageRecords(at.git, ref, at.dir),
 		comments: (n) => listComments(io, n),
 		closeEvent: (n) => closingEvent(io, n, cache.repo),
 		freshIssue: (n) => readIssue(io, n),
@@ -493,7 +498,7 @@ export function runLiveCheck(root: string, env: Record<string, string | undefine
 	});
 	if (fetchError !== undefined)
 	{
-		report.warnings.unshift(`could not fetch origin/stage (${fetchError}): stage's newest records may be missing`);
+		report.warnings.unshift(`could not fetch ${published} (${fetchError}): its newest records may be missing`);
 	}
 	return report;
 }

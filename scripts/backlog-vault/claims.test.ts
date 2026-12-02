@@ -1729,7 +1729,7 @@ describe("CLI in a temp root", () =>
 	it("audit.sh edit --review refuses a claimed item (exit 1), and lets an unclaimed one through", () =>
 	{
 		const scripts = join(dirname(fileURLToPath(import.meta.url)), "..");
-		for (const f of ["audit.sh", "lib/reverify.sh"])
+		for (const f of ["audit.sh", "lib/reverify.sh", "lib/backlog-dir.sh"])
 		{
 			mkdirSync(dirname(join(root, "scripts", f)), {
 				recursive: true,

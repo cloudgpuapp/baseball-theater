@@ -9,6 +9,22 @@
 # from before the status folders, when every note sat flat in stories/.
 #
 # Sourced, not executed. The caller owns `cd` (repo root) and its exit.
+#
+# Two histories (S293): the notes and text records are records, so story_changes, record_changes, migrated_ids,
+# record_body and cache_removed ask the records' repository (`git -C "$BT_BACKLOG_GIT"`, scripts/lib/backlog-dir.sh)
+# and take a base commit of that repository: in today's layout the product repository itself (`.`), exactly as
+# before; in the separate layout the backlog checkout. The product's own files (ARCHITECTURE.md, amendments, rule
+# files, packages, the gate) are still read from the product repository by the callers and verify_changed.
+
+# shellcheck source=backlog-dir.sh
+. "${BASH_SOURCE[0]%/*}/backlog-dir.sh"
+backlog_resolve
+
+# rgit <git args…> — git in the records' repository (the product's own in today's layout).
+rgit() { git -C "${BT_BACKLOG_GIT:-.}" "$@"; }
+
+# records_rel — the records folder as the records' repository names it: docs/v3/audit today, audit when separate.
+records_rel() { if [ -n "${BT_BACKLOG_RECORDS:-}" ]; then backlog_rel "$BT_BACKLOG_RECORDS"; else echo docs/v3/audit; fi; }
 
 # story_changes <base> <head> <stories dir>
 # One tab-separated line per story whose note differs, sorted by ID:
@@ -21,8 +37,8 @@ story_changes()
 {
   local base="$1" head="$2" dir="$3"
   {
-    git ls-tree -r "$base" -- "$dir" | sed 's/^/B /'
-    git ls-tree -r "$head" -- "$dir" | sed 's/^/H /'
+    rgit ls-tree -r "$base" -- "$dir" | sed 's/^/B /'
+    rgit ls-tree -r "$head" -- "$dir" | sed 's/^/H /'
   } | awk '
     {
       # "<B|H> <mode> blob <sha>\t<path>"
@@ -52,7 +68,7 @@ story_changes()
 record_changes()
 {
   local added
-  added="$(git diff --name-only --diff-filter=A "$1" HEAD -- docs/v3/audit |
+  added="$(rgit diff --name-only --diff-filter=A "$1" HEAD -- "$(records_rel)" |
     grep -E -- '-S[0-9]+-(create|edit|migration)\.md$' || true)"
   [ -z "$added" ] && return 0
   # shellcheck disable=SC2086
@@ -63,7 +79,7 @@ record_changes()
 # (S164 retired the notes) is the migration, not a removal.
 migrated_ids()
 {
-  git diff --name-only --diff-filter=A "$1" HEAD -- docs/v3/audit |
+  rgit diff --name-only --diff-filter=A "$1" HEAD -- "$(records_rel)" |
     sed -nE 's#.*-([SB][0-9]+)-migration\.md$#\1#p'
 }
 
@@ -73,7 +89,7 @@ migrated_ids()
 migrated_deletions() { migrated_ids "$1" | while IFS= read -r id; do printf 'D\t%s\t\n' "$id"; done; }
 
 # record_body <path> — a text record's body at HEAD (between its markers).
-record_body() { git show "HEAD:$1" 2>/dev/null | awk '/^<!-- bt-body:end -->$/ { on = 0 } on { print } /^<!-- bt-body:begin -->$/ { on = 1 }'; }
+record_body() { rgit show "HEAD:$1" 2>/dev/null | awk '/^<!-- bt-body:end -->$/ { on = 0 } on { print } /^<!-- bt-body:begin -->$/ { on = 1 }'; }
 
 # record_fields <path> — the text of a record's `### Backlog fields` section (its last one), so a
 # `priority:` line elsewhere in the body is never read as the story's priority.
@@ -84,7 +100,7 @@ record_fields() { record_body "$1" | awk '/^### Backlog fields$/ { buf = ""; on 
 # With no cache github.ts says "no cache: removed events not counted" on stderr and prints nothing.
 cache_removed() {
   [ -f scripts/backlog-vault/github.ts ] || return 0
-  node scripts/backlog-vault/github.ts removed --since "$(git show -s --format=%cI "$1")" || true
+  node scripts/backlog-vault/github.ts removed --since "$(rgit show -s --format=%cI "$1")" || true
 }
 
 # The debt scripts' `--json` report (S163): `pnpm backlog:search seed` reads it to start a review

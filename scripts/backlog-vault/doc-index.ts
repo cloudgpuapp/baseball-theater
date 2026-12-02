@@ -286,7 +286,31 @@ export interface LedgerState
 	head: string;
 }
 
-const BASELINE_HISTORY = "backlog/frame/06 Baseline history.md";
+/**
+ * Where INDEX.md's links to the records go (S293), relative to docs/v3 where INDEX.md is written: `frame` is the
+ * folder holding `frame/` and `records` the one holding AUDIT.md and audit.jsonl. Today's layout is
+ * {@link INLINE_LINKS}; in the separate layout both are the backlog checkout (`../../.backlog`, or wherever
+ * `BT_BACKLOG_DIR` points), so INDEX.md stays at docs/v3/INDEX.md and links into it. `frameOf` names another folder
+ * for a note that stays in the product tree (frame note 00's rules stay with the code).
+ */
+export interface RecordLinks
+{
+	frame: string;
+	records: string;
+	/** The folder holding a frame note's `frame/`, by its key (`frame/00 ….md`), when it isn't `frame`. */
+	frameOf?: Map<string, string>;
+}
+
+/** Today's layout: the frame notes in docs/v3/backlog/, AUDIT.md and audit.jsonl beside INDEX.md. */
+export const INLINE_LINKS: RecordLinks = {
+	frame: "backlog",
+	records: "",
+};
+
+/** A path under `prefix` (none when it is empty). */
+const under = (prefix: string, path: string) => (prefix === "" ? path : `${prefix}/${path}`);
+
+const BASELINE_HISTORY = "frame/06 Baseline history.md";
 
 /**
  * The Current baseline's **As of** line (rule 17), built rather than hand-edited (S156, AC 7): the
@@ -294,7 +318,7 @@ const BASELINE_HISTORY = "backlog/frame/06 Baseline history.md";
  * story's `**Baseline:**` text. A story that finished before S156 has no such line; the frozen
  * Baseline history holds its text.
  */
-export function asOfLine(stories: Pick<Story, "id" | "body">[], ledger: LedgerState): string
+export function asOfLine(stories: Pick<Story, "id" | "body">[], ledger: LedgerState, links: RecordLinks = INLINE_LINKS): string
 {
 	const newest = ledger.entries.filter((e) => e.kind === "completed" && e.story).at(-1);
 	if (newest === undefined)
@@ -303,7 +327,7 @@ export function asOfLine(stories: Pick<Story, "id" | "body">[], ledger: LedgerSt
 	}
 	const text = baselineText(stories.find((s) => s.id === newest.story)?.body ?? "");
 	const what = text === undefined
-		? `landed (its note has no **Baseline:** line; see [Baseline history](${target(BASELINE_HISTORY)})).`
+		? `landed (its note has no **Baseline:** line; see [Baseline history](${target(under(links.frame, BASELINE_HISTORY))})).`
 		: `landed: ${text}`;
 	return `**As of:** ${newest.date} (HEAD \`${ledger.head}\`) — **${newest.story}** ${what}`;
 }
@@ -336,8 +360,13 @@ export function renderDocIndex(input: { docs: IndexedDoc[];
 	live: LiveBacklog | undefined;
 	/** Each recorded story's text at this commit (its snapshot, else its newest text record), for the As of line and Baseline history. */
 	texts: Pick<Story, "id" | "body">[];
-	ledger: LedgerState }): string
+	ledger: LedgerState;
+	/** Where the records' links go ({@link RecordLinks}; today's layout when absent). */
+	links?: RecordLinks;
+	/** No records were found (S293 AC 10): the index lists only the docs, and says so. */
+	noRecords?: string; }): string
 {
+	const links = input.links ?? INLINE_LINKS;
 	const big = new Set(["AUDIT.md", "INDEX.md"]);
 	const history = baselineHistory(input.texts, input.ledger);
 	const docs = input.docs.filter((d) => !big.has(d.path)).sort((a, b) => a.path.localeCompare(b.path));
@@ -358,13 +387,14 @@ export function renderDocIndex(input: { docs: IndexedDoc[];
 		"- **A bug:** its GitHub issue (labelled `bug`, ID `B<issue>`) holds the symptoms; once accepted, its priority is its recorded fields block "
 		+ "(`audit.sh create B<N>`), so bugs and stories are worked in one order (the table below). A bug with no record is "
 			+ "unaccepted until its `create B<N>` merges, and sorts last.",
-		"- **The ledger:** [audit.jsonl](audit.jsonl), one JSON line per entry with the line it starts at in "
-		+ "[AUDIT.md](AUDIT.md) (~1 MB, frozen) or its fragment under `audit/`; read only that entry.",
+		`- **The ledger:** [audit.jsonl](${target(under(links.records, "audit.jsonl"))}), one JSON line per entry with the line it starts at in `
+		+ `[AUDIT.md](${target(under(links.records, "AUDIT.md"))}) (~1 MB, frozen) or its fragment under \`audit/\`; read only that entry.`,
 		"- **The backlog's rules and scheduling:** the frame notes below, by rule number or section.",
 		"",
 		"## Backlog status",
 		"",
-		asOfLine(input.texts, input.ledger),
+		...(input.noRecords === undefined ? [] : [`**No backlog records:** ${input.noRecords}. This index lists only the docs.`, ""]),
+		asOfLine(input.texts, input.ledger, links),
 		"",
 		input.live === undefined
 			? "**Next (generated):** no issue cache — run `pnpm backlog:sync`, then `pnpm backlog:build`."
@@ -373,14 +403,14 @@ export function renderDocIndex(input: { docs: IndexedDoc[];
 		reviewDebtLine(input.ledger.entries),
 		"",
 		"**Baseline history since S156**, newest first (earlier lines: "
-		+ `[Baseline history](${target(BASELINE_HISTORY)}), frozen):${history.length === 0 ? " none yet." : ""}`,
+		+ `[Baseline history](${target(under(links.frame, BASELINE_HISTORY))}), frozen):${history.length === 0 ? " none yet." : ""}`,
 		"",
 		...(history.length === 0 ? [] : [...history, ""]),
 		"## Backlog frame notes",
 		"",
 		"The backlog's rules and the frame around the stories, in this order.",
 		"",
-		...input.frame.flatMap((d, i) => docEntry(d, d.path.replace(/^backlog\/frame\//, "").replace(/\.md$/, ""), i === 0)),
+		...input.frame.flatMap((d, i) => docEntry(d, d.path.replace(/^.*\/?frame\//, "").replace(/\.md$/, ""), i === 0)),
 		"",
 		"## Product and architecture docs",
 		"",
@@ -475,10 +505,11 @@ export function liveBacklog(root: string, records: TextRecord[] = []): LiveBackl
  * docs/v3/). `live` is the issue cache's backlog (liveBacklog); `pnpm backlog:check` passes undefined,
  * so the check never reads the cache.
  */
-export function docIndexFor(notes: Map<string, string>, records: TextRecord[], docs: IndexedDoc[], ledger: LedgerState, live: LiveBacklog | undefined): string
+export function docIndexFor(notes: Map<string, string>, records: TextRecord[], docs: IndexedDoc[], ledger: LedgerState, live: LiveBacklog | undefined,
+	links: RecordLinks = INLINE_LINKS, noRecords?: string): string
 {
 	const frame = [...notes].filter(([key]) => key.startsWith("frame/")).sort(([a], [b]) => a.localeCompare(b)).map(([key, text]) => ({
-		path: `backlog/${key}`,
+		path: under(links.frameOf?.get(key) ?? links.frame, key),
 		text,
 	}));
 	return renderDocIndex({
@@ -487,5 +518,9 @@ export function docIndexFor(notes: Map<string, string>, records: TextRecord[], d
 		live,
 		texts: recordedTexts(records),
 		ledger,
+		links,
+		...(noRecords === undefined ? {} : {
+			noRecords,
+		}),
 	});
 }

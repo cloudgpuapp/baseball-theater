@@ -1,0 +1,409 @@
+/**
+ * Where the backlog's records are (S293): the one reading (ADR-025) every tool asks, in this TypeScript form and in
+ * its shell form, scripts/lib/backlog-dir.sh, which gives the same answer for the shell tools.
+ *
+ * The records are the story text records and ledger fragments (`audit/`), the frozen `AUDIT.md` and
+ * `VAULT-MIGRATION-AUDIT.md`, frame notes 01–06 and frame note 00's review log. Today they sit in the product tree,
+ * under docs/v3/ ("today's layout"). S294 moves them to the private repository `jakelauer/baseball-theater-backlog`,
+ * checked out beside the product ("the separate layout"; owner, 2026-12-02: "I think we should do the 2 repos thing.
+ * The backlog repo could be just direct commits."; asked about issues, "Issues stay, records move (Recommended)").
+ * Every tool stays in the product repository and finds the records through {@link resolveBacklog}, in this order:
+ *
+ * 1. `BT_BACKLOG_DIR`, when set and holding `AUDIT.md`;
+ * 2. else `<main checkout>/.backlog`, when it holds `AUDIT.md`: the main checkout is found through
+ *    `git rev-parse --git-common-dir`, as `.backlog-cache/` and `.run/` are, so every worktree under
+ *    `.claude/worktrees/` shares one backlog checkout;
+ * 3. else the product tree's own `docs/v3/`, when `docs/v3/AUDIT.md` is there (today's layout);
+ * 4. else none: readers warn and writers refuse (`pnpm backlog:clone` makes the checkout).
+ *
+ * A `BT_BACKLOG_DIR` or `.backlog` without `AUDIT.md` is passed over with one warning naming it: the backlog
+ * repository before S294's cut holds only a README, so a checkout cloned early never redirects readers or writers.
+ *
+ * In today's layout the paths are the product-relative ones the tools always used (`docs/v3/AUDIT.md`,
+ * `docs/v3/audit`, …, the records' repository being the product's own, `.`, read at `origin/stage`), so every
+ * answer is unchanged; in the separate layout they are absolute, and the records' repository is the backlog
+ * checkout, read at `origin/main` (records have no pull requests).
+ *
+ *   node scripts/backlog-vault/backlog-dir.ts print   the resolved paths, one `NAME=value` line each (the shell
+ *                                                    form's `backlog_print` prints the same lines)
+ *   node scripts/backlog-vault/backlog-dir.ts anchor <key>   the product commit the backlog checkout's
+ *                                                    migration/anchors.tsv names for <key> (ledger.ts readAnchors), or nothing
+ *   pnpm backlog:clone                               clone the backlog repository into <main checkout>/.backlog;
+ *                                                    refuses while its `main` holds no AUDIT.md (before S294's cut)
+ *   pnpm backlog:pull                                `git -C <backlog> pull --rebase`, then `pnpm backlog:build`
+ */
+
+import { execFileSync, spawnSync } from "node:child_process";
+import {
+	existsSync, realpathSync, renameSync, rmSync,
+} from "node:fs";
+import {
+	dirname, join, relative, resolve,
+} from "node:path";
+import { readAnchors } from "./ledger.ts";
+import { isRunDirectly } from "./run-directly.ts";
+
+/** Which layout the records are in: a separate backlog checkout, today's product tree, or nowhere. */
+export type BacklogLayout = "separate" | "inline" | "none";
+
+/** The resolved places. Paths are product-relative in today's layout, absolute in the separate one; undefined with none. */
+export interface BacklogPaths
+{
+	layout: BacklogLayout;
+	/** The folder holding AUDIT.md: `docs/v3` today, the backlog checkout when separate. */
+	dir: string | undefined;
+	/** The frozen ledger (`BT_AUDIT_LEDGER` in the separate layout). */
+	ledger: string | undefined;
+	/** The records folder: text records and ledger fragments. */
+	records: string | undefined;
+	/** The frame notes folder. */
+	frame: string | undefined;
+	/** The notes folder cli.ts reads (`--dir`): it holds `frame/`. */
+	notes: string | undefined;
+	/** The records' repository's top level, for `git -C`: `.` (the product's own) today. */
+	git: string | undefined;
+	/** That repository's git directory, absolute (the commit helper's lock lives there). */
+	gitDir: string | undefined;
+	/** Where the records' published state is read: `origin/stage` today, `origin/main` when separate. */
+	mainRef: string;
+	/** The built ledger index, audit.jsonl: in docs/v3 today, inside the backlog checkout when separate. */
+	index: string | undefined;
+	/** Run state (S295; no tool reads it yet): the main checkout's `.run` today, `<backlog>/runs` when separate. */
+	runs: string | undefined;
+	/** The owner's pending questions (S295; no tool reads it yet): `.pending` today, `<backlog>/pending` when separate. */
+	pending: string | undefined;
+	/** What was passed over, one line each (a folder without AUDIT.md). */
+	warnings: string[];
+}
+
+/** Runs git in `cwd`, returning its trimmed stdout, or undefined when it fails. */
+function gitOut(cwd: string, args: string[]): string | undefined
+{
+	try
+	{
+		return execFileSync("git", args, {
+			cwd,
+			encoding: "utf8",
+			stdio: ["ignore", "pipe", "ignore"],
+		}).trim();
+	}
+	catch
+	{
+		return undefined;
+	}
+}
+
+/** The main checkout of the repository `root` is in (the parent of its common git dir), or `root` outside git. */
+export function mainCheckout(root: string): string
+{
+	const common = gitOut(root, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+	return common === undefined ? resolve(root) : dirname(common);
+}
+
+/** The top level of the worktree `root` is in, or `root` outside git. */
+function productTop(root: string): string
+{
+	return gitOut(root, ["rev-parse", "--show-toplevel"]) ?? resolve(root);
+}
+
+/**
+ * Where the records are for the product checkout at `root` (any folder inside it), by the order in this module's
+ * header. Reads only the environment's `BT_BACKLOG_DIR` and the file system; prints nothing (the warnings are
+ * returned for the caller to print once).
+ */
+export function resolveBacklog(root: string, env: Record<string, string | undefined> = process.env): BacklogPaths
+{
+	const warnings: string[] = [];
+	const candidates: { dir: string;
+		what: string }[] = [];
+	if (env.BT_BACKLOG_DIR)
+	{
+		// Symlinks resolved, as the shell form's `cd … && pwd -P` resolves them, so both name one path.
+		const given = resolve(root, env.BT_BACKLOG_DIR);
+		candidates.push({
+			dir: existsSync(given) ? realpathSync(given) : given,
+			what: "BT_BACKLOG_DIR",
+		});
+	}
+	const main = mainCheckout(root);
+	const dotBacklog = join(main, ".backlog");
+	if (existsSync(dotBacklog))
+	{
+		candidates.push({
+			dir: dotBacklog,
+			what: "the main checkout's .backlog",
+		});
+	}
+	for (const c of candidates)
+	{
+		if (existsSync(join(c.dir, "AUDIT.md")))
+		{
+			const git = gitOut(c.dir, ["rev-parse", "--show-toplevel"]) ?? c.dir;
+			return {
+				layout: "separate",
+				dir: c.dir,
+				ledger: join(c.dir, "AUDIT.md"),
+				records: join(c.dir, "audit"),
+				frame: join(c.dir, "frame"),
+				notes: c.dir,
+				git,
+				gitDir: gitOut(git, ["rev-parse", "--path-format=absolute", "--git-common-dir"]),
+				mainRef: "origin/main",
+				index: join(c.dir, "audit.jsonl"),
+				runs: join(c.dir, "runs"),
+				pending: join(c.dir, "pending"),
+				warnings,
+			};
+		}
+		warnings.push(`backlog: ${c.what} (${c.dir}) holds no AUDIT.md, so it is passed over (the backlog repository before S294's cut holds only a README)`);
+	}
+	const top = productTop(root);
+	if (existsSync(join(top, "docs/v3/AUDIT.md")))
+	{
+		return {
+			layout: "inline",
+			dir: "docs/v3",
+			ledger: "docs/v3/AUDIT.md",
+			records: "docs/v3/audit",
+			frame: "docs/v3/backlog/frame",
+			notes: "docs/v3/backlog",
+			git: ".",
+			gitDir: gitOut(top, ["rev-parse", "--path-format=absolute", "--git-common-dir"]),
+			mainRef: "origin/stage",
+			index: "docs/v3/audit.jsonl",
+			runs: join(main, ".run"),
+			pending: join(main, ".pending"),
+			warnings,
+		};
+	}
+	return {
+		layout: "none",
+		dir: undefined,
+		ledger: undefined,
+		records: undefined,
+		frame: undefined,
+		notes: undefined,
+		git: undefined,
+		gitDir: undefined,
+		mainRef: "origin/stage",
+		index: undefined,
+		runs: undefined,
+		pending: undefined,
+		warnings,
+	};
+}
+
+/**
+ * The ledger a reader uses: `BT_AUDIT_LEDGER` when set (tests and copies point it at their own), else the resolved
+ * one, else today's `docs/v3/AUDIT.md` (a reader then finds it missing and says so). Relative to the product root.
+ */
+export function ledgerPathFor(root: string, env: Record<string, string | undefined> = process.env): string
+{
+	return env.BT_AUDIT_LEDGER ?? resolveBacklog(root, env).ledger ?? "docs/v3/AUDIT.md";
+}
+
+/** Where git reads the records: the records' repository's top level, the ref its published state is at, and the records folder in it. */
+export interface RecordsInGit
+{
+	/** The repository to run git in (absolute): the product checkout today, the backlog checkout when separate. */
+	git: string;
+	/** `BT_STAGE_REF` when set (tests), else `origin/stage` today and `origin/main` when separate. */
+	ref: string;
+	/** The records folder relative to `git` (`docs/v3/audit` today, `audit` when separate). */
+	dir: string;
+}
+
+/**
+ * Where git questions about the records go (S293 AC 2): `git -C <git>`, reading `<ref>:<dir>`. With no records found
+ * it answers today's places in the product checkout, where git then finds nothing, as it did before.
+ */
+export function recordsInGit(root: string, env: Record<string, string | undefined> = process.env): RecordsInGit
+{
+	const p = resolveBacklog(root, env);
+	const top = productTop(root);
+	const git = p.layout === "separate" ? p.git! : top;
+	return {
+		git,
+		ref: env.BT_STAGE_REF ?? p.mainRef,
+		dir: p.layout === "separate" ? relative(git, p.records!) : "docs/v3/audit",
+	};
+}
+
+/**
+ * The records' repository for the ledger at `ledgerPath` (S293 AC 2): the git checkout it sits in, so `git -C` asks it,
+ * and whether that is a separate backlog checkout. A ledger in the product checkout `productRoot` (today's layout) or
+ * outside any repository (a test's copy) is asked of the product checkout, as before.
+ */
+export function recordsRepoOf(ledgerPath: string, productRoot: string): { git: string;
+	separate: boolean }
+{
+	const records = existsSync(dirname(ledgerPath)) ? gitOut(dirname(ledgerPath), ["rev-parse", "--show-toplevel"]) : undefined;
+	const product = gitOut(productRoot, ["rev-parse", "--show-toplevel"]) ?? productRoot;
+	return records === undefined || records === product ? {
+		git: productRoot,
+		separate: false,
+	} : {
+		git: records,
+		separate: true,
+	};
+}
+
+/** No records were found (layout `none`): readers warn with this, writers refuse with it. */
+export const NO_BACKLOG_MESSAGE = "no backlog records found (no BT_BACKLOG_DIR or .backlog holding AUDIT.md, and no docs/v3/AUDIT.md): run pnpm backlog:clone";
+
+/** The `NAME=value` lines both forms print (`print` here, `backlog_print` in the shell form), in one order. */
+export function printPaths(p: BacklogPaths): string
+{
+	const v = (x: string | undefined) => x ?? "";
+	return [
+		`BT_BACKLOG_LAYOUT=${p.layout}`,
+		`BT_BACKLOG_ROOT=${v(p.dir)}`,
+		`BT_BACKLOG_LEDGER=${v(p.ledger)}`,
+		`BT_BACKLOG_RECORDS=${v(p.records)}`,
+		`BT_BACKLOG_FRAME=${v(p.frame)}`,
+		`BT_BACKLOG_NOTES=${v(p.notes)}`,
+		`BT_BACKLOG_GIT=${v(p.git)}`,
+		`BT_BACKLOG_GIT_DIR=${v(p.gitDir)}`,
+		`BT_BACKLOG_MAIN_REF=${p.mainRef}`,
+		`BT_BACKLOG_INDEX=${v(p.index)}`,
+		`BT_BACKLOG_RUNS=${v(p.runs)}`,
+		`BT_BACKLOG_PENDING=${v(p.pending)}`,
+	].join("\n");
+}
+
+/**
+ * The backlog repository's clone URL: `BT_BACKLOG_REMOTE` when set (tests point it at a local bare repository), else
+ * the product checkout's `origin` with `-backlog` added to its name (`…/baseball-theater` →
+ * `…/baseball-theater-backlog`), so no repository name is hard-coded.
+ */
+export function backlogRemote(root: string, env: Record<string, string | undefined> = process.env): string
+{
+	if (env.BT_BACKLOG_REMOTE)
+	{
+		return env.BT_BACKLOG_REMOTE;
+	}
+	const origin = gitOut(root, ["remote", "get-url", "origin"]);
+	if (!origin)
+	{
+		throw new Error("the product checkout has no origin remote, so the backlog repository's URL is unknown (set BT_BACKLOG_REMOTE)");
+	}
+	return origin.replace(/(\.git)?\/?$/, "-backlog$1");
+}
+
+/**
+ * `pnpm backlog:clone`: clones the backlog repository into `<main checkout>/.backlog` through a temporary folder
+ * beside it, which becomes `.backlog` only when its `main` holds AUDIT.md. Before S294's cut it holds only a README,
+ * so the clone refuses and leaves nothing behind (a `.backlog` without AUDIT.md would only be passed over).
+ */
+export function cloneBacklog(root: string, env: Record<string, string | undefined> = process.env): string
+{
+	const target = join(mainCheckout(root), ".backlog");
+	if (existsSync(target))
+	{
+		throw new Error(`${target} already exists (pnpm backlog:pull updates it)`);
+	}
+	const url = backlogRemote(root, env);
+	const tmp = `${target}.clone-${process.pid}`;
+	const cloned = spawnSync("git", ["clone", "--quiet", "--branch", "main", url, tmp], {
+		encoding: "utf8",
+	});
+	try
+	{
+		if (cloned.status !== 0)
+		{
+			throw new Error(`git clone ${url} failed: ${cloned.stderr.trim()}`);
+		}
+		if (!existsSync(join(tmp, "AUDIT.md")))
+		{
+			throw new Error(`${url}'s main holds no AUDIT.md yet (the records move there in S294's cut), so nothing was cloned`);
+		}
+		renameSync(tmp, target);
+		return `backlog: cloned ${url} into ${target}`;
+	}
+	finally
+	{
+		rmSync(tmp, {
+			recursive: true,
+			force: true,
+		});
+	}
+}
+
+/** `pnpm backlog:pull`: `git -C <backlog> pull --rebase`, then `pnpm backlog:build`. Only the separate layout has a checkout to pull. */
+export function pullBacklog(root: string, env: Record<string, string | undefined> = process.env): string
+{
+	const paths = resolveBacklog(root, env);
+	if (paths.layout !== "separate")
+	{
+		throw new Error(paths.layout === "none" ? NO_BACKLOG_MESSAGE : "the records are in the product tree (today's layout): there is no backlog checkout to pull");
+	}
+	// The product checkout's own build (its cli.ts reads its own tree), else this file's beside it.
+	const own = join(productTop(root), "scripts/backlog-vault/cli.ts");
+	const cli = existsSync(own) ? own : join(import.meta.dirname, "cli.ts");
+	for (const [cmd, args, cwd] of [["git", ["-C", paths.git!, "pull", "--rebase", "--quiet"], root], ["node", [cli, "build", "--quiet"], root]] as const)
+	{
+		const r = spawnSync(cmd, args, {
+			cwd,
+			stdio: "inherit",
+			env: env as NodeJS.ProcessEnv,
+		});
+		if (r.status !== 0)
+		{
+			throw new Error(`${cmd} ${args.join(" ")} failed`);
+		}
+	}
+	return `backlog: pulled ${paths.git} and rebuilt the index`;
+}
+
+/**
+ * The CLI (the commands in this module's header), from `root` with `env`: returns what to print; throws on a refusal
+ * (exit 1). `print`'s warnings go to `warn`. Exported so its tests run in process.
+ */
+export function main(argv: string[], root: string, env: Record<string, string | undefined> = process.env, warn: (m: string) => void = (m) => console.error(m)): string
+{
+	const [command, arg] = argv;
+	switch (command)
+	{
+		case "print":
+		{
+			const p = resolveBacklog(root, env);
+			p.warnings.forEach(warn);
+			return printPaths(p);
+		}
+		case "anchor":
+		{
+			// The product commit migration/anchors.tsv names for a key (scripts/lib/reverify.sh shipping_commit), or nothing.
+			const p = resolveBacklog(root, env);
+			return (p.layout === "separate" ? readAnchors(p.dir!).get(arg ?? "") : undefined) ?? "";
+		}
+		case "clone":
+			return cloneBacklog(root, env);
+		case "pull":
+			return pullBacklog(root, env);
+		default:
+			throw new UsageError("usage: backlog-dir.ts print|anchor <key>|clone|pull");
+	}
+}
+
+/** A usage error: exit 2. */
+export class UsageError extends Error
+{
+	override name = "UsageError";
+}
+
+if (isRunDirectly(import.meta.url))
+{
+	try
+	{
+		const out = main(process.argv.slice(2), process.cwd());
+		if (out !== "")
+		{
+			console.log(out);
+		}
+	}
+	catch (error)
+	{
+		console.error(`backlog: ${(error as Error).message}`);
+		process.exitCode = error instanceof UsageError ? 2 : 1;
+	}
+}

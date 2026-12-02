@@ -66,7 +66,7 @@ function audit(args: string[], input = ""): ReturnType<typeof spawnSync>
 function shippedThenBroken(): string
 {
 	git("init", "-q", "-b", "main");
-	for (const f of ["audit.sh", "lib/checks.sh", "lib/reverify.sh", "backlog-vault/design-reference.ts"]) copyFileSync(join(SCRIPTS, f), join(mkdirOf(`scripts/${f}`), f.split("/").pop()!));
+	for (const f of ["audit.sh", "lib/checks.sh", "lib/reverify.sh", "lib/backlog-dir.sh", "backlog-vault/design-reference.ts"]) copyFileSync(join(SCRIPTS, f), join(mkdirOf(`scripts/${f}`), f.split("/").pop()!));
 	write("scripts/verify-S900.sh", [
 		"#!/usr/bin/env bash",
 		"set -uo pipefail",
@@ -171,7 +171,7 @@ describe("audit.sh design mode (S84)", () =>
 function plainRepo(): void
 {
 	git("init", "-q", "-b", "main");
-	for (const f of ["audit.sh", "lib/checks.sh", "lib/reverify.sh", "backlog-vault/design-reference.ts", "backlog-vault/in-flight.ts", "backlog-vault/run-directly.ts"]) copyFileSync(join(SCRIPTS, f), join(mkdirOf(`scripts/${f}`), f.split("/").pop()!));
+	for (const f of ["audit.sh", "lib/checks.sh", "lib/reverify.sh", "lib/backlog-dir.sh", "backlog-vault/design-reference.ts", "backlog-vault/in-flight.ts", "backlog-vault/run-directly.ts"]) copyFileSync(join(SCRIPTS, f), join(mkdirOf(`scripts/${f}`), f.split("/").pop()!));
 	write("docs/v3/AUDIT.md", `# Ledger\n\n${MARKER}\n`);
 	git("add", "-A");
 	git("commit", "-q", "-m", "base");
@@ -250,7 +250,7 @@ describe("ship-time snapshots (S164 AC 5)", () =>
 	/** Adds the text-record tooling to the throwaway repository (with this checkout's node_modules, for yaml). */
 	function withRecords(): void
 	{
-		for (const f of ["backlog-vault/text-records.ts", "backlog-vault/ledger.ts", "backlog-vault/shadow-result.ts", "backlog-vault/run-directly.ts"]) copyFileSync(join(SCRIPTS, f), join(mkdirOf(`scripts/${f}`), f.split("/").pop()!));
+		for (const f of ["backlog-vault/backlog-dir.ts", "backlog-vault/text-records.ts", "backlog-vault/ledger.ts", "backlog-vault/shadow-result.ts", "backlog-vault/run-directly.ts"]) copyFileSync(join(SCRIPTS, f), join(mkdirOf(`scripts/${f}`), f.split("/").pop()!));
 		spawnSync("ln", ["-s", join(SCRIPTS, "../node_modules"), join(repo, "node_modules")]);
 	}
 

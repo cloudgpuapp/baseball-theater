@@ -14,8 +14,17 @@
 # `git log --diff-filter=A` lists for it. Only with no such fragment is the ledger searched
 # as before S156: the first commit whose ledger diff adds the entry's unique `Captured (UTC)`
 # stamp. `--reverify` copies this file into old worktrees, where that fallback still works.
+#
+# Which layout (S293; scripts/lib/backlog-dir.sh): in today's layout the records sit in the product repository, so
+# "the commit that added the entry" is asked of it, exactly as before. In the separate layout the records sit in the
+# backlog repository, whose commits are never product commits, so the order is: the entry's explicit `Shipped in`
+# row (audit.sh story writes one there, as it always did for backfills), then its anchor in the backlog checkout's
+# migration/anchors.tsv (an entry written before S294's cut; read through ledger.ts readAnchors, by
+# `backlog-dir.ts anchor`), and with neither it exits 1 naming the entry, never guessing.
 shipping_commit() {
-  local ledger="$1" id="$2" entry shipped stamp dir frag
+  local ledger="$1" id="$2" entry shipped stamp dir frag anchor
+  # shellcheck source=backlog-dir.sh
+  source "${BASH_SOURCE[0]%/*}/backlog-dir.sh" && backlog_resolve
   dir="$(dirname "$ledger")/$(basename "$ledger" .md | tr '[:upper:]' '[:lower:]')"
   frag="$(find "$dir" -type f \( -name "*-${id}-completed.md" -o -name "*-${id}-backfill.md" \) 2>/dev/null |
     awk -F/ '{ print $NF "\t" $0 }' | LC_ALL=C sort | tail -1 | cut -f2)"
@@ -25,7 +34,13 @@ shipping_commit() {
       git rev-parse --short "$shipped" 2>/dev/null
       return 0
     fi
-    git log --diff-filter=A --format=%h -- "$frag" | tail -1
+    if [ "$BT_BACKLOG_LAYOUT" = separate ]; then
+      anchor="$(_bt_anchor "${frag#"$BT_BACKLOG_ROOT"/}")"
+      [ -n "$anchor" ] && { git rev-parse --short "$anchor" 2>/dev/null; return 0; }
+      echo "shipping_commit: ${frag} names no Shipped in commit and has no anchor in ${BT_BACKLOG_ROOT}/migration/anchors.tsv" >&2
+      return 1
+    fi
+    git -C "$BT_BACKLOG_GIT" log --diff-filter=A --format=%h -- "$(backlog_rel "$frag")" | tail -1
     return 0
   fi
   entry="$(awk -v id="$id" '
@@ -41,7 +56,19 @@ shipping_commit() {
   fi
   stamp="$(printf '%s' "$entry" | grep -m1 '^| Captured (UTC) |' | grep -oE '[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]+Z')"
   [ -n "$stamp" ] || return 0
-  git log --reverse --format=%h -S "$stamp" -- "$ledger" | head -1
+  if [ "$BT_BACKLOG_LAYOUT" = separate ]; then
+    anchor="$(_bt_anchor "$(basename "$ledger")#${stamp}")"
+    [ -n "$anchor" ] && { git rev-parse --short "$anchor" 2>/dev/null; return 0; }
+    echo "shipping_commit: ${id}'s entry in ${ledger} (Captured ${stamp}) names no Shipped in commit and has no anchor in ${BT_BACKLOG_ROOT}/migration/anchors.tsv" >&2
+    return 1
+  fi
+  git -C "$BT_BACKLOG_GIT" log --reverse --format=%h -S "$stamp" -- "$(backlog_rel "$ledger")" | head -1
+}
+
+# _bt_anchor <key> — the product commit migration/anchors.tsv names for <key>, through ledger.ts readAnchors (the
+# one reader). In an old worktree (`reverify_at`) today's tools are found through BT_BACKLOG_TOOLS.
+_bt_anchor() {
+  node "${BT_BACKLOG_TOOLS:-${BASH_SOURCE[0]%/*}/../backlog-vault}/backlog-dir.ts" anchor "$1" 2>/dev/null
 }
 
 # reverify_at <sha> <grader> <log> — run today's <grader> (with today's
@@ -66,6 +93,9 @@ reverify_at() {
     cp "$grader" "$wt/scripts/$name"
     cp scripts/lib/checks.sh "$wt/scripts/lib/checks.sh"
     cp scripts/lib/reverify.sh "$wt/scripts/lib/reverify.sh"
+    # S293: the resolver beside them, and today's tools for the anchors (the worktree's own may predate both).
+    cp scripts/lib/backlog-dir.sh "$wt/scripts/lib/backlog-dir.sh"
+    export BT_BACKLOG_TOOLS="$PWD/scripts/backlog-vault"
     : >"$log"
     if [ -f "$wt/pnpm-lock.yaml" ] && [ -z "${BT_REVERIFY_NO_INSTALL:-}" ]; then
       (cd "$wt" && HUSKY=0 pnpm install --frozen-lockfile --offline >"$root/install.log" 2>&1) ||

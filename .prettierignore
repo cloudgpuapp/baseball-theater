@@ -26,3 +26,6 @@ docs/v3/audit/**/*-migration.md
 docs/v3/audit/**/*-create.md
 docs/v3/audit/**/*-edit.md
 docs/v3/audit/**/*-snapshot.md
+
+# The backlog repository's checkout (S293): its own repository, formatted by its own writers
+.backlog/

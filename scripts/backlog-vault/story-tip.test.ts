@@ -66,7 +66,7 @@ beforeEach(() =>
 	mkdirSync(join(repo, "scripts/lib"), {
 		recursive: true,
 	});
-	for (const f of ["lib/checks.sh", "lib/reverify.sh"]) copyFileSync(join(SCRIPTS, f), join(repo, "scripts", f));
+	for (const f of ["lib/checks.sh", "lib/reverify.sh", "lib/backlog-dir.sh"]) copyFileSync(join(SCRIPTS, f), join(repo, "scripts", f));
 	write("docs/v3/AUDIT.md", `# Ledger\n\n${MARKER}\n`);
 	commit("base");
 });

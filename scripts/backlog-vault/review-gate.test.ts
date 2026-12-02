@@ -73,6 +73,7 @@ const git = (...args: string[]) => spawnSync("git", ["-c", "user.name=T", "-c", 
 function world(reviewDue: boolean, blocked: string, debt: Debt = {}, parity?: Debt, later: string[] = []): void
 {
 	copyFileSync(GATE, join(mkdirOf("scripts/review-gate.sh"), "review-gate.sh"));
+	copyFileSync(join(dirname(GATE), "lib/backlog-dir.sh"), join(mkdirOf("scripts/lib/backlog-dir.sh"), "backlog-dir.sh"));
 	write("scripts/review-debt.sh", debtScript(reviewDue, "A backlog review is due: 6 stories done.", debt), true);
 	write("scripts/parity-debt.sh", debtScript(parity !== undefined, "A doc parity review is due.", parity ?? {}), true);
 	write("scripts/backlog-vault/cli.ts", `const kind = process.argv.at(-1); console.log(kind === ${JSON.stringify(blocked)} ? "blocked" : "clear");\n`);

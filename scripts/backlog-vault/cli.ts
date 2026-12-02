@@ -12,10 +12,17 @@
  *                         tree-reproducible part, S164: text-records.ts); builds INDEX.md in memory,
  *                         never reads it from disk, the issue cache or GitHub, so its verdict at a
  *                         commit is the same wherever and whenever it runs
+ *   pnpm backlog:check --backlog-only   only what the records themselves must hold (S293 AC 9): fragments parse,
+ *                         the frozen AUDIT.md's SHA-256, the text records' chain, one recorded item per ID and
+ *                         their fields blocks; seconds, no pnpm verify, no husky (commit.ts runs it before a push)
  *   cli.ts pre-commit     (the Husky hook) canonicalize the staged frame notes and re-stage them
- *   cli.ts ledger-base backlog|parity   the commit the debt checks measure drift from (ledger.ts)
+ *   cli.ts ledger-base backlog|parity   the commit the debt checks measure drift from (ledger.ts); in the separate
+ *                                       layout the product commit the newest review read (ledgerBases)
+ *   cli.ts ledger-bases backlog|parity  `<records' commit>\t<product commit>` (S293 AC 7): the two histories the debt
+ *                                       scripts read; one commit twice in today's layout
  *   cli.ts review-base backlog|parity   the commit that logged the newest review itself, past later skips and
- *                                       answers: the base a review's seed measures from (S163; search.ts)
+ *                                       answers: the base a review's seed measures from (S163; search.ts); in the
+ *                                       separate layout `<product commit>+<records' commit>
  *   cli.ts done-since backlog|parity    stories completed since the newest review of that kind
  *   cli.ts review-blocked backlog|parity  prints `blocked` when that review waits for the owner, else `clear`
  *   cli.ts in-flight [--in-flight S1,S2]  the items in flight in a parallel run, comma-separated (in-flight.ts)
@@ -26,10 +33,14 @@
  * generated docs/v3/BACKLOG.md is retired (owner, same day: "Retire it (Recommended)"): tools
  * read the frame notes, the text records and the issue cache themselves.
  *
- * `--dir <notes dir>` (default docs/v3/backlog; its parent is the docs dir INDEX.md is written to),
- * `--audit <file>` (default docs/v3/AUDIT.md, the frozen ledger) and `--index <file>` (default
- * docs/v3/audit.jsonl) let graders and hooks work on copies. Everything is computed in memory
- * first, so a note that fails to parse changes nothing on disk.
+ * `--dir <notes dir>` (the folder holding `frame/`), `--docs <docs dir>` (FEATURES.md, INTENT.md, the other docs
+ * and INDEX.md), `--audit <file>` (the frozen ledger) and `--index <file>` (audit.jsonl) let graders and hooks work
+ * on copies. Their defaults come from the resolver (backlog-dir.ts, S293): in today's layout docs/v3/backlog,
+ * docs/v3, docs/v3/AUDIT.md and docs/v3/audit.jsonl, as before; in the separate layout the notes, ledger and
+ * audit.jsonl are the backlog checkout's while the docs stay docs/v3, so changelog.d/, FEATURES.md and INTENT.md
+ * are always read from the product checkout, and INDEX.md stays at docs/v3/INDEX.md, linking into the backlog
+ * checkout. With no records found, build writes an INDEX that lists only the docs and says so. Everything is
+ * computed in memory first, so a note that fails to parse changes nothing on disk.
  */
 
 import { execFileSync } from "node:child_process";
@@ -44,15 +55,22 @@ import { parseArgs } from "node:util";
 import type { BuiltBacklog } from "./assemble.ts";
 import { buildFromNotes } from "./assemble.ts";
 import { changelogFragmentFor } from "./changelog.ts";
-import type { IndexedDoc, LedgerState } from "./doc-index.ts";
+import {
+	ledgerPathFor, NO_BACKLOG_MESSAGE, recordsRepoOf, resolveBacklog,
+} from "./backlog-dir.ts";
+import type {
+	IndexedDoc, LedgerState, RecordLinks,
+} from "./doc-index.ts";
 import {
 	docIndexFor, isIndexedDoc, liveBacklog,
 } from "./doc-index.ts";
 import { NoCacheError } from "./github.ts";
 import { inFlightIds } from "./in-flight.ts";
-import type { LedgerEntry, ReviewKind } from "./ledger.ts";
+import type {
+	LedgerBases, LedgerEntry, ReviewKind,
+} from "./ledger.ts";
 import {
-	fragmentsDirFor, ledgerBase, parseLedger, readLedger, renderLedgerIndex, reviewBlocked, storiesDoneSince,
+	fragmentsDirFor, ledgerBases, parseLedger, readLedger, renderLedgerIndex, reviewBlocked, storiesDoneSince,
 } from "./ledger.ts";
 import {
 	misplacedNotes, readNotes, writeNotes,
@@ -66,25 +84,33 @@ import type { SourceDocs } from "./source.ts";
 import { sourceProblems } from "./source.ts";
 import type { TextRecord } from "./text-records.ts";
 import {
-	BODY_KINDS, chains, parseFields, readRecords, textRecordProblems,
+	BODY_KINDS, chains, parseFields, readRecords, recordsOnlyProblems, textRecordProblems,
 } from "./text-records.ts";
 
 const repoRoot = resolve(import.meta.dirname, "../..");
+/** Where the records are (backlog-dir.ts): the defaults below come from it. */
+const layout = resolveBacklog(repoRoot);
 
 const { values, positionals } = parseArgs({
 	allowPositionals: true,
 	options: {
 		dir: {
 			type: "string",
-			default: join(repoRoot, "docs/v3/backlog"),
+		},
+		docs: {
+			type: "string",
 		},
 		audit: {
 			type: "string",
-			default: join(repoRoot, "docs/v3/AUDIT.md"),
+			default: resolve(repoRoot, ledgerPathFor(repoRoot)),
 		},
 		index: {
 			type: "string",
-			default: join(repoRoot, "docs/v3/audit.jsonl"),
+			default: resolve(repoRoot, layout.index ?? "docs/v3/audit.jsonl"),
+		},
+		"backlog-only": {
+			type: "boolean",
+			default: false,
 		},
 		"in-flight": {
 			type: "string",
@@ -100,9 +126,12 @@ const { values, positionals } = parseArgs({
 	},
 });
 
-const dir = resolve(values.dir);
-/** docs/v3: the notes dir's parent, which holds FEATURES.md, INTENT.md, the other docs and INDEX.md. */
-const docsDir = dirname(dir);
+const dir = resolve(values.dir ?? resolve(repoRoot, layout.notes ?? "docs/v3/backlog"));
+/**
+ * docs/v3: FEATURES.md, INTENT.md, the other docs and INDEX.md, always in the product checkout. Before S293 it was the
+ * notes dir's parent; a `--dir` given without `--docs` keeps that, so a copy of the notes keeps its own docs.
+ */
+const docsDir = resolve(values.docs ?? (values.dir === undefined ? join(repoRoot, "docs/v3") : dirname(dir)));
 const auditPath = resolve(values.audit);
 const indexPath = resolve(values.index);
 
@@ -143,7 +172,7 @@ function changelogState(id: string): ChangelogState
 	}
 }
 
-/** The repository the notes dir sits in (docs/v3/backlog → three levels up), for changelog.d/. */
+/** The product checkout the docs dir sits in (docs/v3 → two levels up), for changelog.d/ (S293: never the backlog checkout). */
 const notesRoot = () => resolve(docsDir, "../..");
 
 /** HEAD's short sha, for the As of line; "unknown" outside a git checkout. */
@@ -204,7 +233,7 @@ async function docIndex(built: BuiltBacklog, entries: LedgerEntry[], live = fals
 		entries,
 		head: head(),
 	};
-	const records = readRecords(fragmentsDirFor(auditPath));
+	const records = existsSync(auditPath) ? readRecords(fragmentsDirFor(auditPath)) : [];
 	const backlog = live ? liveBacklog(notesRoot(), records) : undefined;
 	if (live && backlog === undefined)
 	{
@@ -215,19 +244,96 @@ async function docIndex(built: BuiltBacklog, entries: LedgerEntry[], live = fals
 	{
 		console.error(`backlog: skipped issue #${p.issue}${p.id ? ` (${p.id})` : ""}: ${p.message}`);
 	}
-	return docIndexFor(built.notes, records, await readIndexedDocs(), ledger, backlog);
+	return docIndexFor(built.notes, records, await readIndexedDocs(), ledger, backlog, recordLinks(), noRecords());
+}
+
+/**
+ * Where INDEX.md's links go (S293 AC 2): the notes and the ledger relative to the docs dir, so today's layout gives
+ * `backlog/frame/…` and `AUDIT.md` as before, and the separate one `../../.backlog/frame/…`; a note read from the
+ * product tree's own notes dir (frame note 00's rules) keeps its product link.
+ */
+function recordLinks(): RecordLinks
+{
+	const frameOf = new Map<string, string>();
+	for (const [key, from] of noteOrigin)
+	{
+		frameOf.set(key, relative(docsDir, from));
+	}
+	return {
+		frame: relative(docsDir, dir),
+		records: relative(docsDir, dirname(auditPath)),
+		frameOf,
+	};
+}
+
+/** Why the index lists only the docs (S293 AC 10): no records were found and no --audit names any. */
+function noRecords(): string | undefined
+{
+	return existsSync(auditPath) ? undefined : `none found (${NO_BACKLOG_MESSAGE})`;
+}
+
+/**
+ * The notes dirs read, in order (S293): the given `--dir` alone; else, in the separate layout, the product tree's own
+ * docs/v3/backlog (frame note 00's rules stay with the code) and then the backlog checkout; else the resolver's one.
+ * A key in more than one is the later dir's.
+ */
+const noteDirs = values.dir === undefined && layout.layout === "separate" && resolve(repoRoot, "docs/v3/backlog") !== dir
+	? [resolve(repoRoot, "docs/v3/backlog"), dir]
+	: [dir];
+/** Each note read from a dir other than `dir`, by key: where build writes it back and where INDEX.md links it. */
+const noteOrigin = new Map<string, string>();
+
+/** Every note in {@link noteDirs}, keyed as readNotes keys them. */
+async function readAllNotes(): Promise<Map<string, string>>
+{
+	const all = new Map<string, string>();
+	for (const d of noteDirs)
+	{
+		for (const [key, text] of await readNotes(d))
+		{
+			all.set(key, text);
+			if (d === dir)
+			{
+				noteOrigin.delete(key);
+			}
+			else
+			{
+				noteOrigin.set(key, d);
+			}
+		}
+	}
+	return all;
+}
+
+/** Writes each built note back to the dir it was read from (a new one to `dir`), as writeNotes does for one dir. */
+async function writeAllNotes(current: Map<string, string>, wanted: Map<string, string>): Promise<void>
+{
+	for (const d of noteDirs)
+	{
+		const mine = (key: string) => (noteOrigin.get(key) ?? dir) === d;
+		await writeNotes(d, new Map([...current].filter(([k]) => mine(k))), new Map([...wanted].filter(([k]) => mine(k))), log);
+	}
 }
 
 async function build()
 {
-	const notes = await readNotes(dir);
+	const notes = await readAllNotes();
 	const built = buildFromNotes(notes, await readSourceDocs());
 	const entries = await ledgerEntries();
 	const index = await docIndex(built, entries, true);
-	await writeNotes(dir, notes, built.notes, log);
-	log(`built ${built.notes.size} notes in ${dir}`);
-	await writeFile(indexPath, renderLedgerIndex(entries));
-	log(`built ${indexPath} from the ledger`);
+	await writeAllNotes(notes, built.notes);
+	log(`built ${built.notes.size} notes in ${noteDirs.join(" and ")}`);
+	const none = noRecords();
+	if (none === undefined)
+	{
+		await writeFile(indexPath, renderLedgerIndex(entries));
+		log(`built ${indexPath} from the ledger`);
+	}
+	else
+	{
+		// A reader warns and goes on (S293 AC 10): to stderr, so the hooks (which silence stdout) still say it.
+		console.error(`backlog: ${none}, so INDEX.md lists only the docs and no audit.jsonl is built`);
+	}
 	await writeFile(docIndexPath(), index);
 	log(`built ${docIndexPath()}`);
 }
@@ -239,7 +345,12 @@ async function check()
 		liveCheckCommand();
 		return;
 	}
-	const notes = await readNotes(dir);
+	if (values["backlog-only"])
+	{
+		backlogOnlyCheck();
+		return;
+	}
+	const notes = await readAllNotes();
 	const built = buildFromNotes(notes, await readSourceDocs());
 	// Built in memory so a broken index fails here; the file on disk is git-ignored and never compared.
 	await docIndex(built, await ledgerEntries());
@@ -248,7 +359,7 @@ async function check()
 	{
 		if (notes.get(path) !== built.notes.get(path))
 		{
-			stale.push(join(dir, path));
+			stale.push(join(noteOrigin.get(path) ?? dir, path));
 		}
 	}
 	const problems = [
@@ -271,6 +382,26 @@ async function check()
 	{
 		log("the frame notes and the story text records are consistent");
 	}
+}
+
+/**
+ * `cli.ts check --backlog-only` (S293 AC 9): only what the records themselves must hold, read from the ledger's folder
+ * alone (never the product tree, the issue cache or GitHub), so the commit helper (commit.ts) can run it before every
+ * push in seconds, with no pnpm verify and no husky: every fragment parses (ledger.ts readLedger), the frozen AUDIT.md
+ * still hashes to {@link FROZEN_AUDIT_SHA256}, and the text records' hashes, chains, one recorded item per ID and
+ * fields blocks hold (text-records.ts textRecordProblems). Exit 1 naming each problem.
+ */
+function backlogOnlyCheck()
+{
+	// BT_FROZEN_AUDIT_SHA256 pins a test fixture's own frozen ledger; every real checkout checks the pinned one.
+	const problems = recordsOnlyProblems(auditPath, process.env.BT_FROZEN_AUDIT_SHA256);
+	if (problems.length > 0)
+	{
+		console.error(`backlog: the records are inconsistent:\n- ${problems.join("\n- ")}`);
+		process.exitCode = 1;
+		return;
+	}
+	log("the records are consistent (fragments, AUDIT.md, text records)");
 }
 
 /**
@@ -370,23 +501,47 @@ function reviewKind(): ReviewKind
 	return kind;
 }
 
-/** Prints the short sha of the commit the debt checks measure from, or nothing when no review is logged. */
+/** Both debt bases of the kind (ledger.ts ledgerBases): the records' commit and the product commit. */
+function bases(kinds?: LedgerEntry["kind"][]): LedgerBases
+{
+	const repo = recordsRepoOf(auditPath, repoRoot);
+	return ledgerBases(repoRoot, repo.git, relative(repo.git, auditPath), reviewKind(), repo.separate, kinds);
+}
+
+/**
+ * Prints the short sha of the commit the debt checks measure from, or nothing when no review is logged: in the
+ * separate layout the product commit the newest review read, for the product drift.
+ */
 async function printLedgerBase()
 {
-	const base = ledgerBase(repoRoot, relative(repoRoot, auditPath), reviewKind());
+	const base = bases().product;
 	if (base)
 	{
 		console.log(base);
 	}
 }
 
-/** Prints the short sha of the commit that logged the newest review itself (no skip or answers entry), or nothing when none is logged. */
+/** Prints `<records' commit>\t<product commit>` (S293 AC 7), or nothing when no review is logged. */
+async function printLedgerBases()
+{
+	const b = bases();
+	if (b.records)
+	{
+		console.log(`${b.records}\t${b.product}`);
+	}
+}
+
+/**
+ * Prints the short sha of the commit that logged the newest review itself (no skip or answers entry), or nothing when
+ * none is logged; in the separate layout `<product commit>+<records' commit>`, both of which a seed's `--since` needs.
+ */
 async function printReviewBase()
 {
-	const base = ledgerBase(repoRoot, relative(repoRoot, auditPath), reviewKind(), ["review"]);
-	if (base)
+	const repo = recordsRepoOf(auditPath, repoRoot);
+	const b = bases(["review"]);
+	if (b.records)
 	{
-		console.log(base);
+		console.log(repo.separate ? `${b.product}+${b.records}` : b.records);
 	}
 }
 
@@ -413,6 +568,7 @@ const commands: Record<string, () => Promise<void>> = {
 	check,
 	"pre-commit": preCommit,
 	"ledger-base": printLedgerBase,
+	"ledger-bases": printLedgerBases,
 	"review-base": printReviewBase,
 	"done-since": printDoneSince,
 	"review-blocked": printReviewBlocked,
@@ -423,7 +579,7 @@ const commands: Record<string, () => Promise<void>> = {
 const command = commands[positionals[0] ?? ""];
 if (!command)
 {
-	console.error("usage: cli.ts <build|check|pre-commit|ledger-base|review-base|done-since|review-blocked <kind>|in-flight> [--dir <notes dir>] [--audit <file>] [--index <file>] [--in-flight <IDs>] [--quiet] [--live]");
+	console.error("usage: cli.ts <build|check|pre-commit|ledger-base|ledger-bases|review-base|done-since|review-blocked <kind>|in-flight> [--dir <notes dir>] [--docs <docs dir>] [--audit <file>] [--index <file>] [--in-flight <IDs>] [--quiet] [--live|--backlog-only]");
 	process.exitCode = 2;
 }
 else

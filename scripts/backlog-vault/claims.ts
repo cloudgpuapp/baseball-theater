@@ -1386,10 +1386,20 @@ export function lockDir(root: string): string
  */
 export function withClaimsLock<T>(root: string, fn: () => T, waitMs = 10_000): T
 {
-	const lock = lockDir(root);
 	mkdirSync(runDir(root), {
 		recursive: true,
 	});
+	return withDirLock(lockDir(root), fn, waitMs);
+}
+
+/**
+ * Run `fn` holding the lock directory `lock` (its parent must exist): taking it is one atomic mkdir, so it works on
+ * every platform without `flock` (missing on macOS). {@link withClaimsLock} and the backlog commit helper (commit.ts,
+ * S293) both lock this way. Waits up to `waitMs`, then throws {@link ClaimsError} naming the holder; never broken
+ * automatically.
+ */
+export function withDirLock<T>(lock: string, fn: () => T, waitMs = 10_000): T
+{
 	const deadline = Date.now() + waitMs;
 	for (;;)
 	{

@@ -81,3 +81,6 @@ docs/v3/audit/**/.*.tmp
 
 # Python bytecode caches (a reviewer's python3 -m unittest writes them; plan-review.test.ts runs with PYTHONDONTWRITEBYTECODE=1)
 __pycache__/
+
+# The backlog repository's checkout (S293): its own git repository, cloned by `pnpm backlog:clone`
+.backlog/
