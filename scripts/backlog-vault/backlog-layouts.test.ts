@@ -316,8 +316,8 @@ describe("S293 AC 2: git questions go to the records' repository", () =>
 	{
 		for (const l of both())
 		{
-			// A gh that only notes it was called: today's layout scans open pull requests for a pending review entry;
-			// the separate one has no pull requests to scan.
+			// A gh that only notes it was called: since S294 neither layout scans open pull requests for a pending
+			// review entry (records are committed straight to the backlog repository).
 			writeIn(l.product, "../bin/gh", `#!/bin/sh\ntouch ${JSON.stringify(join(l.product, "../gh-called"))}\nexit 1\n`);
 			runIn(l, "chmod", ["+x", join(l.product, "../bin/gh")]);
 			commitIn(l.product, "clean");
@@ -325,7 +325,7 @@ describe("S293 AC 2: git questions go to the records' repository", () =>
 				PATH: `${join(l.product, "../bin")}:${process.env.PATH}`,
 			});
 			expect(r.stdout).toContain("Review debt is due");
-			expect(runIn(l, "test", ["-e", join(l.product, "../gh-called")]).status).toBe(l.kind === "inline" ? 0 : 1);
+			expect(runIn(l, "test", ["-e", join(l.product, "../gh-called")]).status).toBe(1);
 		}
 	});
 

@@ -80,11 +80,13 @@ jobs:
                       *) echo "::error::e2e/select-specs.ts answered '$functions', not true or false"; exit 1 ;;
                   esac
 
-    # What a docs-only change can break: the generated backlog (pnpm backlog:check, the graph's
-    # //#backlog:check task in a code run), the law tests (@bt/laws: the laws registry, the ledger, the
-    # backlog notes, the skills and agents; the backlog tool's own tests read no docs, S225) and the
-    # format of the Markdown Prettier checks (outside docs/, which .prettierignore leaves out). The
-    # verify job checks the same Markdown for code changes, as the graph's //#format:md task.
+    # What a docs-only change can break: the law tests (@bt/laws: the laws registry, frame note 00's
+    # rules, the skills and agents; the backlog tool's own tests read no docs, S225) and the format of
+    # the Markdown Prettier checks (outside docs/, which .prettierignore leaves out). The verify job
+    # checks the same Markdown for code changes, as the graph's //#format:md task. The backlog's records
+    # and issues are checked by the backlog repository's own CI since S294 (jakelauer/baseball-theater-
+    # backlog's check.yml; owner, 2026-12-02, asked whether that may amend ADR-030: "Amend ADR-030
+    # (Recommended)"), since the records left this tree and this repository's CI can't read them.
     docs:
         needs: changes
         if: needs.changes.outputs.code == 'false'
@@ -107,14 +109,6 @@ jobs:
 
             - name: Install
               run: pnpm install --frozen-lockfile
-
-            - name: Backlog notes and generated files in sync
-              run: pnpm backlog:check
-
-            - name: Backlog issues agree with their records and state (law L9's live parts)
-              env:
-                  GH_TOKEN: ${{ github.token }}
-              run: pnpm backlog:sync && pnpm backlog:check --live
 
             - name: Law tests (the law-test unit's test task, @bt/laws#test, ADR-030 rule 4)
               run: pnpm --filter @bt/laws test
@@ -186,7 +180,7 @@ jobs:
 
             # The one gate (S62; law P11; ADR-030): pnpm verify, the same entry point and task graph as
             # the local check (each unit's lint, typecheck, test, build and size, and the root
-            # backlog:check, dup:check and format:md tasks). A push to stage or main runs every task
+            # dup:check and format:md tasks). A push to stage or main runs every task
             # fresh, reading no cache (BT_VERIFY_FULL=1; S152, owner 2026-11-19: "Stage reruns
             # everything (Recommended)"), so a wrong narrowing or a missing input shows there.
             - name: Verify (every task, fresh)
@@ -206,11 +200,6 @@ jobs:
               run: |
                   if [ "$FUNCTIONS" = true ]; then export BT_FUNCTIONS_SHARDED=1; fi
                   pnpm verify
-
-            - name: Backlog issues agree with their records and state (law L9's live parts)
-              env:
-                  GH_TOKEN: ${{ github.token }}
-              run: pnpm backlog:sync && pnpm backlog:check --live
 
             - name: OpenAPI spec is up to date
               run: pnpm api:spec --check

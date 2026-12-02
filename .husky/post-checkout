@@ -1,9 +1,17 @@
-# docs/v3/INDEX.md (the docs index, with the generated As of, Next and review-debt lines) and
-# docs/v3/audit.jsonl (the ledger's index) are built, never committed (S156; owner, 2026-11-20:
-# "Stop committing them (Recommended)"), so a checkout rebuilds them from the frame notes, text
-# records and ledger it brought (and the issue cache, when there is one: never the network). A failed
-# build never blocks the checkout.
+# docs/v3/INDEX.md (the docs index, with the generated As of, Next and review-debt lines) and the
+# backlog checkout's audit.jsonl (the ledger's index) are built, never committed (S156; owner,
+# 2026-11-20: "Stop committing them (Recommended)"), so a checkout rebuilds them from the frame notes,
+# text records and ledger (and the issue cache, when there is one: never the network). A failed build
+# never blocks the checkout.
+# The records live in the backlog repository since S294 (owner, 2026-12-02: "Issues stay, records move
+# (Recommended)"; frame note 00's rules stay here: "Rules stay, log moves (Recommended)"), found through
+# BT_BACKLOG_DIR or the main checkout's .backlog (scripts/backlog-vault/backlog-dir.ts). With no backlog
+# checkout there is nothing to build, so this says how to clone one instead of failing.
 # A plain `git worktree add` checks out before anything is installed (scripts/worktree-for.sh
 # builds after its install instead), so with no node_modules there is nothing to run yet.
 [ -d node_modules ] || exit 0
-pnpm backlog:build --quiet >/dev/null || echo "backlog: could not build docs/v3/INDEX.md — run pnpm backlog:build" >&2
+if node scripts/backlog-vault/backlog-dir.ts print 2>/dev/null | grep -qx 'BT_BACKLOG_LAYOUT=separate'; then
+	pnpm backlog:build --quiet >/dev/null || echo "backlog: could not build docs/v3/INDEX.md — run pnpm backlog:build" >&2
+else
+	echo "backlog: no backlog checkout found, so docs/v3/INDEX.md was not built — run pnpm backlog:clone (or set BT_BACKLOG_DIR)" >&2
+fi

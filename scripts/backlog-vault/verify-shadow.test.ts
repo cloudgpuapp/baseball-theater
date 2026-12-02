@@ -208,7 +208,7 @@ describe("S226 AC 2: the precise gate's selection", () =>
 			failed: ["turbo", "web"],
 			testFiles: 6,
 		});
-		expect(io.calls[0]).toContain("pnpm exec turbo run lint typecheck backlog:check dup:check format:md --filter=//");
+		expect(io.calls[0]).toContain("pnpm exec turbo run lint typecheck dup:check format:md --filter=//");
 		expect(io.calls[0]).toContain("--cache=local:r ");
 		// web's related tests, then the backlog tool's suite (the change lies in it) and the law tests' (they depend on it
 		// and read scripts/), each whole (no Vitest config under /repo, so each from its own folder).
@@ -236,7 +236,7 @@ describe("S226 AC 2: the precise gate's selection", () =>
 		});
 		expect(cli.status, cli.stderr).toBe(1);
 		expect(cli.stdout).toContain("precise gate: 1 changed file(s) against the merge base with stage; mode narrow");
-		expect(cli.stdout).toContain("precise gate: lint and typecheck in @t/pkg; root tasks backlog:check, dup:check, format:md");
+		expect(cli.stdout).toContain("precise gate: lint and typecheck in @t/pkg; root tasks dup:check, format:md");
 		expect(cli.stdout).toContain("precise gate: tests pkg (related to 1 file(s))");
 		expect(cli.stdout).toContain("precise gate: failed (pkg)");
 		expect(spawnSync("node", ["scripts/backlog-vault/verify-shadow.ts", "precise", "--in-lock"], {
@@ -1028,7 +1028,7 @@ describe("verify-shadow.ts, in process", () =>
 		const none = precisePlan(["README.md"], UNITS, {
 			tasks: {},
 		});
-		expect(describePlan(1, none).slice(1, 3)).toEqual(["precise gate: lint and typecheck in no unit; root tasks backlog:check, dup:check, format:md", "precise gate: tests none"]);
+		expect(describePlan(1, none).slice(1, 3)).toEqual(["precise gate: lint and typecheck in no unit; root tasks dup:check, format:md", "precise gate: tests none"]);
 		expect(describePlan(1, precisePlan(["fixtures/a.json"], UNITS, TURBO))[2]).toBe("precise gate: tests functions (full suite)");
 		// On a branch named for no item the result has none, and no event is logged.
 		git(root, "checkout", "-q", "stage");

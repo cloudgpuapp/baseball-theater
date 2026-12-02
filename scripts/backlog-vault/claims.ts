@@ -1044,14 +1044,15 @@ export function compareClaim(claim: Claim, inFlight: Claim[]): ClaimReport
 /**
  * The item's own records, which only it writes and so never need claiming: its grader, its changelog
  * fragment and its ledger fragments (named for its ID, S156 ACs 5–6), its text records among them
- * since S164 retired the notes.
+ * since S164 retired the notes. A fragment's path is `docs/v3/audit/…` in a tree from before S294's cut and
+ * `audit/…` in the backlog checkout since, so both forms count.
  */
 export function isOwnRecord(id: string, path: string): boolean
 {
 	const own = [
 		new RegExp(`^scripts/verify-${id}\\.sh$`),
 		new RegExp(`^changelog\\.d/${id}\\.md$`),
-		new RegExp(`^docs/v3/audit/[0-9-]+/[^/]*-${id}-[a-z-]+\\.md$`),
+		new RegExp(`^(?:docs/v3/)?audit/[0-9-]+/[^/]*-${id}-[a-z-]+\\.md$`),
 	];
 	return own.some((re) => re.test(path));
 }
@@ -1074,7 +1075,8 @@ export function barrierTouches(claim: Claim, touched: string[], flags: boolean[]
 
 /**
  * S156 AC 13: a review running beside in-flight items edits only notes of items not in flight. Returns
- * the changed paths that are an in-flight item's story or bug note.
+ * the changed paths that are an in-flight item's story or bug note. A text record's path is `docs/v3/audit/…`
+ * before S294's cut and, in the backlog checkout's diff the review pipes in since, `audit/…`.
  */
 export function reviewEditsToInFlight(changed: string[], inFlightIds: string[]): string[]
 {
@@ -1083,7 +1085,7 @@ export function reviewEditsToInFlight(changed: string[], inFlightIds: string[]):
 	{
 		// A story's note before S164, or since then a text record (create, edit) of its text.
 		const m = /^docs\/v3\/backlog\/(?:stories|bugs)\/[a-z]+\/([A-Z]+[0-9]+)\.md$/.exec(p)
-			?? /^docs\/v3\/audit\/[0-9-]+\/[^/]*-([A-Z]+[0-9]+)-(?:create|edit)\.md$/.exec(p);
+			?? /^(?:docs\/v3\/)?audit\/[0-9-]+\/[^/]*-([A-Z]+[0-9]+)-(?:create|edit)\.md$/.exec(p);
 		return m !== null && ids.has(m[1] ?? "");
 	});
 }

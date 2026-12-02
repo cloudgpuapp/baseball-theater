@@ -1,0 +1,75 @@
+{
+	"_about": "The scope_files of five stories' text records, as recorded in the backlog repository (jakelauer/baseball-theater-backlog, paths there) and read by product-tree.test.ts's barrier tests (S224 AC 5). Copied here by S294 when the records left the product tree, since product CI has no backlog checkout; records are never edited, so the copy cannot go stale. The same fields blocks are public in each story's issue body.",
+	"stories": {
+		"S151": {
+			"record": "audit/2026-11-28/20261128T004917Z-S151-edit.md",
+			"scope_files": [
+				"web/src/",
+				"web/vite.config.ts",
+				"web/vitest.config.ts",
+				"web/tsconfig*.json",
+				"web/package.json",
+				"web/public/",
+				"pnpm-lock.yaml",
+				"packages/domain/",
+				"e2e/flows/",
+				"docs/v3/backlog/",
+				"docs/v3/AUDIT.md",
+				"docs/v3/audit.jsonl",
+				"docs/v3/INDEX.md",
+				"docs/v3/FEATURES.md",
+				"CHANGELOG.md"
+			]
+		},
+		"S222": {
+			"record": "audit/2026-11-28/20261128T183055Z-S222-edit.md",
+			"scope_files": [
+				"scripts/",
+				".husky/",
+				".claude/skills/verify/SKILL.md",
+				".claude/skills/run-backlog/SKILL.md",
+				".claude/agents/bug-worker.md",
+				"docs/v3/backlog/",
+				"docs/v3/audit/",
+				"changelog.d/"
+			]
+		},
+		"S223": {
+			"record": "audit/2026-11-30/20261130T025524Z-S223-edit.md",
+			"scope_files": [
+				"functions/src/",
+				"functions/vitest.config.ts",
+				"docs/v3/backlog/",
+				"docs/v3/audit/",
+				"changelog.d/"
+			]
+		},
+		"S204": {
+			"record": "audit/2026-11-30/20261130T005420Z-S204-edit.md",
+			"scope_files": [
+				"web/src/",
+				"web/vitest.config.ts",
+				"e2e/design/",
+				"e2e/flows/",
+				"docs/v3/design-checks/",
+				"docs/v3/backlog/",
+				"docs/v3/audit/",
+				"changelog.d/"
+			]
+		},
+		"S269": {
+			"record": "audit/2026-11-29/20261129T233927Z-S269-edit.md",
+			"scope_files": [
+				"web/src/",
+				"web/vitest.config.ts",
+				"e2e/design/",
+				"e2e/flows/",
+				"fixtures/",
+				"docs/v3/design-checks/",
+				"docs/v3/backlog/",
+				"docs/v3/audit/",
+				"changelog.d/"
+			]
+		}
+	}
+}

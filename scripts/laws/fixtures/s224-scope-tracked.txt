@@ -4,8 +4,6 @@
 # review), less every path an input of @bt/laws#test covers (those are read live). Pinned, not read live,
 # so the law tests' hash need not hold the app's folders (S225, ADR-030 rule 4): a file added to those
 # folders since is not seen by these tests. A path per line; lines starting with # are comments.
-.husky/post-checkout
-.husky/post-merge
 .husky/pre-commit
 e2e/design/S10.spec.ts
 e2e/design/S106.spec.ts

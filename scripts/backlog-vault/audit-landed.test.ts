@@ -2,8 +2,8 @@
  * S293 AC 5: `scripts/audit.sh landed S<N> --pr <n>` proves a story's shipped commit reached stage through a merged
  * pull request (its merge read through github-fake.ts behind a `gh` on PATH, no network), refuses a commit not on
  * stage, an unmerged pull request and a bug; the landed kind moves no count; and in the separate layout
- * `github.ts status S<N> done` refuses a story with no landed entry newer than its newest completion, while a bug's
- * `status B<N> done`, and today's layout, keep their rule.
+ * `github.ts status S<N> done` refuses a story with no landed entry newer than its newest completion (in today's layout
+ * too since S294 AC 6, status-landed.test.ts), while a bug's `status B<N> done` keeps its rule.
  */
 
 import { chmodSync, readFileSync } from "node:fs";
@@ -266,10 +266,11 @@ describe("S293 AC 5: github.ts status done", () =>
 		writeIn(l.records, "audit/2026-12-01/20261201T000200Z-S9-completed.md", "## 2026-12-01 — S9 completed\n\n| Captured (UTC) | `2026-12-01T00:02:00Z` |\n");
 		expect(readLedger(join(l.records, "AUDIT.md")).map((x) => x.kind)).toEqual(["completed", "landed", "completed"]);
 		expect(status(l, "S9")?.message).toContain("no landed entry newer");
-		// Today's layout keeps its rule: no landed entry is asked for.
+		// Since S294 AC 6 today's layout asks for one too (status-landed.test.ts): a story is done in every layout only
+		// once it has landed.
 		const i = one(inlineLayout());
 		completionAndMaybeLanded(i, false);
-		expect(status(i, "S9")?.message).toContain(PASSED);
+		expect(status(i, "S9")?.message).toContain("S9 has no landed entry newer than its newest completion entry");
 	});
 
 	it("S293 AC 5: status B<N> done needs no landed entry", () =>

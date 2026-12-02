@@ -344,10 +344,11 @@ describe("S293: the helpers in process", {
 			BT_BACKLOG_TOOL_DEV: undefined,
 			BT_STAGE_REF: "refs/heads/no-such",
 		})).toThrow(BacklogCommitError);
+		// With no backlog checkout found (no records in this tree either) it refuses, naming the clone step (S294).
 		expect(() => commitMain([], l.product, {
 			...l.env,
 			BT_BACKLOG_DIR: undefined,
-		})).toThrow(/today's layout|they are committed with the code/);
+		})).toThrow(/no backlog checkout to commit to: .*pnpm backlog:clone/);
 	});
 
 	it("ledgerBases maps the records' commit to the product commit by its row, else its anchor, else refuses", () =>
