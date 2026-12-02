@@ -63,12 +63,17 @@ interface GitResult
 	stderr: string;
 }
 
-/** Runs git in `cwd` with hooks off (the backlog checkout has none; a global hooksPath must not run the product's). */
-function git(cwd: string, args: string[]): GitResult
+/**
+ * Runs git in `cwd` with hooks off (the backlog checkout has none; a global hooksPath must not run the product's), in
+ * `env`: the caller's environment (CommitOptions.env, toolVersionProblem's), so what a caller sets for git (an identity,
+ * GIT_CONFIG_GLOBAL) reaches every git this helper runs, as it reaches the fast check.
+ */
+function git(cwd: string, env: Record<string, string | undefined>, args: string[]): GitResult
 {
 	const r = spawnSync("git", ["-c", "core.hooksPath=/dev/null", ...args], {
 		cwd,
 		encoding: "utf8",
+		env: env as NodeJS.ProcessEnv,
 	});
 	// With an encoding, stdout and stderr are strings; a git killed by a signal has no status, which is a failure.
 	return {
@@ -117,10 +122,10 @@ export interface CommitOptions
 }
 
 /** Local commits origin's main doesn't have (all of them when it has no such ref yet). */
-function unpushedCount(dir: string): number
+function unpushedCount(dir: string, env: Record<string, string | undefined>): number
 {
-	const r = git(dir, ["rev-list", "--count", "origin/main..HEAD"]);
-	return r.status === 0 ? Number(r.stdout) : Number(git(dir, ["rev-list", "--count", "HEAD"]).stdout || 0);
+	const r = git(dir, env, ["rev-list", "--count", "origin/main..HEAD"]);
+	return r.status === 0 ? Number(r.stdout) : Number(git(dir, env, ["rev-list", "--count", "HEAD"]).stdout || 0);
 }
 
 /** Whether a failed fetch or push couldn't reach origin at all (as opposed to being refused by it). */
@@ -158,26 +163,26 @@ export function commitBacklog(opts: CommitOptions): CommitResult
 		if (opts.paths.length > 0)
 		{
 			const rel = opts.paths.map((p) => (isAbsolute(p) ? relative(dir, p) : p));
-			const add = git(dir, ["add", "--", ...rel]);
+			const add = git(dir, env, ["add", "--", ...rel]);
 			if (add.status !== 0)
 			{
 				throw new BacklogCommitError(`git add failed in ${dir}: ${add.stderr}`);
 			}
-			if (git(dir, ["diff", "--cached", "--quiet", "--", ...rel]).status !== 0)
+			if (git(dir, env, ["diff", "--cached", "--quiet", "--", ...rel]).status !== 0)
 			{
-				const c = git(dir, ["commit", "--quiet", "-m", opts.message ?? `records: ${rel.join(", ")}`, "--", ...rel]);
+				const c = git(dir, env, ["commit", "--quiet", "-m", opts.message ?? `records: ${rel.join(", ")}`, "--", ...rel]);
 				if (c.status !== 0)
 				{
 					throw new BacklogCommitError(`git commit failed in ${dir}: ${c.stderr}`);
 				}
-				committed = git(dir, ["rev-parse", "--short", "HEAD"]).stdout;
+				committed = git(dir, env, ["rev-parse", "--short", "HEAD"]).stdout;
 				ours = true;
 				messages.push(`backlog: committed ${committed} (${rel.join(", ")})`);
 			}
 		}
 		if (opts.noPush)
 		{
-			const unpushed = unpushedCount(dir);
+			const unpushed = unpushedCount(dir, env);
 			messages.push(`${unpushed} backlog commits unpushed`);
 			return {
 				committed,
@@ -218,22 +223,22 @@ function fastCheck(productRoot: string, ledger: string, env: Record<string, stri
  * files blocks `reset --keep`), so nothing was set aside, and the branch it made is deleted again, so a later run's
  * printed `git branch set-aside/<sha>` works. `detail` (the fast check's output) ends such an error, so it isn't lost.
  */
-function setAside(dir: string, why: string, detail = ""): { branch: string;
+function setAside(dir: string, env: Record<string, string | undefined>, why: string, detail = ""): { branch: string;
 	back: string }
 {
 	const tail = detail === "" ? "" : `:\n${detail}`;
-	const branch = `set-aside/${git(dir, ["rev-parse", "--short", "HEAD"]).stdout}`;
-	const files = git(dir, ["show", "--name-only", "--format=", "HEAD"]).stdout.split("\n").filter(Boolean);
-	const made = git(dir, ["branch", "--force", branch, "HEAD"]);
+	const branch = `set-aside/${git(dir, env, ["rev-parse", "--short", "HEAD"]).stdout}`;
+	const files = git(dir, env, ["show", "--name-only", "--format=", "HEAD"]).stdout.split("\n").filter(Boolean);
+	const made = git(dir, env, ["branch", "--force", branch, "HEAD"]);
 	if (made.status !== 0)
 	{
 		throw new BacklogCommitError(`${why}, but your commit could not be set aside (git branch ${branch}: ${made.stderr}); it is still HEAD in ${dir}, so nothing was pushed: `
 			+ `fix the cause and run pnpm backlog:commit${tail}`);
 	}
-	const reset = git(dir, ["reset", "--quiet", "--keep", "HEAD~1"]);
+	const reset = git(dir, env, ["reset", "--quiet", "--keep", "HEAD~1"]);
 	if (reset.status !== 0)
 	{
-		git(dir, ["branch", "--quiet", "-D", branch]);
+		git(dir, env, ["branch", "--quiet", "-D", branch]);
 		throw new BacklogCommitError(`${why}, but your commit could not be set aside: git reset --keep refused (${reset.stderr.split("\n")[0]}), so it is still HEAD in ${dir} `
 			+ `and nothing was pushed; move the uncommitted edit to ${files.join(", ")} aside, then run pnpm backlog:commit${tail}`);
 	}
@@ -255,17 +260,17 @@ function pushWithRetries(dir: string, productRoot: string, ledger: string, env: 
 	for (let attempt = 1; attempt <= PUSH_ATTEMPTS; attempt++)
 	{
 		// This call's commit is always the newest local one: the tip before each rebase, whatever sha the last one gave it.
-		const tip = git(dir, ["rev-parse", "HEAD"]).stdout;
-		const pull = git(dir, ["pull", "--rebase", "--autostash", "--quiet", "origin", "main"]);
+		const tip = git(dir, env, ["rev-parse", "HEAD"]).stdout;
+		const pull = git(dir, env, ["pull", "--rebase", "--autostash", "--quiet", "origin", "main"]);
 		if (pull.status !== 0)
 		{
 			if (unreachable(pull))
 			{
-				return offline(dir, messages);
+				return offline(dir, env, messages);
 			}
-			const conflicted = git(dir, ["diff", "--name-only", "--diff-filter=U"]).stdout.split("\n").filter(Boolean);
-			const stopped = git(dir, ["rev-parse", "--verify", "--quiet", "REBASE_HEAD"]).stdout;
-			git(dir, ["rebase", "--abort"]);
+			const conflicted = git(dir, env, ["diff", "--name-only", "--diff-filter=U"]).stdout.split("\n").filter(Boolean);
+			const stopped = git(dir, env, ["rev-parse", "--verify", "--quiet", "REBASE_HEAD"]).stdout;
+			git(dir, env, ["rebase", "--abort"]);
 			if (conflicted.length === 0)
 			{
 				throw new BacklogCommitError(`git pull --rebase failed in ${dir}: ${pull.stderr}`);
@@ -279,12 +284,12 @@ function pushWithRetries(dir: string, productRoot: string, ledger: string, env: 
 			}
 			if (ours && stopped === tip)
 			{
-				const aside = setAside(dir, `rebasing onto origin/main conflicts in ${conflicted.join(", ")}`);
+				const aside = setAside(dir, env, `rebasing onto origin/main conflicts in ${conflicted.join(", ")}`);
 				throw new BacklogCommitError(`rebasing onto origin/main conflicts in ${conflicted.join(", ")}: the rebase was aborted, and your commit was set aside `
 					+ `as ${aside.branch}, leaving the checkout as it was before it; run pnpm backlog:pull, redo the edit on the fresh file and commit again (${aside.back})`);
 			}
 			const short = stopped.slice(0, 7);
-			const subject = git(dir, ["log", "-1", "--format=%s", stopped]).stdout;
+			const subject = git(dir, env, ["log", "-1", "--format=%s", stopped]).stdout;
 			throw new BacklogCommitError(`rebasing onto origin/main conflicts in ${conflicted.join(", ")}: the rebase was aborted; an earlier unpushed commit, ${short} `
 				+ `("${subject}"), conflicts, so nothing was pushed${ours ? " and your commit waits behind it" : ""}: keep it and take it out of the line with `
 				+ `git -C ${dir} branch set-aside/${short} ${stopped} && git -C ${dir} rebase --onto ${stopped}^ ${stopped}, redo its edit on the fresh file, then run pnpm backlog:commit, `
@@ -297,11 +302,11 @@ function pushWithRetries(dir: string, productRoot: string, ledger: string, env: 
 			// `reset --merge` puts every file the stash touched back to HEAD, so the stash, which git keeps, is the only
 			// copy of the edits. It is safe here: the autostash had just taken every dirty tracked change, and writers
 			// only add new files, which stay untracked.
-			const stashed = git(dir, ["stash", "show", "--name-only", "stash@{0}"]).stdout.split("\n").filter(Boolean);
-			const reset = git(dir, ["reset", "--quiet", "--merge"]);
+			const stashed = git(dir, env, ["stash", "show", "--name-only", "stash@{0}"]).stdout.split("\n").filter(Boolean);
+			const reset = git(dir, env, ["reset", "--quiet", "--merge"]);
 			if (reset.status !== 0)
 			{
-				const unmerged = git(dir, ["diff", "--name-only", "--diff-filter=U"]).stdout.split("\n").filter(Boolean);
+				const unmerged = git(dir, env, ["diff", "--name-only", "--diff-filter=U"]).stdout.split("\n").filter(Boolean);
 				throw new BacklogCommitError(`the backlog checkout is left with unmerged files, ${unmerged.join(", ")}, after putting back stashed edits (${reset.stderr.split("\n")[0]}): `
 					+ `resolve them (git -C ${dir} reset --merge), the edits being in git -C ${dir} stash list, then run pnpm backlog:commit, which pushes the commit waiting`);
 			}
@@ -316,22 +321,22 @@ function pushWithRetries(dir: string, productRoot: string, ledger: string, env: 
 			{
 				throw new BacklogCommitError(`the fast check failed, so nothing was pushed:\n${failed}`);
 			}
-			const aside = setAside(dir, "the fast check failed with your commit", failed);
+			const aside = setAside(dir, env, "the fast check failed with your commit", failed);
 			if (fastCheck(productRoot, ledger, env) === undefined)
 			{
 				throw new BacklogCommitError(`the fast check failed with your commit, so nothing was pushed and it was set aside as ${aside.branch}; `
 					+ `fix the record and commit again (${aside.back}):\n${failed}`);
 			}
 			// Put it back: it isn't the cause. The branch goes only once the reset has worked, so the commit always has a ref.
-			const back = git(dir, ["reset", "--quiet", "--keep", aside.branch]);
+			const back = git(dir, env, ["reset", "--quiet", "--keep", aside.branch]);
 			if (back.status !== 0)
 			{
-				const touched = git(dir, ["show", "--name-only", "--format=", aside.branch]).stdout.split("\n").filter(Boolean);
+				const touched = git(dir, env, ["show", "--name-only", "--format=", aside.branch]).stdout.split("\n").filter(Boolean);
 				throw new BacklogCommitError(`the fast check fails without your commit too, so nothing was pushed, and your commit is kept as ${aside.branch} `
 					+ `(putting it back as HEAD failed: ${back.stderr.split("\n")[0]}): move the uncommitted edit to ${touched.join(", ")} aside, then `
 					+ `git -C ${dir} reset --keep ${aside.branch}; fix the records the check names below, then run pnpm backlog:commit:\n${failed}`);
 			}
-			git(dir, ["branch", "--quiet", "-D", aside.branch]);
+			git(dir, env, ["branch", "--quiet", "-D", aside.branch]);
 			throw new BacklogCommitError("the fast check fails without your commit too (the published records or an earlier unpushed commit), so nothing was pushed "
 				+ `and your commit waits locally: fix the records the check names below (git -C ${dir} log origin/main..HEAD lists what waits), then run pnpm backlog:commit, `
 				+ `which pushes it:\n${failed}`);
@@ -343,10 +348,10 @@ function pushWithRetries(dir: string, productRoot: string, ledger: string, env: 
 				stdio: "ignore",
 			});
 		}
-		const push = git(dir, ["push", "--quiet", "origin", "HEAD:main"]);
+		const push = git(dir, env, ["push", "--quiet", "origin", "HEAD:main"]);
 		if (push.status === 0)
 		{
-			git(dir, ["fetch", "--quiet", "origin", "main"]);
+			git(dir, env, ["fetch", "--quiet", "origin", "main"]);
 			messages.push("backlog: pushed to origin/main");
 			return {
 				pushed: true,
@@ -355,7 +360,7 @@ function pushWithRetries(dir: string, productRoot: string, ledger: string, env: 
 		}
 		if (unreachable(push))
 		{
-			return offline(dir, messages);
+			return offline(dir, env, messages);
 		}
 		messages.push(`backlog: push ${attempt} of ${PUSH_ATTEMPTS} was rejected (${push.stderr.split("\n")[0]}); rebasing again`);
 		if (attempt < PUSH_ATTEMPTS)
@@ -363,14 +368,14 @@ function pushWithRetries(dir: string, productRoot: string, ledger: string, env: 
 			sleepMs(backoff * 2 ** (attempt - 1));
 		}
 	}
-	throw new BacklogCommitError(`origin/main rejected the push ${PUSH_ATTEMPTS} times; the commits stay local (${unpushedCount(dir)} backlog commits unpushed): run pnpm backlog:commit again`);
+	throw new BacklogCommitError(`origin/main rejected the push ${PUSH_ATTEMPTS} times; the commits stay local (${unpushedCount(dir, env)} backlog commits unpushed): run pnpm backlog:commit again`);
 }
 
 /** The offline outcome: the commits stay local, and the count says how many wait. */
-function offline(dir: string, messages: string[]): { pushed: boolean;
+function offline(dir: string, env: Record<string, string | undefined>, messages: string[]): { pushed: boolean;
 	unpushed: number }
 {
-	const unpushed = unpushedCount(dir);
+	const unpushed = unpushedCount(dir, env);
 	messages.push(`backlog: origin is unreachable, so the commits stay local; ${unpushed} backlog commits unpushed (pnpm backlog:commit pushes them)`);
 	return {
 		pushed: false,
@@ -394,19 +399,19 @@ export function toolVersionProblem(productRoot: string, env: Record<string, stri
 	const ref = env.BT_STAGE_REF ?? "origin/stage";
 	if (env.BT_STAGE_REF === undefined)
 	{
-		const fetched = git(productRoot, ["fetch", "--quiet", "--no-tags", "origin", "+refs/heads/stage:refs/remotes/origin/stage"]);
+		const fetched = git(productRoot, env, ["fetch", "--quiet", "--no-tags", "origin", "+refs/heads/stage:refs/remotes/origin/stage"]);
 		if (fetched.status !== 0)
 		{
 			warn(`backlog: could not fetch origin/stage (${fetched.stderr.split("\n")[0]}), so the tools are compared with the last fetch, which may be stale`);
 		}
 	}
-	if (git(productRoot, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]).status !== 0)
+	if (git(productRoot, env, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]).status !== 0)
 	{
 		return `there is no ${ref} to compare the backlog tools with (git fetch origin), so no record is written`;
 	}
 	for (const file of GUARDED_TOOLS)
 	{
-		if (git(productRoot, ["diff", "--quiet", ref, "--", file]).status !== 0)
+		if (git(productRoot, env, ["diff", "--quiet", ref, "--", file]).status !== 0)
 		{
 			return `${file} differs from ${ref}'s, and every worktree writes the one shared backlog: merge ${ref} into this branch `
 				+ `(git merge ${ref}; a branch cut before an unrelated stage change to it is the usual case), or set BT_BACKLOG_TOOL_DEV=1 `
