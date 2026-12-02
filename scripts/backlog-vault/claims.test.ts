@@ -166,6 +166,20 @@ describe("barrier paths", () =>
 		expect(reviewerFlags([])).toEqual([]);
 	});
 
+	it("answers a path list larger than one command-line argument may be (#886)", () =>
+	{
+		// Linux caps one argument at 128 KiB (MAX_ARG_STRLEN); a large directory scope's files passed that as one JSON argument and failed with E2BIG.
+		const paths = Array.from({
+			length: 4000,
+		}, (_, i) => `web/src/components/some-deeply-nested-folder/component-${i}/Component${i}.test.tsx`);
+		paths.push("scripts/lib/checks.sh");
+		expect(JSON.stringify(paths).length).toBeGreaterThan(128 * 1024);
+		const flags = reviewerFlags(paths);
+		expect(flags).toHaveLength(paths.length);
+		expect(flags.filter(Boolean)).toHaveLength(1);
+		expect(flags.at(-1)).toBe(true);
+	});
+
 	/** isBarrierPath with plan-review.py's own answer for each path, as claims.ts asks it. */
 	const decide = (paths: string[]) =>
 	{
