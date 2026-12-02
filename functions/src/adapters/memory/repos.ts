@@ -6,7 +6,8 @@ import type {
 } from "@bt/domain";
 import {
 	addDays, contentHash, downloadExpired, emptyPitchTypeCounts, entitlementsForTier, factsGameType, GAME_RECHECK_CLAIM_LEASE_MS, LATE_ASKS_CLAIM_LEASE_MS, PERSON_ID_MAX,
-	PITCH_TYPE_COUNT_FIELDS, PITCH_TYPE_PASS_MAX_DATES, PITCH_TYPE_RETENTION_MAX_ROWS, SCHEDULE_MONTH_CLAIM_LEASE_MS, SCHEDULE_MONTH_REFRESH_INTERVAL_MS, scheduleDayTally,
+	PG_INTEGER_MAX, PG_INTEGER_MIN, PITCH_TYPE_COUNT_FIELDS, PITCH_TYPE_PASS_MAX_DATES, PITCH_TYPE_RETENTION_MAX_ROWS, SCHEDULE_MONTH_CLAIM_LEASE_MS,
+	SCHEDULE_MONTH_REFRESH_INTERVAL_MS, scheduleDayTally,
 } from "@bt/domain";
 import type {
 	ClipEngagementRepository,
@@ -1462,7 +1463,7 @@ export class InMemoryPitchTypeResultsRepository implements PitchTypeResultsRepos
 			for (const listing of listings)
 			{
 				// An id is an integer inside Postgres's `integer` range, else none (`jsonInteger`'s rule).
-				const id = (value: unknown) => (typeof value === "number" && Number.isInteger(value) && value >= -2147483648 && value <= 2147483647 ? value : null);
+				const id = (value: unknown) => (typeof value === "number" && Number.isInteger(value) && value >= PG_INTEGER_MIN && value <= PG_INTEGER_MAX ? value : null);
 				const gamePk = id(listing.gamePk);
 				if (gamePk === null) continue;
 				const state = await this.gameStates.getByPk(gamePk);

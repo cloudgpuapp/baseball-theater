@@ -9,6 +9,7 @@ import {
 import { toNodeListener } from "../adapters/node/http.js";
 import { createDevAccountData, createDevAuth } from "../adapters/fixtures/auth.js";
 import { FixtureMlbStatsClient } from "../adapters/fixtures/mlb.js";
+import { migratedPglite } from "../adapters/postgres/migrate.js";
 import {
 	InMemoryGameProjectionRepository,
 	InMemoryGameStateRepository,
@@ -19,6 +20,7 @@ import {
 import { handleApiRequest } from "./api.js";
 import { edgeCacheControl } from "./cache-control.js";
 import { ingestScheduleDay } from "../services/ingest.js";
+import { createWorkerApp } from "../worker-app.js";
 
 /**
  * A server over the fixtures; `now` fixes the ingest clock (S111's default date reads it), and
@@ -702,5 +704,45 @@ describe("GET /api/v1/standings before 1969 (S155 AC 3)", () =>
 			expect(stable(body.divisions)).toEqual(stable(final.divisions));
 			expect(stable(body.phases.regularSeason!.table!.divisions)).toEqual(stable(final.divisions));
 		});
+	});
+});
+
+describe("a game id past Postgres's integer range, on PGlite (B849, #849)", () =>
+{
+	it("GET /api/v1/games/:gamePk and its /live answer it as an unknown game, a 404, never a database error (#849)", async () =>
+	{
+		// The Worker app on PGlite with the committed migrations, so the game read reaches Postgres's `integer` columns,
+		// where an id past 2147483647 can't be compared; the memory double alone never showed the error.
+		const app = createWorkerApp({}, (await migratedPglite()).db);
+		const ask = (path: string, headers: Record<string, string> = {}) => handleApiRequest(new Request(`http://bt.test${path}`, {
+			headers,
+		}), app.context);
+		const unknown = await ask("/api/v1/games/1");
+		expect(unknown.status).toBe(404);
+		const unknownBody: unknown = await unknown.json();
+		for (const id of ["2147483648", "99999999999"])
+		{
+			const game = await ask(`/api/v1/games/${id}`);
+			expect(game.status, id).toBe(404);
+			expect(await game.json(), id).toEqual(unknownBody);
+			// The live route refuses it as it refuses any unknown game (live.ts's `refuse`), pointing at the cached GET.
+			const live = await ask(`/api/v1/games/${id}/live`, {
+				Upgrade: "websocket",
+			});
+			expect(live.status, id).toBe(404);
+			expect(await live.json(), id).toEqual({
+				error: "not_found",
+				hint: `/api/v1/games/${id}`,
+			});
+		}
+		// Without an Upgrade header the live route answers 426 first, whatever the id (live.ts checks it before the bound).
+		const plain = await ask("/api/v1/games/99999999999/live");
+		expect(plain.status).toBe(426);
+		expect(await plain.json()).toEqual({
+			error: "websocket_required",
+			hint: "/api/v1/games/99999999999",
+		});
+		// The top itself fits the column, so it is read like any other id BT doesn't hold.
+		expect((await ask("/api/v1/games/2147483647")).status).toBe(404);
 	});
 });

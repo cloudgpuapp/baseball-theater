@@ -876,7 +876,8 @@ export function rootScriptChange(before: string | undefined, after: string | und
  * plan-review.py's `is_reviewer_path` for each path, in order, from one `python3` call. Its lists are
  * never copied here (ADR-025), so a change to what the reviewer always re-reads changes the barrier too.
  * The environment is built from scratch, with `PYTHONDONTWRITEBYTECODE=1` so importing the module never
- * rewrites its tracked `__pycache__`.
+ * rewrites its tracked `__pycache__`. The paths go on standard input, not as an argument: Linux caps one
+ * argument at 128 KiB (`MAX_ARG_STRLEN`), which a large directory scope's file list passes (E2BIG, #886).
  */
 export function reviewerFlags(paths: string[]): boolean[]
 {
@@ -889,10 +890,11 @@ export function reviewerFlags(paths: string[]): boolean[]
 		"spec = importlib.util.spec_from_file_location('plan_review', sys.argv[1])",
 		"mod = importlib.util.module_from_spec(spec)",
 		"spec.loader.exec_module(mod)",
-		"print(json.dumps([mod.is_reviewer_path(p) for p in json.loads(sys.argv[2])]))",
+		"print(json.dumps([mod.is_reviewer_path(p) for p in json.load(sys.stdin)]))",
 	].join("\n");
-	const run = spawnSync("python3", ["-c", code, PLAN_REVIEW, JSON.stringify(paths)], {
+	const run = spawnSync("python3", ["-c", code, PLAN_REVIEW], {
 		encoding: "utf8",
+		input: JSON.stringify(paths),
 		env: {
 			PATH: process.env["PATH"] ?? "/usr/bin:/bin",
 			PYTHONDONTWRITEBYTECODE: "1",

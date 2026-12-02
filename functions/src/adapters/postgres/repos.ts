@@ -19,8 +19,9 @@ import type {
 	StoredScheduleDay, UserProfile,
 } from "@bt/domain";
 import {
-	addDays, dayRegularSeason, dayRegularSeasonTeamIds, distinctTeamIds, entitlementsForTier, factsGameType, GAME_RECHECK_CLAIM_LEASE_MS, LATE_ASKS_CLAIM_LEASE_MS, PERSON_ID_MAX,
-	PITCH_TYPE_COUNT_FIELDS, PITCH_TYPE_PASS_MAX_DATES, PITCH_TYPE_RETENTION_MAX_ROWS, SCHEDULE_MONTH_CLAIM_LEASE_MS, SCHEDULE_MONTH_REFRESH_INTERVAL_MS, storedGameType,
+	addDays, dayRegularSeason, dayRegularSeasonTeamIds, distinctTeamIds, entitlementsForTier, factsGameType, GAME_RECHECK_CLAIM_LEASE_MS, LATE_ASKS_CLAIM_LEASE_MS,
+	PERSON_ID_MAX, PG_INTEGER_MAX, PG_INTEGER_MIN, PITCH_TYPE_COUNT_FIELDS, PITCH_TYPE_PASS_MAX_DATES, PITCH_TYPE_RETENTION_MAX_ROWS, SCHEDULE_MONTH_CLAIM_LEASE_MS,
+	SCHEDULE_MONTH_REFRESH_INTERVAL_MS, storedGameType,
 } from "@bt/domain";
 import type {
 	ClipEngagementRepository,
@@ -1749,7 +1750,7 @@ function parsedJson<T>(value: unknown): T
 function jsonInteger(value: string): string
 {
 	return `CASE WHEN jsonb_typeof(${value}) = 'number' THEN CASE WHEN (${value} #>> '{}') ~ '^-?[0-9]{1,10}([.]0+)?$' THEN `
-		+ `CASE WHEN (${value} #>> '{}')::numeric BETWEEN -2147483648 AND 2147483647 THEN (${value} #>> '{}')::numeric::integer END END END`;
+		+ `CASE WHEN (${value} #>> '{}')::numeric BETWEEN ${PG_INTEGER_MIN} AND ${PG_INTEGER_MAX} THEN (${value} #>> '{}')::numeric::integer END END END`;
 }
 
 /**
