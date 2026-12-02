@@ -201,13 +201,11 @@ function expectMarker(message: string): HTMLElement
 	return marker;
 }
 
-/** The footer offline: its columns and copyright line only, no offline line, no age, no site address, no Live strip. */
-function expectPlainFooter(): void
+/** The page's end offline: no footer (S285) and no Live strip, so nothing after the page says anything about it. */
+function expectPlainEnd(): void
 {
-	const footer = screen.getByRole("contentinfo");
-	expect(footer).not.toHaveTextContent(/Offline|saved|ago|baseball\.theater/);
-	expect(within(footer).queryByTestId("footer-live-strip")).toBeNull();
-	expect(footer).toHaveTextContent("Baseball Theater");
+	expect(screen.queryByRole("contentinfo")).toBeNull();
+	expect(screen.queryByTestId("footer-live-strip")).toBeNull();
 }
 
 const SCORES = `You're offline. Scores as of ${formatMomentSince(GOT_AT, new Date())} — 18m ago.`;
@@ -311,20 +309,19 @@ describe("offline, the scoreboard keeps its day and says how old it is (S74 AC 2
 {
 	for (const variant of ["mobile", "medium", "desktop"] as const)
 	{
-		it(`S74 AC 2 scoreboard ${variant}: the marker under the header, the day as saved, a plain footer`, async () =>
+		it(`S74 AC 2 scoreboard ${variant}: the marker under the header, the day as saved, no footer`, async () =>
 		{
 			viewport(variant);
 			serveApi();
 			renderAt("/games/2026-09-05");
 			await screen.findAllByTestId("scoreboard-module");
-			await screen.findByRole("contentinfo");
 			expect(screen.queryByTestId("notice-slot")).toBeNull();
 
 			goOffline();
 			expectMarker(SCORES);
 			expect(screen.getAllByTestId("scoreboard-module").length).toBeGreaterThan(0);
 			expect(screen.queryByText("Couldn't load games")).toBeNull();
-			expectPlainFooter();
+			expectPlainEnd();
 
 			// Back online, the marker goes.
 			online = true;
@@ -344,7 +341,6 @@ describe("offline, a game already opened stays readable (S74 AC 2)", () =>
 		serveApi();
 		renderAt("/game/823823/box");
 		await findLoadedTopBar();
-		await screen.findByRole("contentinfo");
 
 		goOffline();
 		const marker = expectMarker(THIS_GAME);
@@ -358,7 +354,7 @@ describe("offline, a game already opened stays readable (S74 AC 2)", () =>
 			name: "Plays",
 		}));
 		expect(screen.queryByText("Couldn't load this room")).toBeNull();
-		expectPlainFooter();
+		expectPlainEnd();
 	});
 
 	it("S74 AC 2 live game: a streamed game whose socket drops and whose polls fail keeps the game and shows its age, with no Live strip", async () =>
@@ -394,7 +390,7 @@ describe("offline, a game already opened stays readable (S74 AC 2)", () =>
 			expect(screen.getByTestId("notice-slot")).toHaveTextContent(/— (19|2\d)m ago\.$/);
 			expect(screen.getByTestId("game-topbar")).toBeInTheDocument();
 			expect(screen.queryByText("Couldn't load this room")).toBeNull();
-			expectPlainFooter();
+			expectPlainEnd();
 		}
 		finally
 		{
@@ -402,7 +398,7 @@ describe("offline, a game already opened stays readable (S74 AC 2)", () =>
 		}
 	});
 
-	it("S74 AC 2 never-viewed room: only \"You're offline.\" over empty content, no explanation, no error, a plain footer", async () =>
+	it("S74 AC 2 never-viewed room: only \"You're offline.\" over empty content, no explanation, no error, no footer", async () =>
 	{
 		serveApi();
 		renderAt("/games/2026-09-05");
@@ -418,7 +414,7 @@ describe("offline, a game already opened stays readable (S74 AC 2)", () =>
 		expect(screen.queryAllByRole("tabpanel")).toHaveLength(0);
 		expect(screen.queryByText("Couldn't load this room")).toBeNull();
 		expect(screen.queryByText(/as of/)).toBeNull();
-		expectPlainFooter();
+		expectPlainEnd();
 	});
 
 	it("S74 AC 2 never-viewed room, with no day in the cache: only the marker, still no error", async () =>

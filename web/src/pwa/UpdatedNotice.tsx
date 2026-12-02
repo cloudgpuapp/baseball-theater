@@ -13,13 +13,14 @@ const fadingOut = () => 0;
 /**
  * The after-update notice on a game page at mobile and medium widths (S193; shell-scoreboard A17
  * `game-updated-notice-*`, Figma `after-update-pointer` `Arrow=None, Link=Yes` 778:25455). There the
- * game's top bar replaces the app header, so A9's pointer has no menu button to aim at; the shell draws
- * this in its place (`AppShellLayout`). It is A9's popover without its arrow, its words, link line and
+ * game's top bar used to replace the app header, so A9's pointer had no menu button to aim at; since S285
+ * the app header shows there too (A20 answer (b)), and A20 keeps this notice in the pointer's place, which
+ * the shell draws (`AppShellLayout`). It is A9's popover without its arrow, its words, link line and
  * countdown line (`PointerBody`), 264px wide, floating at the bottom right 16px from the edges on mobile
  * and 24px on medium, where A6's update notice sat, and 12px above a bar the page docks at the bottom
  * (`bottomBar`: the Plays room's inning strip, S202). The whole of it is one button, reached by Tab and
- * pressed by a tap, Enter or Space, that ends the after-update moment (`pointer.end`) and opens the change
- * log over the game page (`onOpen`); its "Open the changelog" is part of that button, never a link to the
+ * pressed by a tap, Enter or Space, that ends the after-update moment and opens the change log over the
+ * game page (`onOpen`, the shell's `changelogFromPointer`); its "Open the changelog" is part of that button, never a link to the
  * `/changelog` page. A live region around it announces it as A9's pointer is announced. A9's other rules come with `pointer`
  * (`useAfterUpdate`): never while A6's box is up, the 10 seconds it has left, once per release. It fades
  * as A9's pointer does, and under reduced motion neither fades nor draws the countdown line. Its
@@ -38,10 +39,11 @@ export function UpdatedNotice({
 	const [release, setRelease] = useState<string | null>(null);
 	if (pointer && pointer.release !== release) setRelease(pointer.release);
 	const inset = variant === "mobile" ? 16 : 24;
+	// `onOpen` ends the moment and opens the change log (`AppShellLayout`'s `changelogFromPointer`, which the
+	// burger on a game page shares), so a press ends it once.
 	const open = () =>
 	{
 		if (!pointer) return;
-		pointer.end();
 		onOpen();
 	};
 	return (

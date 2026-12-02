@@ -120,7 +120,8 @@ function AccountControl()
  * the rail's sits just left of it (owner, 2026-11-12: "the site logo appears in the top
  * bar and the menu top bar on desktop. The rightmost one should go away on desktop").
  * The wordmark links home, `/` (owner, 2026-11-12: "clicking the logo should go to the
- * home page"). Game routes draw the game top bar instead of this header.
+ * home page"). On a game route it shows at mobile and medium above the game top bar (S285, A20 answer (b)),
+ * and not at desktop, where the rail is the navigation.
  */
 export function AppHeader({
 	burger, wordmark, drawerOpened, onBurger, pointer = null,
@@ -129,7 +130,8 @@ export function AppHeader({
 	/** Whether the header shows the wordmark: not on desktop, where the rail shows it. */
 	wordmark: boolean;
 	drawerOpened: boolean;
-	onBurger: () => void;
+	/** Given the menu button pressed, so the shell can give focus back to it (S285). */
+	onBurger: (burger: HTMLElement) => void;
 	/** The after-update pointer (S135), aimed at the burger on mobile and medium, where the menu is behind it (A9). */
 	pointer?: AfterUpdate | null;
 })
@@ -149,7 +151,7 @@ export function AppHeader({
 			<Group gap="md" wrap="nowrap">
 				{burger ? (
 					<AfterUpdatePointer pointer={pointer} position="bottom-start" offset={1}>
-						<Burger opened={drawerOpened} onClick={onBurger} size="sm" aria-label="Open navigation" />
+						<Burger opened={drawerOpened} onClick={(event) => onBurger(event.currentTarget)} size="sm" aria-label="Open navigation" />
 					</AfterUpdatePointer>
 				) : null}
 				{wordmark ? <HomeLink /> : null}

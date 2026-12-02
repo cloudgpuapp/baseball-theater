@@ -589,7 +589,7 @@ describe("ScoreboardPage without a date (S111)", () =>
 
 describe("ScoreboardPage footer (S148)", () =>
 {
-	it("S148 AC 1 scoreboard: a day with a game in progress draws no footer of its own (the shell does, S142) and no strip until S149 opens its socket: no 'Fetched … ago', no 'baseball.theater'", async () =>
+	it("S148 AC 1 scoreboard: a day with a game in progress draws no footer (no page has one since S285) and no strip until S149 opens its socket: no 'Fetched … ago', no 'baseball.theater'", async () =>
 	{
 		serve();
 		const { container } = renderScoreboard();
@@ -722,7 +722,7 @@ describe("ScoreboardPage live marker (S149)", () =>
 	});
 });
 
-describe("ScoreboardPage footer and a slow digest (#577, #578)", () =>
+describe("ScoreboardPage page end and a slow digest (#577, #578)", () =>
 {
 	beforeEach(() =>
 	{
@@ -733,17 +733,20 @@ describe("ScoreboardPage footer and a slow digest (#577, #578)", () =>
 	/*
 	 * #577: a cold past day's digest took 8-16 s, and the page held the shell's footer until it answered, so the page
 	 * looked unfinished that whole time. Best of's skeleton (#578) now holds the digest's place under the games, so the
-	 * footer comes once the day's games are drawn: here the digest never answers, and the footer still shows.
+	 * page's end comes once the day's games are drawn. Since S285 that end is only the Live strip (no footer), so these
+	 * check it on a day in its window: the digest never answers, and the strip still shows once the socket opens.
 	 */
-	it("the footer shows once the day's games are drawn, without waiting for the day's digest (#577)", async () =>
+	it("the Live strip shows once the day's games are drawn, without waiting for the day's digest (#577; S285)", async () =>
 	{
-		const body = day([read<ScheduleDayPayload>("schedule-2026-09-05.json").games[0]!]);
+		const body = day();
 		vi.stubGlobal("fetch", vi.fn((request: Request) => new URL(request.url).pathname === "/api/v1/digest"
 			? new Promise<Response>(() => undefined)
 			: Promise.resolve(jsonResponse(body))));
 		renderScoreboardInShell();
 		await modules();
-		await waitFor(() => expect(screen.queryByTestId("site-footer")).not.toBeNull(), {
+		await vi.waitFor(() => expect(FakeWebSocket.opened).toHaveLength(1));
+		act(() => FakeWebSocket.last().onopen?.({}));
+		await waitFor(() => expect(screen.queryByTestId("footer-live-strip")).not.toBeNull(), {
 			timeout: 500,
 		});
 		expect(screen.getByTestId("day-digest-loading")).toBeInTheDocument();
@@ -751,9 +754,9 @@ describe("ScoreboardPage footer and a slow digest (#577, #578)", () =>
 
 	/*
 	 * The digest ranks every game's clips, pregame ones too (lineups, bullpens), so a day of games not yet started still
-	 * expects one: its skeleton shows, and the footer with it, at once.
+	 * expects one: its skeleton shows at once, and nothing ends the page under it (no footer since S285).
 	 */
-	it("a day of only unstarted games shows Best of's skeleton and the footer at once (#577, #578)", async () =>
+	it("a day of only unstarted games shows Best of's skeleton at once, not waiting for the digest (#577, #578; S285)", async () =>
 	{
 		const moments = read<{ pregame: Game }>("schedule-823823-moments.json");
 		const body = day([moments.pregame]);
@@ -763,8 +766,6 @@ describe("ScoreboardPage footer and a slow digest (#577, #578)", () =>
 		renderScoreboardInShell();
 		await modules();
 		expect(screen.getByTestId("day-digest-loading")).toBeInTheDocument();
-		await waitFor(() => expect(screen.queryByTestId("site-footer")).not.toBeNull(), {
-			timeout: 500,
-		});
+		expect(screen.queryByRole("contentinfo")).toBeNull();
 	});
 });

@@ -169,8 +169,9 @@ const HAIRLINE = "1px solid var(--bt-hairline)";
  *   hairline beside it.
  * - **mobile** (`Layout=Strip`): a strip across the screen's bottom, `position: sticky; bottom: 0` as the
  *   room's last child, so it stays at the screen's bottom while the plays scroll and comes to rest at the
- *   room's end, above the footer, with no script (owner, 2026-11-29: "The mobile inning picker can be
- *   fixed at the bottom but it should stick above the footer."). It bleeds past `<main>`'s 16px gutters
+ *   room's end, above whatever ends the page (the footer then; since S285 the Live strip or nothing), with no
+ *   script (owner, 2026-11-29: "The mobile inning picker can be fixed at the bottom but it should stick above
+ *   the footer."). It bleeds past `<main>`'s 16px gutters
  *   to the screen's edges, as drawn, keeps clear of the installed app's home bar
  *   (`env(safe-area-inset-bottom)`, ADR-023), and scrolls sideways for extra innings, scrolling itself
  *   (never the page) to the chosen item when it is chosen (an 11th inning off its right end). Its `bottomBar`

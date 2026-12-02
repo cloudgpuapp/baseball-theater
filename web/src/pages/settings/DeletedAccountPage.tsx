@@ -7,8 +7,9 @@ import { useFooterMode } from "../../layout/footerMode.js";
  * standings-search-settings A5): an otherwise blank page with one line — no
  * dismiss, no action, no footer (owner, 2026-10-29: "the deletion message should
  * be on an otherwise blank page. Not dismissable. It should be the settings page").
- * The app's signed-out chrome stays around it; the shell's site footer does not (A5; A14
- * Where it shows), so the page switches it off through `setFooter` while it shows (S142).
+ * The app's signed-out chrome stays around it; the shell's page end does not (A5; A14
+ * Where it shows; since S285 no page has a footer), so the page switches it off through
+ * `setFooter` while it shows (S142).
  */
 export function DeletedAccountPage({ setFooter }: { setFooter?: SetFooterMode })
 {

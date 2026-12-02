@@ -152,7 +152,7 @@ describe("home page title (#412)", () =>
 
 describe("change log route (S134)", () =>
 {
-	it("S134 AC 3: signed out, /changelog stays there and draws the change log, its menu link current", async () =>
+	it("S134 AC 3 (S285 AC 4): signed out, /changelog stays there and draws the change log, the menu's version link current", async () =>
 	{
 		const me = stubMeApi();
 		vi.stubGlobal("fetch", vi.fn((request: Request) => new URL(request.url).pathname === "/api/v1/releases"
@@ -172,9 +172,7 @@ describe("change log route (S134)", () =>
 		await userEvent.click(screen.getByRole("button", {
 			name: "Open navigation",
 		}));
-		// The drawer's link, not the site footer's "Changelog" (S142), which is never marked current.
-		expect(within(await screen.findByRole("dialog")).getByRole("link", {
-			name: "Changelog",
-		})).toHaveAttribute("aria-current", "page");
+		// Since S285 the menu's way to the change log is its version link (A20), current here.
+		expect(within(await screen.findByRole("dialog")).getByTestId("version-line")).toHaveAttribute("aria-current", "page");
 	});
 });

@@ -119,12 +119,13 @@ const ROOM_SKELETONS: Readonly<Record<Room, SkeletonShape>> = {
 };
 
 /**
- * One game: the game top bar (in place of the app header, S60) with the room tabs in its row (B528) —
+ * One game: the game top bar (under the app header at mobile and medium since S285, A20 answer (b); in its
+ * place at desktop, S60) with the room tabs in its row (B528) —
  * equal widths up to `TAB_MAX_WIDTH`, centered (owner, 2026-11-12) — and the room.
  * `variant` comes from the layout host; rooms take their tablet and desktop
  * layouts from it as they're built (S63/S64 and on). While the game's live socket is open the
- * shell's site footer opens with the Live strip on every room (A13 Which pages), told through
- * `setFooter` (S142).
+ * shell draws the Live strip after every room (A13 Which pages; no footer under it since S285), told
+ * through `setFooter` (S142).
  *
  * Offline (S74; game-rooms A1) the offline marker sits under the top bar: "This game as of …" over
  * the game as last stored, Hide Scores applying as online; a failed refetch or poll keeps the game
@@ -172,7 +173,7 @@ export function GamePage({ variant, setFooter }: { variant: LayoutVariant;
 		data: game,
 		error,
 	});
-	// Before the loading and error returns below, as hooks must be. No footer while the game loads, so
+	// Before the loading and error returns below, as hooks must be. No strip while the game loads, so
 	// it never draws under the spinner and jumps (S142; `FooterMode`). Once loaded, or failed, the strip
 	// shows while the socket is open, over the error state too: A13 ties the marker to the open socket,
 	// not to what the page draws above it ("any page that has an active websocket").

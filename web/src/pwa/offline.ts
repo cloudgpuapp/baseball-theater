@@ -12,7 +12,7 @@ import type { Notice } from "../layout/NoticeSlot.js";
  * on the scoreboard, "You're offline. This game as of …" in a game, and only "You're offline." where
  * there is no copy at all (a room never opened while online, owner 2026-10-21: no explanation). It
  * has no action and no ✕: it holds while offline and goes once the browser is back online. The
- * footer says nothing about it (A13, A14).
+ * Live strip says nothing about it (A13, A14; no footer since S285).
  *
  * Whether the browser is online is `navigator.onLine` and its `online`/`offline` events. What the
  * page shows is the page's to say: each page tells this module the copy it draws
