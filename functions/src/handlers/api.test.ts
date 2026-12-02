@@ -735,6 +735,13 @@ describe("a game id past Postgres's integer range, on PGlite (B849, #849)", () =
 				hint: `/api/v1/games/${id}`,
 			});
 		}
+		// Without an Upgrade header the live route answers 426 first, whatever the id (live.ts checks it before the bound).
+		const plain = await ask("/api/v1/games/99999999999/live");
+		expect(plain.status).toBe(426);
+		expect(await plain.json()).toEqual({
+			error: "websocket_required",
+			hint: "/api/v1/games/99999999999",
+		});
 		// The top itself fits the column, so it is read like any other id BT doesn't hold.
 		expect((await ask("/api/v1/games/2147483647")).status).toBe(404);
 	});
