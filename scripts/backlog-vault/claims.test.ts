@@ -151,7 +151,7 @@ describe("barrier paths", () =>
 		{
 			expect(isBarrierPath(own, true), own).toBe(false);
 		}
-		for (const still of ["tsconfig.base.json", "vitest.config.ts", "scripts/tsconfig.json", "scripts/backlog-vault/tsconfig.json",
+		for (const still of ["tsconfig.base.json", "vitest.config.ts", "scripts/laws/tsconfig.json", "scripts/backlog-vault/tsconfig.json",
 			"scripts/backlog-vault/vitest.config.ts", "tools/vitest.config.js", "e2e/playwright.config.ts",
 			"web/src/nested/package.json", "functions/src/x/drizzle.config.ts", "e2e/vitest.config.ts", "e2e/tsconfig.json", "packages/domain/src/package.json",
 			"packages/domain/src/vitest.config.ts"])
