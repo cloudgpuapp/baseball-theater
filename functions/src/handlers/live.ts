@@ -6,7 +6,7 @@
  * (S149) does the same for the scoreboard's day, handed to the day's hub. Streaming routes:
  * they sit outside `ApiRoutes` and the OpenAPI spec (`STREAMING_ROUTE_EXCEPTIONS`).
  */
-import { isGameInActiveWindow } from "@bt/domain";
+import { isGameInActiveWindow, PG_INTEGER_MAX } from "@bt/domain";
 import { scheduleDayWindowMode } from "../services/game-state.js";
 import { getOrRefreshGame, getOrRefreshSchedule } from "../services/ingest.js";
 import type { ApiContext } from "./api.js";
@@ -34,7 +34,8 @@ export async function liveUpgrade(gamePk: number, request: Request, ctx: ApiCont
 {
 	const cached = `/api/v1/games/${gamePk}`;
 	if (request.headers.get("Upgrade") !== "websocket") return refuse(426, "websocket_required", cached);
-	const game = await getOrRefreshGame(ctx.ingest, gamePk);
+	// #849: an id past Postgres's integer range is refused as an unknown game, before any read (Postgres fails one naming it).
+	const game = gamePk > PG_INTEGER_MAX ? null : await getOrRefreshGame(ctx.ingest, gamePk);
 	if (!game) return refuse(404, "not_found", cached);
 	if (!isGameInActiveWindow(game, ctx.ingest.now?.() ?? new Date())) return refuse(409, "not_live", cached);
 	if (!ctx.live) return refuse(501, "live_unavailable", cached);

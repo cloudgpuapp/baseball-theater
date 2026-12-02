@@ -5,11 +5,11 @@ import type {
 } from "@bt/domain";
 import type { ClipEngagementRepository, SettingsRepository } from "@bt/ports";
 import {
-	API_VERSIONS, CLIP_VIEW_GAME_PK_MAX, clipViewDay, DEFAULT_SETTINGS, entitlementsForTier, parsePersonIds, PLAYER_PROFILES_MAX_IDS, playerProfileUrl,
+	API_VERSIONS, clipViewDay, DEFAULT_SETTINGS, entitlementsForTier, parsePersonIds, PLAYER_PROFILES_MAX_IDS, playerProfileUrl,
 	SEARCH_QUERY_MAX_LENGTH, STATS_PROVIDERS,
 	PITCH_TYPES_CACHE_LIFETIME_LADDER, SEASON_PHASES, STANDINGS_CACHE_LIFETIME_LADDER, apiVersionOf, deprecationHeaders, isCalendarDate,
 	isCalendarMonth, isPastFinishedGame, latestScheduleMonth, scheduleMonthAnswer, scheduleMonthVersion,
-	isPatronTier, mlbDayEndsAt, mlbToday, parseAccountSettings, parseClipViewRequest, parseSearchFilters, seasonSettling,
+	isPatronTier, mlbDayEndsAt, mlbToday, parseAccountSettings, PG_INTEGER_MAX, parseClipViewRequest, parseSearchFilters, seasonSettling,
 	toGameSnapshotResponse, toMeResponse, toScheduleDayResponse,
 } from "@bt/domain";
 import type { AccountDataDeps } from "../services/account-deletion.js";
@@ -748,6 +748,9 @@ export const API_ROUTER: readonly RouteEntry[] = [
 		handle: async (url, params, ctx) =>
 		{
 			const gamePk = Number(params.gamePk);
+			// #849: an id past Postgres's integer range can't be a game BT holds, and Postgres fails a read naming it, so it
+			// is a 404 before any read, as an unknown game is.
+			if (gamePk > PG_INTEGER_MAX) return notFound();
 			const force = url.searchParams.get("refresh") === "1";
 			const game = await getOrRefreshGame(ctx.ingest, gamePk, {
 				force,
@@ -772,11 +775,11 @@ export const API_ROUTER: readonly RouteEntry[] = [
 		{
 			// S230 AC 6: BT's own results by pitch type, read from what the cron stored (one row, or for an earlier season the
 			// game's players' totals); it never totals. A game BT knows nothing of, or an id past Postgres's integer range, is
-			// a 404, as the game route answers an unknown game: `CLIP_VIEW_GAME_PK_MAX` is that `integer` top, the bound every
-			// game id column has, not anything of clip views'.
+			// a 404, as the game route answers an unknown game: `PG_INTEGER_MAX` is that `integer` top, the bound every game
+			// id column has.
 			const gamePk = Number(params.gamePk);
 			const repo = ctx.ingest.pitchTypes;
-			if (!repo || gamePk > CLIP_VIEW_GAME_PK_MAX) return notFound();
+			if (!repo || gamePk > PG_INTEGER_MAX) return notFound();
 			const now = ctx.ingest.now?.() ?? new Date();
 			const answer = await readGamePitchTypes(repo, gamePk, now);
 			if (!answer) return notFound();

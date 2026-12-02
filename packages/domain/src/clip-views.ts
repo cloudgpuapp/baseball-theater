@@ -6,6 +6,7 @@
  * about who watched (S174 AC 5; the Privacy policy says so).
  */
 import type { ClipViewRequest } from "./api-routes.js";
+import { PG_INTEGER_MAX } from "./api-routes.js";
 
 /** What a fan did with a clip: began playing it (`start`) or watched it to the end (`complete`). */
 export type ClipViewEvent = "start" | "complete";
@@ -70,10 +71,10 @@ export function clipViewDay(at: Date): string
 }
 
 /**
- * The largest MLB game id the route accepts: Postgres `integer`'s top, which every game id is far below. The spec states
- * it too, as `ClipViewRequest.gamePk`'s `@maximum` (`openapi.test.ts` checks they agree).
+ * The largest MLB game id the route accepts: Postgres `integer`'s top ({@link PG_INTEGER_MAX}), which every game id is
+ * far below. The spec states it too, as `ClipViewRequest.gamePk`'s `@maximum` (`openapi.test.ts` checks they agree).
  */
-export const CLIP_VIEW_GAME_PK_MAX = 2147483647;
+export const CLIP_VIEW_GAME_PK_MAX = PG_INTEGER_MAX;
 
 /** The keys a {@link ClipViewRequest} has, and the only ones it may have. */
 const CLIP_VIEW_REQUEST_KEYS: readonly string[] = ["gamePk", "event", "shownPosition"];
