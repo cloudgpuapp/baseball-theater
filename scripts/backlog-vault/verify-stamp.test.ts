@@ -410,22 +410,21 @@ describe("S222 AC 2: the commit hook skips only on the stamped tree", () =>
 		});
 	});
 
-	it("S222 AC 2: the hook (scripts/pre-commit-tests.ts under git commit) skips on the stamped tree and runs its tests otherwise", () =>
+	it("S222 AC 2: the hook (scripts/backlog-vault/pre-commit-tests.ts under git commit) skips on the stamped tree and runs its tests otherwise", () =>
 	{
 		const root = verifyRepo();
 		for (const dir of ["packages/domain", "packages/mlb-api", "packages/ports", "functions", "web"]) write(root, `${dir}/package.json`, JSON.stringify({
 			name: `@t/${dir.replace("/", "-")}`,
 		}));
-		// The hook as .husky/pre-commit runs it: the entry in scripts/ and the hook it calls in the backlog
-		// tool's unit (S225), which reads turbo.json and the tooling units' manifests to pick its suites.
-		copyFileSync(join(SCRIPTS, "pre-commit-tests.ts"), join(root, "scripts", "pre-commit-tests.ts"));
+		// The hook as .husky/pre-commit runs it, from the backlog tool's unit (S225), which reads turbo.json
+		// and the tooling units' manifests to pick its suites.
 		copyFileSync(join(VAULT, "pre-commit-tests.ts"), join(root, "scripts", "backlog-vault", "pre-commit-tests.ts"));
 		write(root, "turbo.json", "{\"tasks\": {}}\n");
 		// Since S226 the hook reads the units from the workspace list (test-selection.ts, verify-plan.ts readUnits).
 		write(root, "pnpm-workspace.yaml", "packages:\n    - \"packages/*\"\n    - \"functions\"\n    - \"web\"\n    - \"scripts/backlog-vault\"\n    - \"scripts/laws\"\n    - \"tools\"\n");
 		write(root, "scripts/laws/package.json", "{\"name\": \"@t/laws\"}\n");
 		write(root, "tools/package.json", "{\"name\": \"@t/tools\"}\n");
-		write(root, ".hooks/pre-commit", "#!/bin/sh\nexec node scripts/pre-commit-tests.ts\n");
+		write(root, ".hooks/pre-commit", "#!/bin/sh\nexec node scripts/backlog-vault/pre-commit-tests.ts\n");
 		chmodSync(join(root, ".hooks/pre-commit"), 0o755);
 		git(root, "config", "core.hooksPath", ".hooks");
 		write(root, "note.txt", "a change\n");

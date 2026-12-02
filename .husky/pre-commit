@@ -27,5 +27,5 @@ node scripts/backlog-vault/cli.ts pre-commit --quiet
 # Refuses the commit unless the tests its staged files reach (the changed packages and their
 # dependents, through Vitest's import graph) pass. It skips them when the tree is the one a passing
 # finishing gate just stamped (S222); lint-staged and the notes step above run on every commit regardless.
-# See scripts/pre-commit-tests.ts.
-node scripts/pre-commit-tests.ts
+# See scripts/backlog-vault/pre-commit-tests.ts (in the backlog tool's unit since S225).
+node scripts/backlog-vault/pre-commit-tests.ts

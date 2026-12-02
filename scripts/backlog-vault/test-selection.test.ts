@@ -97,7 +97,7 @@ function write(root: string, path: string, text: string): void
 
 /**
  * A repository shaped like the workspace: every unit's manifest, the tooling suites' Vitest configs, the real
- * turbo.json, the hook (its entry and its module copied, the rest of the backlog tool linked in), and a fake
+ * turbo.json, the hook's module (`pre-commit-tests.ts`, copied; the rest of the backlog tool linked in), and a fake
  * `pnpm` that appends `<cwd> <args>` to `.pnpm.log`. `units` overrides the workspace (a unit no list names).
  */
 export function hookRepo(units: Record<string, { name: string;
@@ -121,7 +121,6 @@ export function hookRepo(units: Record<string, { name: string;
 	write(root, "tools/vitest.config.js", "export default {};\n");
 	for (const f of readdirSync(VAULT)) if (f !== "pre-commit-tests.ts" && f !== "package.json") symlinkSync(join(VAULT, f), join(root, "scripts", "backlog-vault", f));
 	copyFileSync(join(VAULT, "pre-commit-tests.ts"), join(root, "scripts", "backlog-vault", "pre-commit-tests.ts"));
-	copyFileSync(join(SCRIPTS, "pre-commit-tests.ts"), join(root, "scripts", "pre-commit-tests.ts"));
 	write(root, ".bin/pnpm", "#!/bin/sh\necho \"$PWD $*\" >>\"$BT_FAKE_PNPM_LOG\"\nexit 0\n");
 	chmodSync(join(root, ".bin/pnpm"), 0o755);
 	write(root, ".gitignore", ".bin/\n.pnpm.log\nnode_modules\n");
@@ -141,7 +140,7 @@ export function hookRuns(root: string, files: string[]): { runs: string[];
 	git(root, "add", "--", ...files);
 	const log = join(root, ".pnpm.log");
 	writeFileSync(log, "");
-	const r = spawnSync("node", ["scripts/pre-commit-tests.ts"], {
+	const r = spawnSync("node", ["scripts/backlog-vault/pre-commit-tests.ts"], {
 		cwd: root,
 		encoding: "utf8",
 		env: cleanEnv({

@@ -30,12 +30,14 @@
 # A run entry (S158) records a /run-backlog run: runs.ts summarizes the main checkout's .run/run.json
 # (found through git's common dir, so it works the same from a worktree), its findings per pull request
 # from the journal's `findings` events (each item's pre-PR review findings; owner, 2026-11-26: "Count
-# pre-PR findings (Recommended)"; no GitHub read), and the entry is read back through ledger.ts to set the next run's concurrency
+# pre-PR findings (Recommended)"; read from the journal, not GitHub), and the entry is read back through ledger.ts to set the next run's concurrency
 # (`runs.ts concurrency`). The journal then moves to .run/ended/<run id>.json (`claims.ts run end`,
 # under the claims lock), kept so review-debt.sh still sees its turn-cap hits until the entry reaches
 # stage. It refuses (exit 1, nothing written; `runs.ts check-end`) a run already recorded, a run with
 # an item still in flight, and, so no run is judged without the one before it, any run while an ended
-# run's entry is missing from this tree. --abandoned records a run the owner chose not to finish: its
+# run's entry is missing from this tree. Before it writes, check-end also reads stage's CI runs since the
+# run started through `gh api` (S281) and may wait about 30 minutes for them to settle, so the caller
+# gives it a time limit above that (run-backlog step 6). --abandoned records a run the owner chose not to finish: its
 # entry never counts, so it skips the in-flight and missing-entry checks. --journal re-records an ended
 # run whose entry pull request was closed unmerged, from its journal, which stays in .run/ended/; it
 # refuses only while a run that started earlier lacks its entry, and is judged only against those (an

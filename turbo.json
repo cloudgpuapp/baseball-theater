@@ -213,7 +213,7 @@
 		// this unit's code and temporary repositories. They read no product file, so a product change replays
 		// them; the files they declare are the shell scripts beside the unit that they copy into those
 		// repositories and run (audit.sh and lib/, the debt and review-gate scripts, the release and CI-change
-		// scripts, the entry point verify.sh and the lock, the hook's entry), the Python plan-review.test.ts
+		// scripts, the entry point verify.sh and the lock), the Python plan-review.test.ts
 		// runs, and the root package.json, whose one-script change claims.test.ts replays (S224 AC 5).
 		"@bt/backlog-vault#test": {
 			"dependsOn": ["^typecheck"],
@@ -227,7 +227,6 @@
 				"$TURBO_ROOT$/scripts/ci-changes.sh",
 				"$TURBO_ROOT$/scripts/milestone-recheck.sh",
 				"$TURBO_ROOT$/scripts/parity-debt.sh",
-				"$TURBO_ROOT$/scripts/pre-commit-tests.ts",
 				"$TURBO_ROOT$/scripts/review-debt.sh",
 				"$TURBO_ROOT$/scripts/review-gate.sh",
 				"$TURBO_ROOT$/scripts/verify.sh",
