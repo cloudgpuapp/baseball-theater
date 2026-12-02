@@ -10,6 +10,13 @@
  * Baseline history and CHANGELOG.md), and every later completion is a ledger fragment, so the
  * frozen file, which never changes again, draws the line without a list of IDs. Pure: data in,
  * problems out; `pnpm backlog:check` (cli.ts) fails on any.
+ *
+ * In the separate layout (S293) a done story's snapshot sits in the backlog checkout, which every product branch
+ * reads, while its changelog fragment ships in its product commit. So there the changelog check applies only where the
+ * product tree being checked contains the story's shipped commit (the coordinator's decision, S293 change review 1: it
+ * "applies only where the checked product tree contains the story's shipped commit"); its own grader and `audit.sh
+ * story` prove it at that commit. cli.ts answers `not-in-this-tree` for the others. An unknown shipped commit (no
+ * `Shipped in` row and no anchor) keeps the check strict.
  */
 
 import type { LedgerEntry } from "./ledger.ts";
@@ -31,9 +38,10 @@ export function baselineText(body: string): string | undefined
 
 /**
  * What a story's changelog fragment is, as changelog.ts's `changelogFragmentFor` finds it: there
- * (an entry or a recorded skip), missing, or malformed (its error message).
+ * (an entry or a recorded skip), missing, or malformed (its error message); or, in the separate layout, not asked,
+ * because the product tree checked doesn't contain the story's shipped commit (`not-in-this-tree`, above).
  */
-export type ChangelogState = "present" | "missing" | { malformed: string };
+export type ChangelogState = "present" | "missing" | "not-in-this-tree" | { malformed: string };
 
 /** Stories the frozen ledger records as finished (a completion or a backfill entry). */
 export function frozenCompletions(frozen: LedgerEntry[]): Set<string>
@@ -43,7 +51,8 @@ export function frozenCompletions(frozen: LedgerEntry[]): Set<string>
 
 /**
  * The problems with the records of every `done` story the frozen ledger doesn't list:
- * a missing `**Baseline:**` line, and a changelog fragment (`changelog`) missing or malformed.
+ * a missing `**Baseline:**` line, and a changelog fragment (`changelog`) missing or malformed. A story whose changelog
+ * answers `not-in-this-tree` (the separate layout's exception above) has no changelog problem.
  */
 export function recordProblems(stories: RecordedStory[], frozen: Set<string>, changelog: (id: string) => ChangelogState): string[]
 {
@@ -59,7 +68,7 @@ export function recordProblems(stories: RecordedStory[], frozen: Set<string>, ch
 		{
 			problems.push(`${story.id} is \`done\` but has no changelog fragment, changelog.d/${story.id}.md (an entry, or a \`skip:\` recording why; rule 16)`);
 		}
-		else if (state !== "present")
+		else if (state !== "present" && state !== "not-in-this-tree")
 		{
 			problems.push(`${story.id}'s changelog fragment is malformed: ${state.malformed}`);
 		}

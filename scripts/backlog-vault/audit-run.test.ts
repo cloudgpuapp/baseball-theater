@@ -49,7 +49,7 @@ function git(cwd: string, ...args: string[]): string
 function setup(): string
 {
 	git(repo, "init", "-q", "-b", "stage");
-	for (const f of ["audit.sh", "lib/reverify.sh", "lib/checks.sh", ...readdirSync(VAULT).filter((n) => n.endsWith(".ts") && !n.endsWith(".test.ts")).map((n) => `backlog-vault/${n}`)])
+	for (const f of ["audit.sh", "lib/reverify.sh", "lib/checks.sh", "lib/backlog-dir.sh", ...readdirSync(VAULT).filter((n) => n.endsWith(".ts") && !n.endsWith(".test.ts")).map((n) => `backlog-vault/${n}`)])
 	{
 		mkdirSync(dirname(join(repo, "scripts", f)), {
 			recursive: true,

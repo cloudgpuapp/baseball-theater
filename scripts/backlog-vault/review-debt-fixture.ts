@@ -82,6 +82,7 @@ export function reviewed(files: Record<string, string> = {}): void
 	copyFileSync(join(SCRIPTS, "parity-debt.sh"), join(repo, "scripts/parity-debt.sh"));
 	mkdirSync(join(repo, "scripts/lib"));
 	copyFileSync(join(SCRIPTS, "lib/story-notes.sh"), join(repo, "scripts/lib/story-notes.sh"));
+	copyFileSync(join(SCRIPTS, "lib/backlog-dir.sh"), join(repo, "scripts/lib/backlog-dir.sh"));
 	// Every module cli.ts may import; tests are left out.
 	for (const name of readdirSync(VAULT).filter((f) => f.endsWith(".ts") && !f.endsWith(".test.ts")))
 	{

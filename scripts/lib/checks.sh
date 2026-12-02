@@ -67,12 +67,22 @@ report() {
 # lookup with `audit.sh --reverify` (S88; owner, 2026-10-29: "Yes"): shipping_commit
 # reads the ledger, so how a commit is worded never moves it. Before the completion
 # entry is committed it is empty, and the story_* helpers fall back to the working tree.
+#
+# The ledger is the resolver's (S293; scripts/lib/backlog-dir.sh): docs/v3/AUDIT.md in today's layout, exactly as
+# before, or the backlog checkout's AUDIT.md in the separate layout (VAULT-MIGRATION-AUDIT.md beside it for a V item).
 story_tip() {
-  local ledger="docs/v3/AUDIT.md"
-  case "$1" in V*) ledger="docs/v3/VAULT-MIGRATION-AUDIT.md" ;; esac
-  [ -f "$ledger" ] || return 0
-  # shellcheck source=reverify.sh
-  (source "${BASH_SOURCE[0]%/*}/reverify.sh" && shipping_commit "$ledger" "$1")
+  local ledger
+  # Resolved in the caller's shell, so a warning about a folder passed over is printed once, not once a call.
+  # shellcheck source=backlog-dir.sh
+  source "${BASH_SOURCE[0]%/*}/backlog-dir.sh" && backlog_resolve
+  (
+    [ -n "$BT_BACKLOG_ROOT" ] || exit 0
+    ledger="${BT_BACKLOG_ROOT}/AUDIT.md"
+    case "$1" in V*) ledger="${BT_BACKLOG_ROOT}/VAULT-MIGRATION-AUDIT.md" ;; esac
+    [ -f "$ledger" ] || exit 0
+    # shellcheck source=reverify.sh
+    source "${BASH_SOURCE[0]%/*}/reverify.sh" && shipping_commit "$ledger" "$1"
+  )
 }
 
 # story_diff <ID> <base> [git diff options…] [-- <paths>…] — `git diff` over the story's own changes.
@@ -151,8 +161,12 @@ story_own_changed_files() {
 # story_snapshot_file <ID> — the story's newest ship-time snapshot fragment (S164), or nothing.
 # `audit.sh story` writes it before it runs the grader, so the grader always finds its own.
 story_snapshot_file() {
-  # The fragments folder beside the ledger audit.sh writes (`BT_AUDIT_LEDGER`'s lower-case sibling).
-  local ledger="${BT_AUDIT_LEDGER:-docs/v3/AUDIT.md}"
+  # The fragments folder beside the ledger audit.sh writes (`BT_AUDIT_LEDGER`'s lower-case sibling): in the
+  # separate layout the resolver exports BT_AUDIT_LEDGER as the backlog checkout's (S293), so its audit/ is read.
+  local ledger
+  # shellcheck source=backlog-dir.sh
+  [ -n "${BT_AUDIT_LEDGER:-}" ] || { source "${BASH_SOURCE[0]%/*}/backlog-dir.sh" && backlog_resolve; }
+  ledger="${BT_AUDIT_LEDGER:-docs/v3/AUDIT.md}"
   find "$(dirname "$ledger")/$(basename "$ledger" .md | tr '[:upper:]' '[:lower:]')" -type f -name "*-$1-snapshot.md" 2>/dev/null | awk -F/ '{ print $NF "\t" $0 }' | LC_ALL=C sort | tail -1 | cut -f2
 }
 

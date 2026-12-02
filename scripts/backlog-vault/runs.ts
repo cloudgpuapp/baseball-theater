@@ -98,6 +98,7 @@ import {
 } from "./github.ts";
 import type { LedgerEntry, TurnCapHit } from "./ledger.ts";
 import { formatHits, readLedger } from "./ledger.ts";
+import { ledgerPathFor } from "./backlog-dir.ts";
 import { shadowRow, type ShadowResult } from "./shadow-result.ts";
 
 /** S156's Phase 2 exit criteria: a counted run started at least this many items. (Its drain under 3 hours went with the fixed bar, S224: evidence now.) */
@@ -1554,7 +1555,8 @@ export function main(argv: string[], io: RunsIo = realIo): number
 			},
 		},
 	});
-	const audit = values.audit ?? process.env["BT_AUDIT_LEDGER"] ?? "docs/v3/AUDIT.md";
+	// The resolver's ledger when no --audit names one (S293): today's docs/v3/AUDIT.md, or the backlog checkout's.
+	const audit = values.audit ?? ledgerPathFor(process.cwd());
 	// The run entries oldest first by run ID (`R<start stamp>`), one per run, its newest entry standing.
 	const runs = () =>
 	{

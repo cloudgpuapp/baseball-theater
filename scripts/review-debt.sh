@@ -60,6 +60,13 @@
 # the tracker or the ceiling says due, or a design intake is due (the tracker scores only the backlog and parity
 # reviews, so an intake stays due as above). `--json`'s `due` follows the same rule; its events are unchanged.
 #
+# Two histories (S293; scripts/lib/backlog-dir.sh): in the separate layout the records (text records, notes) sit in
+# the backlog checkout, so record drift is read there from the commit that added the newest review entry, and
+# product drift (ADRs, docs, amendments, packages, rule files, the gate) in the product repository from that entry's
+# `| Product commit |` row, or its migration/anchors.tsv anchor for one written before the cut (`cli.ts ledger-bases`).
+# In today's layout both are the product repository and one commit, as before. `--since` takes `<product>+<records>`
+# (what `cli.ts review-base` prints in the separate layout) or a product commit alone, which moves only that side.
+#
 # Reads committed history (HEAD; uncommitted edits are not counted) and, for the `removed` event,
 # the issue cache when there is one (scripts/lib/story-notes.sh cache_removed). Turn-cap hits are the
 # exception: they are read from the working tree's ledger (AUDIT.md and its fragments, committed or
@@ -97,17 +104,39 @@ events=()
 json_event() { events+=("$(event_json "$@")"); }
 
 LEDGER="${BT_AUDIT_LEDGER:-docs/v3/AUDIT.md}"
-STORIES="docs/v3/backlog/stories"
+# A ledger outside the backlog checkout's top folder (beside AUDIT.md; a test's or a copy's ledger elsewhere) is read
+# as today's layout reads it, both histories being the product's (scripts/lib/backlog-dir.sh backlog_for_ledger), so
+# no question about it reaches the real backlog.
+backlog_for_ledger "$LEDGER"
+# The retired story notes' folder (S164), as the records' repository names it.
+STORIES="$(backlog_rel "${BT_BACKLOG_NOTES:-docs/v3/backlog}")/stories"
 BACKSTOP=6
 
 # The ledger is read through scripts/backlog-vault/ledger.ts, its one parser: the base is the newest
 # commit that logged a backlog review, its answers or a skip of one.
 LEDGER_CLI=(node scripts/backlog-vault/cli.ts --audit "$LEDGER")
-base="$("${LEDGER_CLI[@]}" ledger-base backlog)" || { echo "review: could not read ${LEDGER}" >&2; exit 2; }
+# Two histories (S293 AC 7): `base` is the product commit product drift is measured from, `rbase` the records'
+# repository's commit record drift is measured from (scripts/lib/story-notes.sh). In today's layout they are one
+# commit, as before; in the separate layout the records' base is the backlog commit that added the newest entry,
+# and the product base is that entry's `| Product commit |` row, or its anchor for an entry written before the cut.
+if [ "$BT_BACKLOG_LAYOUT" = separate ]; then
+  bases="$("${LEDGER_CLI[@]}" ledger-bases backlog)" || { echo "review: could not read ${LEDGER}" >&2; exit 2; }
+  IFS=$'\t' read -r rbase base <<<"$bases"
+else
+  base="$("${LEDGER_CLI[@]}" ledger-base backlog)" || { echo "review: could not read ${LEDGER}" >&2; exit 2; }
+  rbase="$base"
+fi
 # `--json --since <sha>`: measure from that commit instead (S163: the seed passes the newest review itself,
 # `cli.ts review-base`, so a change a skip or answers entry passed over is still reported).
+# In the separate layout `cli.ts review-base` prints `<product>+<records>` and both move; a product commit alone moves
+# only the product side.
 if [ -n "$since" ]; then
-  base="$(git rev-parse --short "${since}^{commit}" 2>/dev/null)" || { echo "review: --since ${since} is not a commit" >&2; exit 2; }
+  base="$(git rev-parse --short "${since%%+*}^{commit}" 2>/dev/null)" || { echo "review: --since ${since} is not a commit" >&2; exit 2; }
+  if [ "$BT_BACKLOG_LAYOUT" != separate ]; then
+    rbase="$base"
+  elif [ "${since#*+}" != "$since" ]; then
+    rbase="$(rgit rev-parse --short "${since#*+}^{commit}" 2>/dev/null)" || { echo "review: --since ${since} names no records commit" >&2; exit 2; }
+  fi
 fi
 if [ -z "$base" ]; then
   [ -n "$json" ] && { json_report true "" "" ""; exit 0; }
@@ -200,19 +229,19 @@ fi
 # Notes are matched by story ID, not path (scripts/lib/story-notes.sh): a note moving to its new
 # status folder is neither an insertion nor a removal, and an edit made with a move still counts.
 # The numbered list (and its nested bullets) under **Acceptance criteria**.
-acs() { git show "$1:$2" 2>/dev/null | awk '/^\*\*Acceptance criteria\*\*/ { on = 1; next } on && /^\*\*/ { on = 0 } on && NF { print }'; }
-prio() { git show "$1:$2" 2>/dev/null | grep -m1 '^priority:'; }
+acs() { rgit show "$1:$2" 2>/dev/null | awk '/^\*\*Acceptance criteria\*\*/ { on = 1; next } on && /^\*\*/ { on = 0 } on && NF { print }'; }
+prio() { rgit show "$1:$2" 2>/dev/null | grep -m1 '^priority:'; }
 while IFS=$'\t' read -r change id before after; do
   [ -z "$id" ] && continue
   case "$change" in
     A) reasons+=("${id} inserted outside a review"); json_event inserted id "$id" ;;
     D) reasons+=("${id} removed outside a review"); json_event removed id "$id" ;;
     M)
-      [ "$(prio "$base" "$before")" != "$(prio HEAD "$after")" ] && reasons+=("${id} re-prioritized outside a review") && json_event reprioritized id "$id"
-      [ "$(acs "$base" "$before")" != "$(acs HEAD "$after")" ] && reasons+=("${id}'s acceptance criteria rewritten") && json_event ac-rewritten id "$id"
+      [ "$(prio "$rbase" "$before")" != "$(prio HEAD "$after")" ] && reasons+=("${id} re-prioritized outside a review") && json_event reprioritized id "$id"
+      [ "$(acs "$rbase" "$before")" != "$(acs HEAD "$after")" ] && reasons+=("${id}'s acceptance criteria rewritten") && json_event ac-rewritten id "$id"
       ;;
   esac
-done < <(story_changes "$base" HEAD "$STORIES" | grep -vFf <(migrated_deletions "$base") )
+done < <(story_changes "$rbase" HEAD "$STORIES" | grep -vFf <(migrated_deletions "$rbase") )
 
 # Since S164 a story's text changes through its text records (scripts/lib/story-notes.sh record_changes).
 rprio() { record_fields "$1" | grep -m1 '^priority:'; }
@@ -227,12 +256,12 @@ while IFS=$'\t' read -r change id before after; do
       [ "$(racs "$before")" != "$(racs "$after")" ] && reasons+=("${id}'s acceptance criteria rewritten") && json_event ac-rewritten id "$id"
       ;;
   esac
-done < <(record_changes "$base")
+done < <(record_changes "$rbase")
 
 # A story closed not_planned since the base: GitHub owns state, so this comes from the issue cache.
 while IFS= read -r id; do
   [ -n "$id" ] && reasons+=("${id} removed (closed not_planned) outside a review") && json_event removed id "$id"
-done < <(cache_removed "$base")
+done < <(cache_removed "$rbase")
 
 # Stories completed since the newest backlog review (`## … — backlog review (\`verdict\`)`; answers
 # and skip entries don't reset it), by ledger order (re-verifications don't count).

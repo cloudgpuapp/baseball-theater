@@ -1706,6 +1706,8 @@ describe("CLI in a temp root", () =>
 		}).stdout;
 		writeFileSync(join(lockDir(root), "pid"), `${dead}\n`);
 		expect(() => withClaimsLock(root, () => 0, 300)).toThrow(`held by pid ${dead}, which is no longer running`);
+		// claims.ts and runs.ts both take this lock, so its refusal names no one command (S293's withDirLock keeps it so).
+		expect(() => withClaimsLock(root, () => 0, 300)).toThrow(/no longer running; remove it \(rm -r .*\) and try again$/);
 		writeFileSync(join(lockDir(root), "pid"), `${process.pid}\n`);
 		expect(() => withClaimsLock(root, () => 0, 300)).toThrow(`held by pid ${process.pid}, which is still running`);
 		expect(existsSync(lockDir(root))).toBe(true);
@@ -1729,7 +1731,7 @@ describe("CLI in a temp root", () =>
 	it("audit.sh edit --review refuses a claimed item (exit 1), and lets an unclaimed one through", () =>
 	{
 		const scripts = join(dirname(fileURLToPath(import.meta.url)), "..");
-		for (const f of ["audit.sh", "lib/reverify.sh"])
+		for (const f of ["audit.sh", "lib/reverify.sh", "lib/backlog-dir.sh"])
 		{
 			mkdirSync(dirname(join(root, "scripts", f)), {
 				recursive: true,

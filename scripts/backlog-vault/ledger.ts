@@ -20,6 +20,12 @@
  *
  * Owner, 2026-11-03, on making these structures "more code friendly": "do the jsonl for
  * audit rather than splitting by month". The index is generated, never hand-edited.
+ *
+ * Where the ledger is (S293): backlog-dir.ts resolves it, docs/v3/AUDIT.md in today's layout or the backlog
+ * checkout's AUDIT.md in the separate one (paths here are the caller's). Its git questions ({@link ledgerBase}) are
+ * asked of the repository the ledger sits in, and in the separate layout {@link ledgerBases} maps the records'
+ * commit to the product commit a review read, through its `| Product commit |` row or {@link readAnchors}. A
+ * `landed` entry (`audit.sh landed`) is never a completion: no count, As of line or run summary reads it as one.
  */
 
 import { execFileSync } from "node:child_process";
@@ -60,7 +66,8 @@ export type LedgerKind =
 	| "create" // a new story's text, or an accepted bug's fields block (`audit.sh create`)
 	| "edit" // a story's new text, chained to the one before it (`audit.sh edit`)
 	| "snapshot" // a story's newest text and the status it ships with, at ship time (`audit.sh story`)
-	| "run"; // a /run-backlog run's record, read to set the next run's concurrency (`audit.sh run`, S158)
+	| "run" // a /run-backlog run's record, read to set the next run's concurrency (`audit.sh run`, S158)
+	| "landed"; // a story's shipped commit reached stage through its merged pull request (`audit.sh landed`, S293); never a completion
 
 /** One turn-cap hit (S158 AC 7): the item that stopped at its turn cap, and the journal event's time. */
 export interface TurnCapHit
@@ -119,6 +126,8 @@ export interface LedgerEntry
 	 * fragment but a story's `create`, whose issue is found by its ID once `audit.sh apply` makes it.
 	 */
 	issue?: number;
+	/** A landed entry's pull request number (its `| Pull request |` row, S293). */
+	pullRequest?: number;
 	/** A run entry's run ID (`R20261121T101500Z`, S158), which its fragment's name carries. */
 	run?: string;
 	/** A run entry's concurrency (its `| C |` row). */
@@ -176,6 +185,13 @@ const SHAPES: { pattern: RegExp;
 		pattern: /^(S\d+) verified \(backfill(?:, no grader)?\)$/,
 		entry: (m) => ({
 			kind: "backfill",
+			story: m[1],
+		}),
+	},
+	{
+		pattern: /^(S\d+) landed$/,
+		entry: (m) => ({
+			kind: "landed",
 			story: m[1],
 		}),
 	},
@@ -308,6 +324,7 @@ export const FRAGMENT_KINDS: Record<LedgerKind, string> = {
 	"edit": "edit",
 	"snapshot": "snapshot",
 	"run": "run",
+	"landed": "landed",
 };
 
 /**
@@ -399,6 +416,14 @@ export function parseFragment(text: string, file: string): LedgerEntry
 	if (entry.kind === "review")
 	{
 		entry.turnCaps = parseHits(row("Turn-cap hits read"));
+	}
+	if (entry.kind === "landed")
+	{
+		const pr = /^#?(\d+)/.exec(row("Pull request") ?? "")?.[1];
+		if (pr)
+		{
+			entry.pullRequest = Number(pr);
+		}
 	}
 	// The shadow gate's rows (S226), from the entry's own table: never from a text record's body or a grader's output.
 	const shadowGates = parseShadowRows(text.split(/<!-- bt-body:begin -->|<details>/)[0]!);
@@ -546,7 +571,9 @@ function reviewTrail(audit: string, kind: ReviewKind, kinds: LedgerEntry["kind"]
 /**
  * The commit the debt checks measure drift from: the commit that added the newest review,
  * answers or skip entry of `kind` (the last one in HEAD's ledger at `ledgerPath`,
- * repo-relative). Undefined when HEAD's ledger has none.
+ * repo-relative). Undefined when HEAD's ledger has none. `repo` is the records' repository (S293): the product
+ * checkout in today's layout, the backlog checkout in the separate one, where the answer is a backlog commit
+ * ({@link ledgerBases} gives the product commit beside it).
  *
  * That commit is the one whose ledger holds the entry while none of its parents' ledgers
  * do (#40). Comparing a commit only with the one before it in `git log` order is wrong
@@ -632,6 +659,17 @@ export function ledgerBase(repo: string, ledgerPath: string, kind: ReviewKind, k
  */
 function newestReviewFragmentCommit(git: (args: string[]) => string, ledgerPath: string, kind: ReviewKind, kinds: LedgerEntry["kind"][]): string | undefined
 {
+	const newest = newestReviewFragment(git, ledgerPath, kind, kinds);
+	if (newest === undefined)
+	{
+		return undefined;
+	}
+	return git(["log", "--diff-filter=A", "--format=%h", "--", newest]).split("\n").filter(Boolean).at(-1);
+}
+
+/** HEAD's newest fragment of `kind` whose entry is one of `kinds`, as a path relative to the repository `git` runs in, or undefined. */
+function newestReviewFragment(git: (args: string[]) => string, ledgerPath: string, kind: ReviewKind, kinds: LedgerEntry["kind"][]): string | undefined
+{
 	const dir = fragmentsDirFor(ledgerPath);
 	let paths: string[];
 	try
@@ -643,7 +681,7 @@ function newestReviewFragmentCommit(git: (args: string[]) => string, ledgerPath:
 		return undefined;
 	}
 	const base = dirname(ledgerPath);
-	const newest = paths
+	return paths
 		.filter((p) => FRAGMENT_NAME.exec(basename(p))?.[2] === kind)
 		.sort(compareFragments)
 		.filter((p) =>
@@ -652,11 +690,121 @@ function newestReviewFragmentCommit(git: (args: string[]) => string, ledgerPath:
 			return entry.review === kind && kinds.includes(entry.kind);
 		})
 		.at(-1);
+}
+
+/**
+ * The cut-time anchors (S293 AC 6): `migration/anchors.tsv` in the backlog checkout `backlogDir`, which S294's cut
+ * writes, one `<key>\t<product commit>` line per entry written before the cut, so an entry that names no product
+ * commit of its own still resolves to the one it resolved to in today's layout (the product commit that added it).
+ * A key is a fragment's path relative to the backlog checkout (`audit/2026-11-21/20261121T101500Z-S9-completed.md`),
+ * or, for an entry of a frozen ledger, `<ledger file>#<its Captured (UTC) stamp>` (`AUDIT.md#2026-10-20T10:00:00Z`;
+ * read by `shipping_commit` alone: {@link ledgerBases} maps only fragments, since the newest review of each kind has
+ * been a fragment since S156).
+ * Blank lines and `#` comment lines are skipped. Empty when there is no such file (today's layout has none). The one
+ * reader: `shipping_commit` (scripts/lib/reverify.sh, through `backlog-dir.ts anchor`), {@link ledgerBases} and
+ * {@link shippedInOf} use it.
+ */
+export function readAnchors(backlogDir: string): Map<string, string>
+{
+	const anchors = new Map<string, string>();
+	const file = join(backlogDir, "migration", "anchors.tsv");
+	if (!existsSync(file))
+	{
+		return anchors;
+	}
+	for (const line of readFileSync(file, "utf8").split("\n"))
+	{
+		const [key, sha] = line.split("\t");
+		if (key && sha && !key.startsWith("#"))
+		{
+			anchors.set(key, sha.trim());
+		}
+	}
+	return anchors;
+}
+
+/**
+ * The product commit story `id` shipped in, as `shipping_commit` (scripts/lib/reverify.sh) reads it for the separate
+ * layout: its newest completion or backfill fragment's `| Shipped in |` row (audit.sh story writes one there, S293),
+ * else that fragment's anchor in migration/anchors.tsv beside the ledger ({@link readAnchors}, an entry written before
+ * S294's cut), else undefined (no such fragment, or one naming neither). `entries` are readLedger's for `ledgerPath`.
+ */
+export function shippedInOf(ledgerPath: string, entries: LedgerEntry[], id: string): string | undefined
+{
+	const newest = entries.filter((e) => e.story === id && e.file !== undefined && (e.kind === "completed" || e.kind === "backfill")).at(-1);
 	if (newest === undefined)
 	{
 		return undefined;
 	}
-	return git(["log", "--diff-filter=A", "--format=%h", "--", newest]).split("\n").filter(Boolean).at(-1);
+	return explicitProductCommit(readFileSync(join(dirname(ledgerPath), newest.file!), "utf8"), "Shipped in") ?? readAnchors(dirname(ledgerPath)).get(newest.file!);
+}
+
+/** An entry's explicit product commit row (`| Product commit | \`<sha>\` |` or `| Shipped in | \`<sha>\` …`), or undefined. */
+export function explicitProductCommit(text: string, row: "Product commit" | "Shipped in"): string | undefined
+{
+	return new RegExp(`^\\| ${row} \\| \`([0-9a-f]{7,40})\``, "m").exec(text)?.[1];
+}
+
+/** Where the debt checks measure from: the records' repository's commit, and the product repository's. */
+export interface LedgerBases
+{
+	/** The commit that added the newest review, answers or skip entry, in the records' repository. */
+	records: string | undefined;
+	/** The product commit that entry read: the same commit in today's layout. */
+	product: string | undefined;
+}
+
+/**
+ * {@link ledgerBase} in either layout (S293 AC 6–7). `records` is ledgerBase run in the records' repository
+ * (`recordsGit`, where `ledgerPath` is relative to it); `product` is shortened in the product checkout `productRoot`. In today's layout the records sit in the product repository,
+ * so `product` is the same commit. In the separate layout the records' commit names no product commit, so `product`
+ * is the newest entry's own `| Product commit |` row (audit.sh writes one since S293), else its anchor
+ * ({@link readAnchors}) for an entry written before the cut; an entry with neither throws, naming it, never guessing.
+ */
+export function ledgerBases(productRoot: string, recordsGit: string, ledgerPath: string, kind: ReviewKind, separate: boolean, kinds: LedgerEntry["kind"][] = BASE_KINDS): LedgerBases
+{
+	const records = ledgerBase(recordsGit, ledgerPath, kind, kinds);
+	if (!separate || records === undefined)
+	{
+		return {
+			records,
+			product: records,
+		};
+	}
+	const git = (args: string[]) => execFileSync("git", args, {
+		cwd: recordsGit,
+		encoding: "utf8",
+		maxBuffer: 64 * 1024 * 1024,
+		stdio: ["ignore", "pipe", "ignore"],
+	});
+	const newest = newestReviewFragment(git, ledgerPath, kind, kinds);
+	if (newest === undefined)
+	{
+		throw new Error(`the newest ${kind} review entry is in ${ledgerPath} itself, which ledgerBases can't map to a product commit (it reads fragments' anchors only): `
+			+ "S294's cut must leave the newest review of each kind as a fragment with an anchor in migration/anchors.tsv");
+	}
+	const product = explicitProductCommit(git(["show", `HEAD:${newest}`]), "Product commit") ?? readAnchors(join(recordsGit, dirname(ledgerPath))).get(relative(dirname(ledgerPath), newest));
+	if (product === undefined)
+	{
+		throw new Error(`${newest} names no Product commit and has no anchor in migration/anchors.tsv, so the product drift since it can't be measured`);
+	}
+	let short = product;
+	try
+	{
+		short = execFileSync("git", ["rev-parse", "--short", `${product}^{commit}`], {
+			cwd: productRoot,
+			encoding: "utf8",
+			stdio: ["ignore", "pipe", "ignore"],
+		}).trim();
+	}
+	catch
+	{
+		// Not in this checkout (not fetched yet): the full sha as recorded, which git then names as missing.
+	}
+	return {
+		records,
+		product: short,
+	};
 }
 
 /** docs/v3/audit.jsonl: one JSON object per entry, oldest first, keys in a fixed order (`file` only for a fragment's entry). */
