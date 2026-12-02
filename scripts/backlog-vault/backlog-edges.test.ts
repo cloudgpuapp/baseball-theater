@@ -301,6 +301,111 @@ describe("C2: the commit helper never leaves a commit in the shared checkout's w
 		expect(commit(l, [fragment(l)]).pushed).toBe(true);
 	});
 
+	/**
+	 * A `git` on PATH (for commit.ts's own git calls only, through its env) that runs the real git, and around a `pull`
+	 * runs `around` with the real git's path in $REAL: "before" stands in for a git that keeps its autostash with no
+	 * unmerged file, "after" for another process pushing to the shared stash while the pull ran.
+	 */
+	function gitShim(l: Layout, when: "before" | "after", around: string): Record<string, string>
+	{
+		const real = spawnSync("bash", ["-c", "command -v git"], {
+			encoding: "utf8",
+		}).stdout.trim();
+		const bin = join(dirname(l.product), "shim-bin");
+		writeIn(bin, "git", `#!/usr/bin/env bash
+REAL=${JSON.stringify(real)}
+case " $* " in
+  *" pull "*)
+    ${when === "before" ? `{ ${around}; } >/dev/null 2>&1; "$REAL" "$@"; rc=$?` : `"$REAL" "$@"; rc=$?; [ $rc -eq 0 ] && { ${around}; } >/dev/null 2>&1`}
+    exit $rc ;;
+esac
+exec "$REAL" "$@"
+`);
+		chmodSync(join(bin, "git"), 0o755);
+		return {
+			PATH: `${bin}:${process.env.PATH}`,
+		};
+	}
+	const OTHER = "frame/03 Other.md";
+	const STAGED = "frame/04 New.md";
+	/** Our hand edit of the baseline note and a staged new note, with another writer's unrelated entry upstream (so the pull rebases). */
+	function handEditsAndUpstream(l: Layout): void
+	{
+		writeIn(l.backlog!, OTHER, "## Other\n\nCommitted.\n");
+		commit(l, [OTHER]);
+		const other = otherClone(l);
+		writeIn(other, "audit/2026-12-02/20261202T030000Z-S7-completed.md", "## 2026-12-02 — S7 completed\n\n| Captured (UTC) | `2026-12-02T03:00:00Z` |\n");
+		commitIn(other, "unrelated");
+		gitIn(other, "push", "-q", "origin", "main");
+		writeIn(l.backlog!, FRAME, "## Current baseline\n\nEdited by hand.\n");
+		writeIn(l.backlog!, STAGED, "## New\n\nStaged by hand.\n");
+		gitIn(l.backlog!, "add", STAGED);
+	}
+	const commitWarned = (l: Layout, env: Record<string, string> = {}) =>
+	{
+		const warned: string[] = [];
+		const r = commitBacklog({
+			message: "m",
+			paths: [fragment(l)],
+			productRoot: l.product,
+			env: {
+				...l.env,
+				...env,
+			},
+			warn: (m) => warned.push(m),
+		});
+		return {
+			r,
+			warned,
+		};
+	};
+	/** Both hand edits survived: the baseline note's text, and the staged note on disk and in the index. */
+	function editsSurvive(l: Layout): void
+	{
+		expect(readFileSync(join(l.backlog!, FRAME), "utf8")).toContain("Edited by hand.");
+		expect(readFileSync(join(l.backlog!, STAGED), "utf8")).toContain("Staged by hand.");
+		expect(gitIn(l.backlog!, "diff", "--cached", "--name-only")).toContain(STAGED);
+	}
+
+	it("review of db981238: a stash entry already there, and hand edits that pop cleanly, are left alone", () =>
+	{
+		const l = one(separateLayout());
+		handEditsAndUpstream(l);
+		// Someone's earlier stash entry, made before this call.
+		writeIn(l.backlog!, OTHER, "## Other\n\nStashed earlier.\n");
+		gitIn(l.backlog!, "stash", "push", "-q", "-m", "earlier", "--", OTHER);
+		const { r, warned } = commitWarned(l);
+		expect(r.pushed).toBe(true);
+		expect(warned).toEqual([]);
+		editsSurvive(l);
+		expect(gitIn(l.backlog!, "stash", "list", "--format=%s").split("\n")).toHaveLength(1);
+	});
+
+	it("review of db981238: another process's stash push during the pull, after a clean pop, is no kept autostash", () =>
+	{
+		const l = one(separateLayout());
+		handEditsAndUpstream(l);
+		const shim = gitShim(l, "after", `printf 'foreign\\n' >> ${JSON.stringify(OTHER)} && "$REAL" -c core.hooksPath=/dev/null stash push -q -m foreign -- ${JSON.stringify(OTHER)}`);
+		const { r, warned } = commitWarned(l, shim);
+		expect(r.pushed).toBe(true);
+		expect(warned).toEqual([]);
+		editsSurvive(l);
+		expect(gitIn(l.backlog!, "stash", "list", "--format=%s")).toContain("foreign");
+	});
+
+	it("review of db981238: an autostash git kept with no unmerged file is still restored, and named", () =>
+	{
+		const l = one(separateLayout());
+		handEditsAndUpstream(l);
+		// A git that keeps the autostash back without leaving an unmerged file: stashed at the tip, never popped.
+		const shim = gitShim(l, "before", "\"$REAL\" -c core.hooksPath=/dev/null stash push -q -m kept-autostash");
+		const { r, warned } = commitWarned(l, shim);
+		expect(r.pushed).toBe(true);
+		expect(warned.join("\n")).toContain("the edits are now only in its stash, stash@{0}");
+		expect(readFileSync(join(l.backlog!, FRAME), "utf8")).not.toContain("Edited by hand.");
+		expect(gitIn(l.backlog!, "stash", "show", "--name-only", "stash@{0}").split("\n").sort()).toEqual([FRAME, STAGED].sort());
+	});
+
 	it("COR-N2: a commit that can't be put back after the check fails without it too stays on its branch", () =>
 	{
 		const l = one(separateLayout());
