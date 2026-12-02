@@ -97,7 +97,7 @@ function write(root: string, path: string, text: string): void
 
 /**
  * A repository shaped like the workspace: every unit's manifest, the tooling suites' Vitest configs, the real
- * turbo.json, the hook (its entry and its module copied, the rest of the backlog tool linked in), and a fake
+ * turbo.json, the hook's module (`pre-commit-tests.ts`, copied; the rest of the backlog tool linked in), and a fake
  * `pnpm` that appends `<cwd> <args>` to `.pnpm.log`. `units` overrides the workspace (a unit no list names).
  */
 export function hookRepo(units: Record<string, { name: string;
