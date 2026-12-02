@@ -8,9 +8,9 @@
  * commit's own checks.sh, reverify.sh, debt scripts and tools, and "changed", the same commit with the checkout's
  * current scripts/ and package.json copied over it (tracked and untracked files alike, deleted ones removed). Both
  * read the same records (the base commit's, in docs/v3/), and it compares:
- *   - for every story whose snapshot records `done`: story_tip, story_snapshot (its SHA-256 and exit),
- *     story_snapshot_file, story_snapshot_status and shipping_commit, each set of helpers sourced from its own
- *     worktree and run in the base worktree;
+ *   - for every story whose snapshot records `done`: story_tip, story_snapshot (its SHA-256),
+ *     story_snapshot_file, story_snapshot_status and shipping_commit, each answer's every line and exit code, each set
+ *     of helpers sourced from its own worktree and run in the base worktree;
  *   - story_own_changed_files and story_own_diff for a fixture branch it commits in the base worktree afterwards (two
  *     commits, a merge, a working-tree edit and an untracked file);
  *   - `cli.ts ledger-base` and `review-base` for each review kind;
@@ -160,26 +160,55 @@ function doneStories(wt: string): string[]
 	return out.split("\n").filter((l) => / done$/.test(l)).map((l) => l.split(" ")[0]!);
 }
 
-/** The story helpers' answers for `ids`, with the helpers sourced from `lib`, run in the data worktree `data`. */
+/**
+ * The story helpers' answers for `ids`, with the helpers sourced from `lib`, run in the data worktree `data`. Each
+ * answer is framed (`@@<TAB>id<TAB>helper<TAB>exit N`, its output, `@@end`), so every line of it and its exit code
+ * are compared, not just its first line.
+ */
 function helperAnswers(lib: string, data: string, ids: string[]): Map<string, string>
 {
 	const script = `source ${JSON.stringify(join(lib, "checks.sh"))}
+emit() { local id="$1" helper="$2" out rc; shift 2; out="$("$@" 2>&1)"; rc=$?; printf '@@\\t%s\\t%s\\texit %s\\n%s\\n@@end\\n' "$id" "$helper" "$rc" "$out"; }
+snap() { story_snapshot "$1" | shasum -a 256 | cut -c1-16; return "\${PIPESTATUS[0]}"; }
+ship() { (source ${JSON.stringify(join(lib, "reverify.sh"))}; shipping_commit docs/v3/AUDIT.md "$1"); }
 for id in ${ids.join(" ")}; do
-  printf '%s\\tstory_tip\\t%s\\n' "$id" "$(story_tip "$id" 2>&1)"
-  printf '%s\\tstory_snapshot_file\\t%s\\n' "$id" "$(story_snapshot_file "$id" 2>&1)"
-  printf '%s\\tstory_snapshot\\t%s\\n' "$id" "$(story_snapshot "$id" | shasum -a 256 | cut -c1-16; echo "exit \${PIPESTATUS[0]}")"
-  printf '%s\\tstory_snapshot_status\\t%s\\n' "$id" "$(story_snapshot_status "$id" 2>&1)"
-  printf '%s\\tshipping_commit\\t%s\\n' "$id" "$( (source ${JSON.stringify(join(lib, "reverify.sh"))}; shipping_commit docs/v3/AUDIT.md "$id") 2>&1)"
+  emit "$id" story_tip story_tip "$id"
+  emit "$id" story_snapshot_file story_snapshot_file "$id"
+  emit "$id" story_snapshot snap "$id"
+  emit "$id" story_snapshot_status story_snapshot_status "$id"
+  emit "$id" shipping_commit ship "$id"
 done
 `;
+	return parseAnswers(ran("bash", ["-c", script], data));
+}
+
+/** The framed answers {@link helperAnswers} prints, by `<helper> <id>`: the output's lines as printed, and a nonzero exit code after it. */
+export function parseAnswers(out: string): Map<string, string>
+{
 	const answers = new Map<string, string>();
-	const out = ran("bash", ["-c", script], data);
-	for (const line of out.split("\n").slice(1))
+	let open: { key: string;
+		exit: string;
+		lines: string[] } | undefined;
+	for (const line of out.split("\n"))
 	{
-		const [id, helper, ...rest] = line.split("\t");
-		if (id && helper)
+		const head = /^@@\t([^\t]*)\t([^\t]*)\texit (\d+)$/.exec(line);
+		if (head)
 		{
-			answers.set(`${helper} ${id}`, rest.join("\t").replace(/\n/g, " ").trim());
+			open = {
+				key: `${head[2]} ${head[1]}`,
+				exit: head[3]!,
+				lines: [],
+			};
+		}
+		else if (line === "@@end" && open)
+		{
+			// Lines joined as they were printed (a two-line answer never equals a one-line one with a space).
+			answers.set(open.key, `${open.lines.join("\n").trim()}${open.exit === "0" ? "" : ` [exit ${open.exit}]`}`);
+			open = undefined;
+		}
+		else if (open)
+		{
+			open.lines.push(line);
 		}
 	}
 	return answers;

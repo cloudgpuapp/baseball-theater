@@ -13,15 +13,25 @@
  * 1. Takes a lock in the backlog checkout's git directory, the way {@link withClaimsLock} locks (an atomic mkdir,
  *    claims.ts withDirLock), never `flock`, which macOS lacks, so two worktrees' writers never interleave.
  * 2. Adds only the paths it is named (relative to the backlog checkout, or absolute inside it), and commits them.
- * 3. Runs `git pull --rebase` from origin's `main`, then the fast check (`cli.ts check --backlog-only`, AC 9).
+ * 3. Runs `git pull --rebase --autostash` from origin's `main` (so an uncommitted edit elsewhere in the shared checkout,
+ *    a frame note half-written by hand, doesn't block every writer), then the fast check (`cli.ts check
+ *    --backlog-only`, AC 9) with the product checkout's own cli.ts.
  * 4. Pushes to origin's `main`, retrying a rejected push (someone pushed first) up to {@link PUSH_ATTEMPTS} times with
  *    a doubling backoff, each retry rebasing and checking again.
  *
  * With `--no-push` it stops after the commit (no rebase, check or push): the mode S295's run events use. A later call
- * without it pushes every commit waiting. A rebase conflict aborts the rebase and exits 1 naming the file, so the
- * writer redoes its edit on the fresh file (fragments are new files with unique names, so only a shared file such as
- * a frame note can conflict). Offline (the fetch or the push can't reach origin) the commit stays local and it prints
- * "N backlog commits unpushed", exiting 0: the record is written, and the next call pushes it.
+ * without it pushes every commit waiting. Offline (the fetch or the push can't reach origin) the commit stays local
+ * and it prints "N backlog commits unpushed", exiting 0: the record is written, and the next call pushes it.
+ *
+ * A rebase conflict aborts the rebase and exits 1 naming the file, so the writer redoes its edit on the fresh file
+ * (fragments are new files with unique names, so only a shared file such as a frame note can conflict). The checkout
+ * is shared by every worktree, so a commit that can't be pushed must not stay in its way: when the conflicting commit
+ * is the one this call made (the newest local commit, whatever sha a retry's rebase gave it), it is set aside on a
+ * branch, `set-aside/<sha>`, and the checkout is reset to the commit before it (`git reset --keep`), so the next
+ * writer's pull is clean and nothing is lost (`git -C <backlog> show set-aside/<sha>`). A failed fast check does the
+ * same with this call's commit, unless the check fails without it too (the published records or an earlier waiting
+ * commit), when the commit waits locally. An earlier waiting commit that conflicts is only named, with the command
+ * that sets it aside.
  *
  * Tool version guard ({@link toolVersionProblem}): worktrees on different branches share one backlog checkout, so a
  * writer refuses when scripts/backlog-vault/ledger.ts or text-records.ts (the records' format) differ from the
@@ -30,6 +40,7 @@
  */
 
 import { spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import {
 	isAbsolute, join, relative,
 } from "node:path";
@@ -101,6 +112,8 @@ export interface CommitOptions
 	/** The product checkout (for the fast check's tools); default this file's. */
 	productRoot?: string;
 	env?: Record<string, string | undefined>;
+	/** Where a note that must not wait for the outcome goes at once (an edit moved to the stash); default stderr. */
+	warn?: (m: string) => void;
 }
 
 /** Local commits origin's main doesn't have (all of them when it has no such ref yet). */
@@ -119,7 +132,7 @@ function unreachable(r: GitResult): boolean
 /**
  * Commits `paths` in the backlog checkout and pushes, as the module header says. The backlog checkout is the
  * resolver's for `productRoot` (backlog-dir.ts), which must be the separate layout: in today's layout records ship
- * with the code. The fast check runs this checkout's cli.ts on that backlog's ledger.
+ * with the code. The fast check runs `productRoot`'s own cli.ts (fastCheck) on that backlog's ledger.
  */
 export function commitBacklog(opts: CommitOptions): CommitResult
 {
@@ -130,11 +143,18 @@ export function commitBacklog(opts: CommitOptions): CommitResult
 	{
 		throw new BacklogCommitError("the records are in the product tree (today's layout): they are committed with the code, not by backlog:commit");
 	}
+	if (layout.gitDir === undefined)
+	{
+		throw new BacklogCommitError(`the backlog folder ${layout.dir} is not a git checkout, so records can't be committed there: point BT_BACKLOG_DIR at a git checkout of the backlog repository, or unset it (pnpm backlog:clone makes .backlog)`);
+	}
 	const dir = layout.git!;
-	return withDirLock(join(layout.gitDir!, "bt-backlog-commit.lock"), () =>
+	// Held across the pull and push too: two writers rebasing in one working tree would break each other. An interrupted
+	// writer's lock (Ctrl-C skips Node's finally) is refused at once, naming the command to remove it.
+	return withDirLock(join(layout.gitDir, "bt-backlog-commit.lock"), () =>
 	{
 		const messages: string[] = [];
 		let committed: string | undefined;
+		let ours = false;
 		if (opts.paths.length > 0)
 		{
 			const rel = opts.paths.map((p) => (isAbsolute(p) ? relative(dir, p) : p));
@@ -151,6 +171,7 @@ export function commitBacklog(opts: CommitOptions): CommitResult
 					throw new BacklogCommitError(`git commit failed in ${dir}: ${c.stderr}`);
 				}
 				committed = git(dir, ["rev-parse", "--short", "HEAD"]).stdout;
+				ours = true;
 				messages.push(`backlog: committed ${committed} (${rel.join(", ")})`);
 			}
 		}
@@ -167,20 +188,75 @@ export function commitBacklog(opts: CommitOptions): CommitResult
 		}
 		return {
 			committed,
-			...pushWithRetries(dir, productRoot, layout.ledger!, env, messages),
+			...pushWithRetries(dir, productRoot, layout.ledger!, env, messages, ours, opts.warn ?? ((m) => console.error(m))),
 			messages,
 		};
-	}, 120_000);
+	}, {
+		waitMs: 120_000,
+		tool: "pnpm backlog:commit",
+		failWhenHolderDead: true,
+	});
 }
 
-/** Rebase, check and push, retrying a rejected push; offline leaves the commits local. */
-function pushWithRetries(dir: string, productRoot: string, ledger: string, env: Record<string, string | undefined>, messages: string[]): { pushed: boolean;
+/** Runs the fast check (`cli.ts check --backlog-only`) on `ledger` with the product checkout's own cli.ts; its output, or undefined when it passes. */
+function fastCheck(productRoot: string, ledger: string, env: Record<string, string | undefined>): string | undefined
+{
+	// The product checkout's cli.ts (this file's own in production; a test fixture's copy, with its own frozen ledger's hash).
+	const own = join(productRoot, "scripts/backlog-vault/cli.ts");
+	const check = spawnSync("node", [existsSync(own) ? own : join(import.meta.dirname, "cli.ts"), "check", "--backlog-only", "--quiet", "--audit", ledger], {
+		cwd: productRoot,
+		encoding: "utf8",
+		env: env as NodeJS.ProcessEnv,
+	});
+	return check.status === 0 ? undefined : (check.stderr || check.stdout).trim();
+}
+
+/**
+ * Puts HEAD (this call's commit) on `set-aside/<sha>` and resets the checkout to the commit before it, because of
+ * `why` (a rebase conflict, a failed fast check); returns the branch and how to bring the commit's files back. When git
+ * refuses either step it throws saying `why` and what is true: the commit is still HEAD (a local edit to one of its
+ * files blocks `reset --keep`), so nothing was set aside, and the branch it made is deleted again, so a later run's
+ * printed `git branch set-aside/<sha>` works. `detail` (the fast check's output) ends such an error, so it isn't lost.
+ */
+function setAside(dir: string, why: string, detail = ""): { branch: string;
+	back: string }
+{
+	const tail = detail === "" ? "" : `:\n${detail}`;
+	const branch = `set-aside/${git(dir, ["rev-parse", "--short", "HEAD"]).stdout}`;
+	const files = git(dir, ["show", "--name-only", "--format=", "HEAD"]).stdout.split("\n").filter(Boolean);
+	const made = git(dir, ["branch", "--force", branch, "HEAD"]);
+	if (made.status !== 0)
+	{
+		throw new BacklogCommitError(`${why}, but your commit could not be set aside (git branch ${branch}: ${made.stderr}); it is still HEAD in ${dir}, so nothing was pushed: `
+			+ `fix the cause and run pnpm backlog:commit${tail}`);
+	}
+	const reset = git(dir, ["reset", "--quiet", "--keep", "HEAD~1"]);
+	if (reset.status !== 0)
+	{
+		git(dir, ["branch", "--quiet", "-D", branch]);
+		throw new BacklogCommitError(`${why}, but your commit could not be set aside: git reset --keep refused (${reset.stderr.split("\n")[0]}), so it is still HEAD in ${dir} `
+			+ `and nothing was pushed; move the uncommitted edit to ${files.join(", ")} aside, then run pnpm backlog:commit${tail}`);
+	}
+	return {
+		branch,
+		back: `to bring it back: git -C ${dir} checkout ${branch} -- ${files.map((f) => JSON.stringify(f)).join(" ")}; or fix the cause and run the writer (audit.sh) again`,
+	};
+}
+
+/**
+ * Rebase, check and push, retrying a rejected push; offline leaves the commits local. `ours`: this call made the
+ * newest local commit, which a conflict or a failed check sets aside (the module header).
+ */
+function pushWithRetries(dir: string, productRoot: string, ledger: string, env: Record<string, string | undefined>, messages: string[], ours: boolean,
+	warn: (m: string) => void): { pushed: boolean;
 	unpushed: number }
 {
 	const backoff = Number(env.BT_BACKLOG_PUSH_BACKOFF_MS ?? 1000);
 	for (let attempt = 1; attempt <= PUSH_ATTEMPTS; attempt++)
 	{
-		const pull = git(dir, ["pull", "--rebase", "--quiet", "origin", "main"]);
+		// This call's commit is always the newest local one: the tip before each rebase, whatever sha the last one gave it.
+		const tip = git(dir, ["rev-parse", "HEAD"]).stdout;
+		const pull = git(dir, ["pull", "--rebase", "--autostash", "--quiet", "origin", "main"]);
 		if (pull.status !== 0)
 		{
 			if (unreachable(pull))
@@ -188,19 +264,77 @@ function pushWithRetries(dir: string, productRoot: string, ledger: string, env: 
 				return offline(dir, messages);
 			}
 			const conflicted = git(dir, ["diff", "--name-only", "--diff-filter=U"]).stdout.split("\n").filter(Boolean);
+			const stopped = git(dir, ["rev-parse", "--verify", "--quiet", "REBASE_HEAD"]).stdout;
 			git(dir, ["rebase", "--abort"]);
-			throw new BacklogCommitError(conflicted.length > 0
-				? `rebasing onto origin/main conflicts in ${conflicted.join(", ")}: the rebase was aborted; redo the edit on the fresh file (git -C ${dir} pull --rebase) and commit again`
-				: `git pull --rebase failed in ${dir}: ${pull.stderr}`);
+			if (conflicted.length === 0)
+			{
+				throw new BacklogCommitError(`git pull --rebase failed in ${dir}: ${pull.stderr}`);
+			}
+			if (stopped === "")
+			{
+				// Unmerged files with no rebase of ours stopped on them: the checkout was left mid-merge (an earlier stash
+				// pop, say). The commit is made and waits; the push needs the files resolved first.
+				throw new BacklogCommitError(`the backlog checkout has unmerged files, ${conflicted.join(", ")}, so nothing was pushed: resolve them (git -C ${dir} reset --merge; `
+					+ `if they came from a stash pop, the edit may be in git -C ${dir} stash list), then run pnpm backlog:commit, which pushes the commit waiting`);
+			}
+			if (ours && stopped === tip)
+			{
+				const aside = setAside(dir, `rebasing onto origin/main conflicts in ${conflicted.join(", ")}`);
+				throw new BacklogCommitError(`rebasing onto origin/main conflicts in ${conflicted.join(", ")}: the rebase was aborted, and your commit was set aside `
+					+ `as ${aside.branch}, leaving the checkout as it was before it; run pnpm backlog:pull, redo the edit on the fresh file and commit again (${aside.back})`);
+			}
+			const short = stopped.slice(0, 7);
+			const subject = git(dir, ["log", "-1", "--format=%s", stopped]).stdout;
+			throw new BacklogCommitError(`rebasing onto origin/main conflicts in ${conflicted.join(", ")}: the rebase was aborted; an earlier unpushed commit, ${short} `
+				+ `("${subject}"), conflicts, so nothing was pushed${ours ? " and your commit waits behind it" : ""}: keep it and take it out of the line with `
+				+ `git -C ${dir} branch set-aside/${short} ${stopped} && git -C ${dir} rebase --onto ${stopped}^ ${stopped}, redo its edit on the fresh file, then run pnpm backlog:commit, `
+				+ "which pushes what waits");
 		}
-		const check = spawnSync("node", [join(import.meta.dirname, "cli.ts"), "check", "--backlog-only", "--quiet", "--audit", ledger], {
-			cwd: productRoot,
-			encoding: "utf8",
-			env: env as NodeJS.ProcessEnv,
-		});
-		if (check.status !== 0)
+		if (/autostash resulted in conflicts/i.test(`${pull.stdout}\n${pull.stderr}`))
 		{
-			throw new BacklogCommitError(`the fast check failed, so nothing was pushed:\n${(check.stderr || check.stdout).trim()}`);
+			// The stash's edits conflicted with what came in: git left files unmerged (with markers every reader would read,
+			// or, for a file the other side deleted, not in HEAD at all) and the stash's other edits applied and staged.
+			// `reset --merge` puts every file the stash touched back to HEAD, so the stash, which git keeps, is the only
+			// copy of the edits. It is safe here: the autostash had just taken every dirty tracked change, and writers
+			// only add new files, which stay untracked.
+			const stashed = git(dir, ["stash", "show", "--name-only", "stash@{0}"]).stdout.split("\n").filter(Boolean);
+			const reset = git(dir, ["reset", "--quiet", "--merge"]);
+			if (reset.status !== 0)
+			{
+				const unmerged = git(dir, ["diff", "--name-only", "--diff-filter=U"]).stdout.split("\n").filter(Boolean);
+				throw new BacklogCommitError(`the backlog checkout is left with unmerged files, ${unmerged.join(", ")}, after putting back stashed edits (${reset.stderr.split("\n")[0]}): `
+					+ `resolve them (git -C ${dir} reset --merge), the edits being in git -C ${dir} stash list, then run pnpm backlog:commit, which pushes the commit waiting`);
+			}
+			// Printed at once (not with the outcome's messages, so it is said once), since the call may still fail later.
+			warn(`backlog: uncommitted edits in ${dir} (${stashed.join(", ")}) could not be put back after the rebase, so those files hold the committed text (or are gone, where the other side deleted them); `
+				+ `the edits are now only in its stash (git -C ${dir} stash list; git -C ${dir} stash show -p stash@{0})`);
+		}
+		const failed = fastCheck(productRoot, ledger, env);
+		if (failed !== undefined)
+		{
+			if (!ours)
+			{
+				throw new BacklogCommitError(`the fast check failed, so nothing was pushed:\n${failed}`);
+			}
+			const aside = setAside(dir, "the fast check failed with your commit", failed);
+			if (fastCheck(productRoot, ledger, env) === undefined)
+			{
+				throw new BacklogCommitError(`the fast check failed with your commit, so nothing was pushed and it was set aside as ${aside.branch}; `
+					+ `fix the record and commit again (${aside.back}):\n${failed}`);
+			}
+			// Put it back: it isn't the cause. The branch goes only once the reset has worked, so the commit always has a ref.
+			const back = git(dir, ["reset", "--quiet", "--keep", aside.branch]);
+			if (back.status !== 0)
+			{
+				const touched = git(dir, ["show", "--name-only", "--format=", aside.branch]).stdout.split("\n").filter(Boolean);
+				throw new BacklogCommitError(`the fast check fails without your commit too, so nothing was pushed, and your commit is kept as ${aside.branch} `
+					+ `(putting it back as HEAD failed: ${back.stderr.split("\n")[0]}): move the uncommitted edit to ${touched.join(", ")} aside, then `
+					+ `git -C ${dir} reset --keep ${aside.branch}; fix the records the check names below, then run pnpm backlog:commit:\n${failed}`);
+			}
+			git(dir, ["branch", "--quiet", "-D", aside.branch]);
+			throw new BacklogCommitError("the fast check fails without your commit too (the published records or an earlier unpushed commit), so nothing was pushed "
+				+ `and your commit waits locally: fix the records the check names below (git -C ${dir} log origin/main..HEAD lists what waits), then run pnpm backlog:commit, `
+				+ `which pushes it:\n${failed}`);
 		}
 		// A test seam: run before each push attempt, so a test can push a competing commit first.
 		if (env.BT_BACKLOG_COMMIT_BEFORE_PUSH)

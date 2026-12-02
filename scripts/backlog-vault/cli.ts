@@ -3,7 +3,8 @@
  * (text-records.ts): the stories and bugs themselves are GitHub issues (github.ts), with no notes.
  *
  *   pnpm backlog:build    rewrite the frame notes canonically and write docs/v3/INDEX.md (its open
- *                         table from the issue cache, when there is one) and docs/v3/audit.jsonl
+ *                         table from the issue cache, when there is one) and audit.jsonl (docs/v3/audit.jsonl
+ *                         today; inside the backlog checkout in the separate layout)
  *   pnpm backlog:check --live   law L9's live parts instead (S165; live-check.ts): reads the issue
  *                         cache `pnpm backlog:sync` wrote and GitHub's comments, so it runs in CI and
  *                         the coordinator's session, never in pnpm verify; exit 1 on a failure, 2 with no cache
@@ -22,7 +23,7 @@
  *                                       scripts read; one commit twice in today's layout
  *   cli.ts review-base backlog|parity   the commit that logged the newest review itself, past later skips and
  *                                       answers: the base a review's seed measures from (S163; search.ts); in the
- *                                       separate layout `<product commit>+<records' commit>
+ *                                       separate layout `<product commit>+<records' commit>`
  *   cli.ts done-since backlog|parity    stories completed since the newest review of that kind
  *   cli.ts review-blocked backlog|parity  prints `blocked` when that review waits for the owner, else `clear`
  *   cli.ts in-flight [--in-flight S1,S2]  the items in flight in a parallel run, comma-separated (in-flight.ts)
@@ -56,7 +57,7 @@ import type { BuiltBacklog } from "./assemble.ts";
 import { buildFromNotes } from "./assemble.ts";
 import { changelogFragmentFor } from "./changelog.ts";
 import {
-	ledgerPathFor, NO_BACKLOG_MESSAGE, recordsRepoOf, resolveBacklog,
+	ledgerPathFor, NO_BACKLOG_MESSAGE, realLedgerPath, recordsRepoOf, resolveForLedger,
 } from "./backlog-dir.ts";
 import type {
 	IndexedDoc, LedgerState, RecordLinks,
@@ -70,7 +71,7 @@ import type {
 	LedgerBases, LedgerEntry, ReviewKind,
 } from "./ledger.ts";
 import {
-	fragmentsDirFor, ledgerBases, parseLedger, readLedger, renderLedgerIndex, reviewBlocked, storiesDoneSince,
+	fragmentsDirFor, ledgerBases, parseLedger, readLedger, renderLedgerIndex, reviewBlocked, shippedInOf, storiesDoneSince,
 } from "./ledger.ts";
 import {
 	misplacedNotes, readNotes, writeNotes,
@@ -89,7 +90,7 @@ import {
 
 const repoRoot = resolve(import.meta.dirname, "../..");
 /** Where the records are (backlog-dir.ts): the defaults below come from it. */
-const layout = resolveBacklog(repoRoot);
+const layout = resolveForLedger(repoRoot);
 
 const { values, positionals } = parseArgs({
 	allowPositionals: true,
@@ -102,11 +103,9 @@ const { values, positionals } = parseArgs({
 		},
 		audit: {
 			type: "string",
-			default: resolve(repoRoot, ledgerPathFor(repoRoot)),
 		},
 		index: {
 			type: "string",
-			default: resolve(repoRoot, layout.index ?? "docs/v3/audit.jsonl"),
 		},
 		"backlog-only": {
 			type: "boolean",
@@ -132,8 +131,41 @@ const dir = resolve(values.dir ?? resolve(repoRoot, layout.notes ?? "docs/v3/bac
  * notes dir's parent; a `--dir` given without `--docs` keeps that, so a copy of the notes keeps its own docs.
  */
 const docsDir = resolve(values.docs ?? (values.dir === undefined ? join(repoRoot, "docs/v3") : dirname(dir)));
-const auditPath = resolve(values.audit);
-const indexPath = resolve(values.index);
+/**
+ * The ledger: `--audit`, else the reader's (`BT_AUDIT_LEDGER`, else the resolver's), with its folder by its real path
+ * (backlog-dir.ts realLedgerPath, S293).
+ */
+const auditPath = realLedgerPath(resolve(values.audit ?? resolve(repoRoot, ledgerPathFor(repoRoot))));
+/** The resolver's own ledger (its folder by its real path), or undefined with no records found. */
+const resolverLedger = layout.ledger === undefined ? undefined : realLedgerPath(resolve(repoRoot, layout.ledger));
+/**
+ * audit.jsonl, or undefined when this run must build none:
+ * - `--index` when given;
+ * - else, when BT_AUDIT_LEDGER supplies the ledger (no `--audit`) and that ledger's folder is not the resolver's
+ *   records folder (a copy's ledger elsewhere), beside it, so the copy keeps its own index;
+ * - else, when BT_AUDIT_LEDGER names a ledger other than the resolver's in the records folder itself (a V item's
+ *   VAULT-MIGRATION-AUDIT.md beside AUDIT.md), none: the index there is AUDIT.md's, and this run must never rebuild it
+ *   from another ledger;
+ * - else the resolver's, as before S293 (an explicit `--audit` without `--index` included).
+ */
+function indexFor(): string | undefined
+{
+	if (values.index !== undefined)
+	{
+		return resolve(values.index);
+	}
+	const resolverIndex = resolve(repoRoot, layout.index ?? "docs/v3/audit.jsonl");
+	if (values.audit !== undefined || process.env.BT_AUDIT_LEDGER === undefined)
+	{
+		return resolverIndex;
+	}
+	if (resolverLedger === undefined || dirname(auditPath) !== dirname(resolverLedger))
+	{
+		return join(dirname(auditPath), "audit.jsonl");
+	}
+	return auditPath === resolverLedger ? resolverIndex : undefined;
+}
+const indexPath = indexFor();
 
 async function readAudit(): Promise<string | undefined>
 {
@@ -142,8 +174,9 @@ async function readAudit(): Promise<string | undefined>
 
 /**
  * Every ledger entry, in ledger order: the frozen AUDIT.md's, then its fragments' in stamp order
- * (ledger.ts readLedger, from the docs/v3/audit/ folder beside it). The one place this tool reads
- * the whole ledger. No AUDIT.md (a copy of the notes alone) is an empty ledger.
+ * (ledger.ts readLedger, from the audit/ folder beside it: docs/v3/audit/ today, the backlog checkout's audit/ when
+ * separate). The one place this tool reads the whole ledger. No AUDIT.md (a copy of the notes alone) is an empty
+ * ledger.
  */
 async function ledgerEntries(): Promise<LedgerEntry[]>
 {
@@ -170,6 +203,44 @@ function changelogState(id: string): ChangelogState
 			malformed: (error as Error).message,
 		};
 	}
+}
+
+/**
+ * {@link changelogState} as this product tree should be asked it (records.ts's header): in the separate layout a done
+ * story whose newest completion names a shipped commit (a `Shipped in` row or an anchor: ledger.ts shippedInOf) that
+ * this checkout's HEAD doesn't contain answers `not-in-this-tree` (the coordinator's decision, S293 change review 1);
+ * with neither it is checked strictly, as in today's layout, where the snapshot and the fragment ship in one tree.
+ */
+function changelogHere(): (id: string) => ChangelogState
+{
+	if (!existsSync(auditPath) || !recordsRepoOf(auditPath, repoRoot).separate)
+	{
+		return changelogState;
+	}
+	const entries = readLedger(auditPath);
+	return (id) =>
+	{
+		const shipped = shippedInOf(auditPath, entries, id);
+		if (shipped === undefined)
+		{
+			return changelogState(id);
+		}
+		try
+		{
+			execFileSync("git", ["merge-base", "--is-ancestor", shipped, "HEAD"], {
+				cwd: repoRoot,
+				stdio: "ignore",
+			});
+			return changelogState(id);
+		}
+		catch
+		{
+			// Not an ancestor, or a well-formed sha not in this checkout at all: this tree doesn't hold the story's commit
+			// (the coordinator's decision, S293 change review 2: in CI a story branch's commit isn't fetched until it
+			// merges, which is the case to skip). Only a story with no Shipped in row and no anchor is checked strictly.
+			return "not-in-this-tree";
+		}
+	};
 }
 
 /** The product checkout the docs dir sits in (docs/v3 → two levels up), for changelog.d/ (S293: never the backlog checkout). */
@@ -315,8 +386,18 @@ async function writeAllNotes(current: Map<string, string>, wanted: Map<string, s
 	}
 }
 
+/** The resolver's warnings (a folder passed over, S293 AC 1), printed once by the readers build and check. */
+function printWarnings()
+{
+	for (const w of layout.warnings)
+	{
+		console.error(w);
+	}
+}
+
 async function build()
 {
+	printWarnings();
 	const notes = await readAllNotes();
 	const built = buildFromNotes(notes, await readSourceDocs());
 	const entries = await ledgerEntries();
@@ -324,9 +405,14 @@ async function build()
 	await writeAllNotes(notes, built.notes);
 	log(`built ${built.notes.size} notes in ${noteDirs.join(" and ")}`);
 	const none = noRecords();
-	if (none === undefined)
+	if (none === undefined && indexPath === undefined)
 	{
-		await writeFile(indexPath, renderLedgerIndex(entries));
+		// To stderr, as the no-records note below: the hooks silence stdout.
+		console.error(`backlog: ${auditPath} sits beside ${resolverLedger}, whose index this run must not rebuild, so no audit.jsonl is built (pass --index for one)`);
+	}
+	else if (none === undefined)
+	{
+		await writeFile(indexPath!, renderLedgerIndex(entries));
 		log(`built ${indexPath} from the ledger`);
 	}
 	else
@@ -340,6 +426,7 @@ async function build()
 
 async function check()
 {
+	printWarnings();
 	if (values.live)
 	{
 		liveCheckCommand();
@@ -393,8 +480,9 @@ async function check()
  */
 function backlogOnlyCheck()
 {
-	// BT_FROZEN_AUDIT_SHA256 pins a test fixture's own frozen ledger; every real checkout checks the pinned one.
-	const problems = recordsOnlyProblems(auditPath, process.env.BT_FROZEN_AUDIT_SHA256);
+	// Always the pinned hash (ledger.ts FROZEN_AUDIT_SHA256): no environment variable can repin it (law L13). A test
+	// fixture pins its own frozen ledger in its copy of ledger.ts (backlog-layout-fixture.ts copyTools).
+	const problems = recordsOnlyProblems(auditPath);
 	if (problems.length > 0)
 	{
 		console.error(`backlog: the records are inconsistent:\n- ${problems.join("\n- ")}`);
@@ -438,7 +526,8 @@ function itemNotes(notes: Map<string, string>): string[]
  * alone (never the cache or GitHub): the chain, hashes and fields blocks (text-records.ts), and, for
  * text recorded since the migration (a `create` or `edit` tip; migrated text already passed these
  * checks as a note at the migration's base), rule 19's Source and L8's design-match criterion. A
- * snapshot recording `done` needs the story's changelog fragment and its `**Baseline:**` line.
+ * snapshot recording `done` needs the story's changelog fragment and its `**Baseline:**` line; in the separate layout
+ * the changelog only where this product tree holds the story's shipped commit ({@link changelogHere}).
  */
 async function recordedTextProblems(notes: Map<string, string>): Promise<string[]>
 {
@@ -471,7 +560,7 @@ async function recordedTextProblems(notes: Map<string, string>): Promise<string[
 		id: r.id,
 		status: "done",
 		body: r.body,
-	})), frozenCompletions(await frozenEntries()), changelogState));
+	})), frozenCompletions(await frozenEntries()), changelogHere()));
 	return problems;
 }
 

@@ -41,7 +41,7 @@ import type {
 import {
 	appliedKey, appliedRecords, cacheDir, closingEvent, designGate, ghRunner, isLive, itemFromIssue, listComments, NoCacheError, readCache, readIssue, STATUSES, trustedId,
 } from "./github.ts";
-import { recordsInGit, resolveBacklog } from "./backlog-dir.ts";
+import { recordsInGit, resolveForLedger } from "./backlog-dir.ts";
 import { FRAGMENT_NAME } from "./ledger.ts";
 import type { TextRecord } from "./text-records.ts";
 import {
@@ -468,7 +468,9 @@ export function fetchStage(root: string, branch = "stage"): string | undefined
  * The live check as `cli.ts check --live` runs it: the cache in the main checkout of `root` (no cache
  * throws {@link NoCacheError}), the tree's records, `origin/stage`'s (`BT_STAGE_REF`; fetched first in
  * CI, `GITHUB_ACTIONS=true` in `env`, or when missing), and reads through `gh`. In the separate layout (S293) the
- * published records are the backlog checkout's `origin/main` (backlog-dir.ts recordsInGit), fetched the same way.
+ * published records are the backlog checkout's `origin/main` (`BT_BACKLOG_REF`; backlog-dir.ts recordsInGit), fetched
+ * the same way; a `BT_AUDIT_LEDGER` outside the backlog checkout is read as today's layout reads it, stage and all
+ * (backlog-dir.ts resolveForLedger, which both the ref and the fetch ask).
  */
 export function runLiveCheck(root: string, env: Record<string, string | undefined> = process.env, run: GhRunner = ghRunner, now = new Date()): LiveReport
 {
@@ -481,7 +483,8 @@ export function runLiveCheck(root: string, env: Record<string, string | undefine
 	const ci = env.GITHUB_ACTIONS === "true";
 	const at = recordsInGit(root, env);
 	const ref = at.ref;
-	const published = resolveBacklog(root, env).mainRef;
+	// The same resolver recordsInGit asked, so a BT_AUDIT_LEDGER copy read as today's layout fetches stage, not main.
+	const published = resolveForLedger(root, env).mainRef;
 	const fetchError = ref === published && (ci || !refExists(at.git, ref)) ? fetchStage(at.git, published.replace(/^origin\//, "")) : undefined;
 	const io = {
 		run,

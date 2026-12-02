@@ -1389,18 +1389,38 @@ export function withClaimsLock<T>(root: string, fn: () => T, waitMs = 10_000): T
 	mkdirSync(runDir(root), {
 		recursive: true,
 	});
-	return withDirLock(lockDir(root), fn, waitMs);
+	return withDirLock(lockDir(root), fn, {
+		waitMs,
+	});
+}
+
+/** How {@link withDirLock} waits and what its refusal names. */
+export interface DirLockOptions
+{
+	/** How long to wait for another holder (default 10 s). */
+	waitMs?: number;
+	/**
+	 * The command that takes this lock, named in a refusal (the commit helper's `pnpm backlog:commit`). Without one the
+	 * refusal reads as it always did (claims.ts's lock is taken by claims.ts and, through withClaimsLock, runs.ts).
+	 */
+	tool?: string;
+	/**
+	 * Refuse at once, without waiting, when the holder's pid is no longer running: a holder interrupted by Ctrl-C (which
+	 * skips Node's `finally`) leaves its lock behind, and waiting for it only delays the same refusal. The commit
+	 * helper (commit.ts) sets it; claims.ts keeps waiting, as before.
+	 */
+	failWhenHolderDead?: boolean;
 }
 
 /**
  * Run `fn` holding the lock directory `lock` (its parent must exist): taking it is one atomic mkdir, so it works on
  * every platform without `flock` (missing on macOS). {@link withClaimsLock} and the backlog commit helper (commit.ts,
- * S293) both lock this way. Waits up to `waitMs`, then throws {@link ClaimsError} naming the holder; never broken
- * automatically.
+ * S293) both lock this way. Waits up to `opts.waitMs`, then throws {@link ClaimsError} naming the holder and the
+ * `opts.tool` that takes this lock; never broken automatically.
  */
-export function withDirLock<T>(lock: string, fn: () => T, waitMs = 10_000): T
+export function withDirLock<T>(lock: string, fn: () => T, opts: DirLockOptions = {}): T
 {
-	const deadline = Date.now() + waitMs;
+	const deadline = Date.now() + (opts.waitMs ?? 10_000);
 	for (;;)
 	{
 		try
@@ -1414,9 +1434,10 @@ export function withDirLock<T>(lock: string, fn: () => T, waitMs = 10_000): T
 			{
 				throw e;
 			}
-			if (Date.now() >= deadline)
+			const held = lockHolder(lock);
+			if (Date.now() >= deadline || (opts.failWhenHolderDead === true && held.alive === false))
 			{
-				throw new ClaimsError(lockHeldMessage(lock));
+				throw new ClaimsError(lockHeldMessage(lock, held, opts.tool));
 			}
 			Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
 		}
@@ -1435,7 +1456,9 @@ export function withDirLock<T>(lock: string, fn: () => T, waitMs = 10_000): T
 	}
 }
 
-function lockHeldMessage(lock: string): string
+/** A lock's holder: its pid, and whether it still runs (undefined with no pid written yet). */
+function lockHolder(lock: string): { pid: number;
+	alive: boolean | undefined }
 {
 	let pid = Number.NaN;
 	try
@@ -1448,7 +1471,10 @@ function lockHeldMessage(lock: string): string
 	}
 	if (!Number.isInteger(pid) || pid <= 0)
 	{
-		return `${lock} is held by an unknown process (no pid in it); if no claims.ts is running, remove it (rm -r ${lock})`;
+		return {
+			pid,
+			alive: undefined,
+		};
 	}
 	let alive = true;
 	try
@@ -1459,9 +1485,22 @@ function lockHeldMessage(lock: string): string
 	{
 		alive = (e as NodeJS.ErrnoException).code === "EPERM";
 	}
-	return alive
-		? `${lock} is held by pid ${pid}, which is still running; try again when it finishes`
-		: `${lock} is held by pid ${pid}, which is no longer running; remove it (rm -r ${lock}) and try again`;
+	return {
+		pid,
+		alive,
+	};
+}
+
+function lockHeldMessage(lock: string, held: { pid: number;
+	alive: boolean | undefined }, tool: string | undefined): string
+{
+	if (held.alive === undefined)
+	{
+		return `${lock} is held by an unknown process (no pid in it); if no ${tool ?? "claims.ts"} is running, remove it (rm -r ${lock})`;
+	}
+	return held.alive
+		? `${lock} is held by pid ${held.pid}, which is still running; try again when it finishes`
+		: `${lock} is held by pid ${held.pid}, which is no longer running; remove it (rm -r ${lock}) and ${tool === undefined ? "try again" : `run ${tool} again`}`;
 }
 
 function formatReport(claim: Claim, report: ClaimReport): string

@@ -52,7 +52,7 @@ import { compareOpen, OPEN } from "./doc-index.ts";
 import { inFlightIds } from "./in-flight.ts";
 import { ledgerBases, readLedger } from "./ledger.ts";
 import {
-	ledgerPathFor, NO_BACKLOG_MESSAGE, resolveBacklog,
+	ledgerPathFor, NO_BACKLOG_MESSAGE, realLedgerPath, resolveForLedger,
 } from "./backlog-dir.ts";
 import { readNotes } from "./notes-dir.ts";
 import { parseBacklog } from "./parse.ts";
@@ -691,7 +691,9 @@ export interface SeedDeps
  */
 export function auditLedgerPath(env: Record<string, string | undefined> = process.env): string
 {
-	return resolve(repoRoot, ledgerPathFor(repoRoot, env));
+	// Its folder by its real path (backlog-dir.ts realLedgerPath, S293): a symlinked .backlog named through its link
+	// would leave the records' repository as git names it.
+	return realLedgerPath(resolve(repoRoot, ledgerPathFor(repoRoot, env)));
 }
 
 /** The ledger's entries with their text (fragments only: the frozen AUDIT.md predates `query:` lines). */
@@ -737,7 +739,7 @@ export const realDeps: SeedDeps = {
 	// The product commit the newest backlog review read (S293: in the separate layout its records' commit names none).
 	issuesBase: () =>
 	{
-		const p = resolveBacklog(repoRoot);
+		const p = resolveForLedger(repoRoot);
 		const git = p.layout === "separate" ? p.git! : repoRoot;
 		return ledgerBases(repoRoot, git, relative(git, auditLedgerPath()), "backlog", p.layout === "separate", ["review"]).product ?? "";
 	},
@@ -978,8 +980,11 @@ export async function main(argv: string[], source: BacklogSource = githubSource(
 
 if (isRunDirectly(import.meta.url))
 {
-	// No records anywhere (S293 AC 10): a reader can't answer from half a backlog, so it says how to get one, exit 3.
-	if (process.env.BT_AUDIT_LEDGER === undefined && resolveBacklog(repoRoot).layout === "none")
+	// A folder passed over (S293 AC 1) is said once; with no records anywhere (AC 10) a reader can't answer from half a
+	// backlog, so it says how to get one, exit 3.
+	const found = resolveForLedger(repoRoot);
+	found.warnings.forEach((w) => console.error(w));
+	if (process.env.BT_AUDIT_LEDGER === undefined && found.layout === "none")
 	{
 		console.error(`backlog:search: ${NO_BACKLOG_MESSAGE}`);
 		process.exitCode = 3;

@@ -104,6 +104,10 @@ events=()
 json_event() { events+=("$(event_json "$@")"); }
 
 LEDGER="${BT_AUDIT_LEDGER:-docs/v3/AUDIT.md}"
+# A ledger outside the backlog checkout's top folder (beside AUDIT.md; a test's or a copy's ledger elsewhere) is read
+# as today's layout reads it, both histories being the product's (scripts/lib/backlog-dir.sh backlog_for_ledger), so
+# no question about it reaches the real backlog.
+backlog_for_ledger "$LEDGER"
 # The retired story notes' folder (S164), as the records' repository names it.
 STORIES="$(backlog_rel "${BT_BACKLOG_NOTES:-docs/v3/backlog}")/stories"
 BACKSTOP=6

@@ -18,6 +18,9 @@
  *
  * A `BT_BACKLOG_DIR` or `.backlog` without `AUDIT.md` is passed over with one warning naming it: the backlog
  * repository before S294's cut holds only a README, so a checkout cloned early never redirects readers or writers.
+ * So is one that is the product's own repository (inside it, or another clone of it: `BT_BACKLOG_DIR=docs/v3`, a plain
+ * folder named `.backlog`, or a second clone's docs/v3): it is no separate checkout, and the commit helper would push to
+ * the product's own main ({@link sameRepository}).
  *
  * In today's layout the paths are the product-relative ones the tools always used (`docs/v3/AUDIT.md`,
  * `docs/v3/audit`, …, the records' repository being the product's own, `.`, read at `origin/stage`), so every
@@ -30,7 +33,9 @@
  *                                                    migration/anchors.tsv names for <key> (ledger.ts readAnchors), or nothing
  *   pnpm backlog:clone                               clone the backlog repository into <main checkout>/.backlog;
  *                                                    refuses while its `main` holds no AUDIT.md (before S294's cut)
- *   pnpm backlog:pull                                `git -C <backlog> pull --rebase`, then `pnpm backlog:build`
+ *   pnpm backlog:pull                                `git -C <backlog> pull --rebase`, then `pnpm backlog:build`;
+ *                                                    an early .backlog (cloned before the cut, so passed over) is
+ *                                                    pulled too, and built once its main holds AUDIT.md
  */
 
 import { execFileSync, spawnSync } from "node:child_process";
@@ -38,7 +43,7 @@ import {
 	existsSync, realpathSync, renameSync, rmSync,
 } from "node:fs";
 import {
-	dirname, join, relative, resolve,
+	basename, dirname, join, relative, resolve,
 } from "node:path";
 import { readAnchors } from "./ledger.ts";
 import { isRunDirectly } from "./run-directly.ts";
@@ -72,7 +77,10 @@ export interface BacklogPaths
 	runs: string | undefined;
 	/** The owner's pending questions (S295; no tool reads it yet): `.pending` today, `<backlog>/pending` when separate. */
 	pending: string | undefined;
-	/** What was passed over, one line each (a folder without AUDIT.md). */
+	/**
+	 * What was passed over, one line each: a folder without AUDIT.md, or one that is the product's own repository (inside
+	 * it, or another clone of it: {@link sameRepository}).
+	 */
 	warnings: string[];
 }
 
@@ -98,6 +106,44 @@ export function mainCheckout(root: string): string
 {
 	const common = gitOut(root, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
 	return common === undefined ? resolve(root) : dirname(common);
+}
+
+/**
+ * A remote URL as `host/owner/repo`, lower case: the scheme and the user dropped, and a `:<port>` only after a scheme
+ * (in the scp-style form, `git@host:12345/repo`, what follows the colon is the path, so its colon becomes a slash),
+ * then a trailing `/` and `.git`; so `git@github.com:o/r.git`, `ssh://git@GitHub.com:22/o/r` and
+ * `https://github.com/o/r` are one repository. The shell form's `_bt_origin` applies the same rule.
+ */
+export function normalizeRemote(url: string): string
+{
+	const u = url.trim().toLowerCase();
+	const scheme = /^[a-z+]+:\/\//.exec(u);
+	const rest = scheme
+		? u.slice(scheme[0].length).replace(/^[^@/]+@/, "").replace(/^([^/:]+):\d+\//, "$1/")
+		: u.replace(/^[^@/]+@/, "").replace(/^([^/:]+):/, "$1/");
+	return rest.replace(/\/+$/, "").replace(/\.git$/, "");
+}
+
+/**
+ * Whether folders `a` and `b` are the same repository: both are in git and their common git dirs are equal (two
+ * worktrees of one repository), or both have an origin naming one repository ({@link normalizeRemote}: another clone
+ * of the product). A folder outside git is never the same as another.
+ */
+export function sameRepository(a: string, b: string): boolean
+{
+	const common = (d: string) => (existsSync(d) ? gitOut(d, ["rev-parse", "--path-format=absolute", "--git-common-dir"]) : undefined);
+	const x = common(a);
+	if (x !== undefined && x !== "" && x === common(b))
+	{
+		return true;
+	}
+	const origin = (d: string) =>
+	{
+		const u = existsSync(d) ? gitOut(d, ["remote", "get-url", "origin"]) : undefined;
+		return u ? normalizeRemote(u) : undefined;
+	};
+	const o = origin(a);
+	return o !== undefined && o === origin(b);
 }
 
 /** The top level of the worktree `root` is in, or `root` outside git. */
@@ -130,13 +176,20 @@ export function resolveBacklog(root: string, env: Record<string, string | undefi
 	if (existsSync(dotBacklog))
 	{
 		candidates.push({
-			dir: dotBacklog,
+			// A symlinked .backlog is named by its real path, as git names its top level (the shell form's `pwd -P`).
+			dir: realpathSync(dotBacklog),
 			what: "the main checkout's .backlog",
 		});
 	}
 	for (const c of candidates)
 	{
-		if (existsSync(join(c.dir, "AUDIT.md")))
+		const hasLedger = existsSync(join(c.dir, "AUDIT.md"));
+		if (hasLedger && sameRepository(c.dir, root))
+		{
+			warnings.push(`backlog: ${c.what} (${c.dir}) is the product's own repository (inside it, or another clone of it), so it is passed over (the records' repository is its own checkout)`);
+			continue;
+		}
+		if (hasLedger)
 		{
 			const git = gitOut(c.dir, ["rev-parse", "--show-toplevel"]) ?? c.dir;
 			return {
@@ -157,6 +210,13 @@ export function resolveBacklog(root: string, env: Record<string, string | undefi
 		}
 		warnings.push(`backlog: ${c.what} (${c.dir}) holds no AUDIT.md, so it is passed over (the backlog repository before S294's cut holds only a README)`);
 	}
+	return inlinePaths(root, warnings);
+}
+
+/** Today's places for the product checkout at `root`: docs/v3 when docs/v3/AUDIT.md is there, else none. */
+function inlinePaths(root: string, warnings: string[]): BacklogPaths
+{
+	const main = mainCheckout(root);
 	const top = productTop(root);
 	if (existsSync(join(top, "docs/v3/AUDIT.md")))
 	{
@@ -194,6 +254,17 @@ export function resolveBacklog(root: string, env: Record<string, string | undefi
 }
 
 /**
+ * A ledger path with its folder by its real path (`<real folder>/AUDIT.md`), as audit.sh takes `LEDGER` (`pwd -P` of
+ * its folder): a symlinked .backlog named through its link would otherwise sit outside the records' repository as git
+ * names it, and `relative(git, …)` would leave it (`../../…`). The file itself is never followed, so an AUDIT.md that
+ * is a symlink stays in its folder. A path whose folder doesn't exist is returned as given.
+ */
+export function realLedgerPath(path: string): string
+{
+	return existsSync(dirname(path)) ? join(realpathSync(dirname(path)), basename(path)) : path;
+}
+
+/**
  * The ledger a reader uses: `BT_AUDIT_LEDGER` when set (tests and copies point it at their own), else the resolved
  * one, else today's `docs/v3/AUDIT.md` (a reader then finds it missing and says so). Relative to the product root.
  */
@@ -202,12 +273,35 @@ export function ledgerPathFor(root: string, env: Record<string, string | undefin
 	return env.BT_AUDIT_LEDGER ?? resolveBacklog(root, env).ledger ?? "docs/v3/AUDIT.md";
 }
 
+/**
+ * {@link resolveBacklog} for a tool reading `BT_AUDIT_LEDGER` (the shell form's `backlog_for_ledger`): in the separate
+ * layout, a `BT_AUDIT_LEDGER` that is not in the backlog checkout's top folder (beside AUDIT.md; a test's or a copy's
+ * ledger elsewhere) is read as today's layout reads it, so no git question about it reaches the real backlog. The
+ * tools that read records use it; the commit helper and `backlog:pull`, which act on the checkout itself, don't.
+ */
+export function resolveForLedger(root: string, env: Record<string, string | undefined> = process.env): BacklogPaths
+{
+	const p = resolveBacklog(root, env);
+	if (p.layout !== "separate" || env.BT_AUDIT_LEDGER === undefined)
+	{
+		return p;
+	}
+	const folder = dirname(resolve(productTop(root), env.BT_AUDIT_LEDGER));
+	const real = (d: string) => (existsSync(d) ? realpathSync(d) : d);
+	return real(folder) === real(p.dir!) ? p : inlinePaths(root, p.warnings);
+}
+
 /** Where git reads the records: the records' repository's top level, the ref its published state is at, and the records folder in it. */
 export interface RecordsInGit
 {
 	/** The repository to run git in (absolute): the product checkout today, the backlog checkout when separate. */
 	git: string;
-	/** `BT_STAGE_REF` when set (tests), else `origin/stage` today and `origin/main` when separate. */
+	/**
+	 * The records' published ref: in today's layout the product's stage, `BT_STAGE_REF` when set (tests) else
+	 * `origin/stage`; in the separate layout the backlog's main, `BT_BACKLOG_REF` when set (tests) else `origin/main`.
+	 * `BT_STAGE_REF` always names the product's stage (commit.ts's guard and `audit.sh landed` read it too), so it never
+	 * moves the backlog's ref.
+	 */
 	ref: string;
 	/** The records folder relative to `git` (`docs/v3/audit` today, `audit` when separate). */
 	dir: string;
@@ -219,27 +313,27 @@ export interface RecordsInGit
  */
 export function recordsInGit(root: string, env: Record<string, string | undefined> = process.env): RecordsInGit
 {
-	const p = resolveBacklog(root, env);
+	const p = resolveForLedger(root, env);
 	const top = productTop(root);
 	const git = p.layout === "separate" ? p.git! : top;
 	return {
 		git,
-		ref: env.BT_STAGE_REF ?? p.mainRef,
+		ref: (p.layout === "separate" ? env.BT_BACKLOG_REF : env.BT_STAGE_REF) ?? p.mainRef,
 		dir: p.layout === "separate" ? relative(git, p.records!) : "docs/v3/audit",
 	};
 }
 
 /**
  * The records' repository for the ledger at `ledgerPath` (S293 AC 2): the git checkout it sits in, so `git -C` asks it,
- * and whether that is a separate backlog checkout. A ledger in the product checkout `productRoot` (today's layout) or
- * outside any repository (a test's copy) is asked of the product checkout, as before.
+ * and whether that is a separate backlog checkout. A ledger in the product's own repository `productRoot` (today's
+ * layout, from any of its worktrees, or another clone of it: {@link sameRepository}) or outside any repository (a
+ * test's copy) is asked of the product checkout, as before.
  */
 export function recordsRepoOf(ledgerPath: string, productRoot: string): { git: string;
 	separate: boolean }
 {
 	const records = existsSync(dirname(ledgerPath)) ? gitOut(dirname(ledgerPath), ["rev-parse", "--show-toplevel"]) : undefined;
-	const product = gitOut(productRoot, ["rev-parse", "--show-toplevel"]) ?? productRoot;
-	return records === undefined || records === product ? {
+	return records === undefined || sameRepository(dirname(ledgerPath), productRoot) ? {
 		git: productRoot,
 		separate: false,
 	} : {
@@ -329,21 +423,17 @@ export function cloneBacklog(root: string, env: Record<string, string | undefine
 	}
 }
 
-/** `pnpm backlog:pull`: `git -C <backlog> pull --rebase`, then `pnpm backlog:build`. Only the separate layout has a checkout to pull. */
+/**
+ * `pnpm backlog:pull`: `git -C <backlog> pull --rebase`, then `pnpm backlog:build`. The checkout pulled is the
+ * separate layout's, or else an early `<main checkout>/.backlog` (cloned by hand before S294's cut, so passed over),
+ * which is pulled so it picks up the cut; it is built only once it holds AUDIT.md.
+ */
 export function pullBacklog(root: string, env: Record<string, string | undefined> = process.env): string
 {
-	const paths = resolveBacklog(root, env);
-	if (paths.layout !== "separate")
-	{
-		throw new Error(paths.layout === "none" ? NO_BACKLOG_MESSAGE : "the records are in the product tree (today's layout): there is no backlog checkout to pull");
-	}
-	// The product checkout's own build (its cli.ts reads its own tree), else this file's beside it.
-	const own = join(productTop(root), "scripts/backlog-vault/cli.ts");
-	const cli = existsSync(own) ? own : join(import.meta.dirname, "cli.ts");
-	for (const [cmd, args, cwd] of [["git", ["-C", paths.git!, "pull", "--rebase", "--quiet"], root], ["node", [cli, "build", "--quiet"], root]] as const)
+	const run = (cmd: string, args: string[]) =>
 	{
 		const r = spawnSync(cmd, args, {
-			cwd,
+			cwd: root,
 			stdio: "inherit",
 			env: env as NodeJS.ProcessEnv,
 		});
@@ -351,7 +441,29 @@ export function pullBacklog(root: string, env: Record<string, string | undefined
 		{
 			throw new Error(`${cmd} ${args.join(" ")} failed`);
 		}
+	};
+	let paths = resolveBacklog(root, env);
+	if (paths.layout === "separate")
+	{
+		run("git", ["-C", paths.git!, "pull", "--rebase", "--quiet"]);
 	}
+	else
+	{
+		const early = join(mainCheckout(root), ".backlog");
+		if (!existsSync(join(early, ".git")))
+		{
+			throw new Error(paths.layout === "none" ? NO_BACKLOG_MESSAGE : "the records are in the product tree (today's layout): there is no backlog checkout to pull");
+		}
+		run("git", ["-C", early, "pull", "--rebase", "--quiet"]);
+		paths = resolveBacklog(root, env);
+		if (paths.layout !== "separate")
+		{
+			return `backlog: pulled ${early}; its main still holds no AUDIT.md (before S294's cut), so it is still passed over`;
+		}
+	}
+	// The product checkout's own build (its cli.ts reads its own tree), else this file's beside it.
+	const own = join(productTop(root), "scripts/backlog-vault/cli.ts");
+	run("node", [existsSync(own) ? own : join(import.meta.dirname, "cli.ts"), "build", "--quiet"]);
 	return `backlog: pulled ${paths.git} and rebuilt the index`;
 }
 

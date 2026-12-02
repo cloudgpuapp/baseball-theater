@@ -16,7 +16,11 @@ import {
 } from "./backlog-layout-fixture.ts";
 import { renderRecord } from "./text-records.ts";
 
-/** Each of these tests runs many git and script processes: about 5–6 s alone (2026-12-02), so twice that and more under the full parallel run (checklist item 42). */
+/**
+ * Each of these tests runs many git and script processes (checklist item 42), measured 2026-12-02 with 2 workers:
+ * alone (this file on an idle machine) 5.4–5.7 s each; loaded (beside the full `@bt/backlog-vault` run, every core
+ * busy, load average about 3.5) 6.4–7.4 s each. 60 s leaves room for a slower machine or a busier run.
+ */
 const HEAVY = 60_000;
 
 let layouts: Layout[] = [];
@@ -56,7 +60,10 @@ function reviews(l: Layout): void
 	}
 }
 
-/** Both debt scripts' `--json`, parsed. */
+/**
+ * Both debt scripts' `--json`, parsed, each run only when a test reads it (each run is a second or more, and the
+ * grader's 60-second budget counts them: S293 fix round 3).
+ */
 function debts(l: Layout): { review: unknown;
 	parity: unknown }
 {
@@ -66,9 +73,17 @@ function debts(l: Layout): { review: unknown;
 		expect(r.status, `${l.kind} ${script}: ${r.stderr}`).toBe(0);
 		return JSON.parse(r.stdout) as unknown;
 	};
+	const seen: { review?: unknown;
+		parity?: unknown } = {};
 	return {
-		review: json("review-debt.sh"),
-		parity: json("parity-debt.sh"),
+		get review()
+		{
+			return "review" in seen ? seen.review : (seen.review = json("review-debt.sh"));
+		},
+		get parity()
+		{
+			return "parity" in seen ? seen.parity : (seen.parity = json("parity-debt.sh"));
+		},
 	};
 }
 
@@ -87,9 +102,13 @@ describe("S293 AC 7: the debt scripts read two histories", {
 		writeIn(inline.product, "packages/x/package.json", "{}\n");
 		commitIn(inline.product, "drift");
 		const before = debts(inline);
+		// Both scripts run (and exit 0) in today's layout before the cut, and again after it.
 		const kinds = (before.review as { events: { kind: string }[] }).events.map((e) => e.kind).sort();
+		expect(before.parity).toBeDefined();
 		expect(kinds).toEqual(["adr-changed", "inserted", "package-added"]);
-		expect(debts(cut(inline)).review).toEqual(before.review);
+		const after = debts(cut(inline));
+		expect(after.review).toEqual(before.review);
+		expect(after.parity).toEqual(before.parity);
 	});
 
 	it("S293 AC 7: parity-debt.sh --json is the same both ways", () =>
@@ -103,6 +122,8 @@ describe("S293 AC 7: the debt scripts read two histories", {
 		commitIn(inline.product, "drift");
 		const before = debts(inline);
 		expect((before.parity as { events: { kind: string }[] }).events.map((e) => e.kind).sort()).toEqual(["doc-changed", "inserted"]);
+		// Read in today's layout before the cut, as the parity answer is.
+		expect(before.review).toBeDefined();
 		const after = debts(cut(inline));
 		expect(after.parity).toEqual(before.parity);
 		expect(after.review).toEqual(before.review);

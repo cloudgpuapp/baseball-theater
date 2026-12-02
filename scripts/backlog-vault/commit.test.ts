@@ -8,7 +8,7 @@
 
 import { spawnSync } from "node:child_process";
 import {
-	existsSync, readFileSync, writeFileSync,
+	existsSync, mkdirSync, readFileSync, rmSync, writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
 import {
@@ -16,8 +16,9 @@ import {
 } from "vitest";
 import type { Layout } from "./backlog-layout-fixture.ts";
 import {
-	commitIn, gitIn, runIn, SCRIPTS, separateLayout, storyBody, tmp, writeIn,
+	commitIn, FROZEN_SHA256, gitIn, runIn, SCRIPTS, separateLayout, storyBody, tmp, writeIn,
 } from "./backlog-layout-fixture.ts";
+import { withDirLock } from "./claims.ts";
 import {
 	BacklogCommitError, commitBacklog, main as commitMain, toolVersionProblem,
 } from "./commit.ts";
@@ -31,10 +32,17 @@ import { renderRecord } from "./text-records.ts";
 const HEAVY = 60_000;
 
 let layouts: Layout[] = [];
+/** Other temporary folders a test made (another writer's clone), removed with the layouts. */
+let extra: string[] = [];
 afterEach(() =>
 {
 	layouts.forEach((l) => l.cleanup());
 	layouts = [];
+	extra.forEach((d) => rmSync(d, {
+		recursive: true,
+		force: true,
+	}));
+	extra = [];
 });
 const fresh = (): Layout =>
 {
@@ -72,7 +80,9 @@ const remoteCount = (l: Layout) => Number(gitIn(l.remote!, "rev-list", "--count"
 /** A second clone of the backlog's origin, as another worktree's writer would push from. */
 function otherClone(l: Layout): string
 {
-	const dir = join(tmp("bt-other-"), "c");
+	const root = tmp("bt-other-");
+	extra.push(root);
+	const dir = join(root, "c");
 	gitIn(l.product, "clone", "-q", l.remote!, dir);
 	return dir;
 }
@@ -133,17 +143,38 @@ describe("S293 AC 8: pnpm backlog:commit", {
 		expect(gitIn(l.remote!, "log", "--format=%s", "main").split("\n").slice(0, 2)).toEqual(["m", "another writer's entry"]);
 	});
 
-	it("S293 AC 8: a rebase conflict aborts the rebase and names the file", () =>
+	it("S293 AC 8: a rebase conflict aborts the rebase and names the file; the writer's commit is set aside, leaving the checkout pushable", () =>
 	{
 		const l = fresh();
 		const other = otherClone(l);
+		const before = gitIn(l.backlog!, "rev-parse", "HEAD");
 		writeIn(other, "frame/01 Current baseline.md", "## Current baseline\n\nTheirs.\n");
 		commitIn(other, "theirs");
 		gitIn(other, "push", "-q", "origin", "main");
 		writeIn(l.backlog!, "frame/01 Current baseline.md", "## Current baseline\n\nOurs.\n");
-		expect(() => commit(l, ["frame/01 Current baseline.md"])).toThrow(/conflicts in frame\/01 Current baseline\.md: the rebase was aborted/);
+		expect(() => commit(l, ["frame/01 Current baseline.md"])).toThrow(/conflicts in frame\/01 Current baseline\.md: the rebase was aborted, and your commit was set aside as set-aside\//);
 		expect(existsSync(join(l.backlog!, ".git/rebase-merge")) || existsSync(join(l.backlog!, ".git/rebase-apply"))).toBe(false);
-		expect(readFileSync(join(l.backlog!, "frame/01 Current baseline.md"), "utf8")).toContain("Ours.");
+		// The checkout is as it was before the call; the edit is kept on its branch.
+		expect(gitIn(l.backlog!, "rev-parse", "HEAD")).toBe(before);
+		expect(readFileSync(join(l.backlog!, "frame/01 Current baseline.md"), "utf8")).toContain("The baseline.");
+		const aside = gitIn(l.backlog!, "branch", "--list", "set-aside/*", "--format=%(refname:short)");
+		expect(gitIn(l.backlog!, "show", `${aside}:frame/01 Current baseline.md`)).toContain("Ours.");
+		// The next writer pushes cleanly.
+		const count = remoteCount(l);
+		expect(commit(l, [fragment(l)]).pushed).toBe(true);
+		expect(remoteCount(l)).toBe(count + 1);
+	});
+
+	it("S293 AC 8: a failed fast check pushes nothing and sets the writer's commit aside", () =>
+	{
+		const l = fresh();
+		const before = remoteCount(l);
+		writeIn(l.backlog!, "audit/2026-12-01/bad-name.md", "x\n");
+		expect(() => commit(l, ["audit/2026-12-01/bad-name.md"])).toThrow(/the fast check failed with your commit, so nothing was pushed and it was set aside as set-aside\//);
+		expect(remoteCount(l)).toBe(before);
+		expect(existsSync(join(l.backlog!, "audit/2026-12-01/bad-name.md"))).toBe(false);
+		expect(commit(l, [fragment(l)]).pushed).toBe(true);
+		expect(remoteCount(l)).toBe(before + 1);
 	});
 
 	it("S293 AC 8: offline, the commit stays local and the count is printed", () =>
@@ -216,18 +247,19 @@ describe("S293 AC 8: pnpm backlog:commit", {
 		expect(gitIn(l.product, "status", "--porcelain")).toBe("");
 		// The writers this test doesn't run (story and landed have their own tests; design needs captures, run a
 		// journal) end the same way: one backlog_commit after each mode's fragment.
-		const audit = readFileSync(join(SCRIPTS, "audit.sh"), "utf8");
-		for (const mode of ["design match", "LABEL} entry", "run ${RUN_ID}", "landed (#"])
+		const audit = readFileSync(join(SCRIPTS, "audit.sh"), "utf8").split("\n").map((line) => line.trim());
+		for (const call of ["backlog_commit \"${ID}: design match\" \"$FRAG\" || exit 2", "backlog_commit \"${ID}: ${LABEL} entry\" ${SNAPSHOT:+\"$SNAPSHOT\"} \"$FRAG\"",
+			"backlog_commit \"run ${RUN_ID}\" \"$FRAG\" || exit 2", "backlog_commit \"${ID}: landed (#${PR})\" \"$FRAG\" || exit 2"])
 		{
-			expect(audit, mode).toContain("backlog_commit \"");
-			expect(audit.split("backlog_commit \"").some((s) => s.includes(mode)), mode).toBe(true);
+			expect(audit, call).toContain(call);
 		}
 	});
 });
 
 describe("S293 AC 9: the fast check", () =>
 {
-	const check = (l: Layout) => runIn(l, "node", [join(SCRIPTS, "backlog-vault/cli.ts"), "check", "--backlog-only", "--audit", join(l.backlog!, "AUDIT.md")]);
+	// The fixture's own cli.ts: its copy of ledger.ts pins the fixture's frozen ledger (backlog-layout-fixture.ts copyTools).
+	const check = (l: Layout) => runIn(l, "node", ["scripts/backlog-vault/cli.ts", "check", "--backlog-only", "--audit", join(l.backlog!, "AUDIT.md")]);
 
 	it("S293 AC 9: check --backlog-only passes in seconds, and pins a broken chain and a changed AUDIT.md", () =>
 	{
@@ -273,6 +305,26 @@ describe("S293 AC 9: the fast check", () =>
 		writeIn(l.backlog!, "audit/2026-12-01/bad-name.md", "x\n");
 		expect(check(l).stderr).toContain("a ledger fragment is named");
 	});
+});
+
+describe("S293: the commit lock", () =>
+{
+	it("a lock left by a writer that no longer runs is refused at once, naming the command; an unknown holder's names it too", () =>
+	{
+		const l = fresh();
+		const lock = join(l.backlog!, ".git/bt-backlog-commit.lock");
+		mkdirSync(lock);
+		const dead = spawnSync("node", ["-e", ""]).pid!;
+		writeFileSync(join(lock, "pid"), `${dead}\n`);
+		const start = Date.now();
+		expect(() => commit(l, [fragment(l)])).toThrow(`held by pid ${dead}, which is no longer running; remove it (rm -r ${lock}) and run pnpm backlog:commit again`);
+		expect(Date.now() - start).toBeLessThan(5000);
+		rmSync(join(lock, "pid"));
+		expect(() => withDirLock(lock, () => 0, {
+			waitMs: 200,
+			tool: "pnpm backlog:commit",
+		})).toThrow("if no pnpm backlog:commit is running, remove it");
+	}, 10_000);
 });
 
 describe("S293: the helpers in process", {
@@ -365,7 +417,7 @@ describe("S293: the helpers in process", {
 			}
 		}
 		expect(recordsOnlyProblems(join(l.backlog!, "nowhere/AUDIT.md"))[0]).toContain("is missing");
-		expect(recordsOnlyProblems(join(l.backlog!, "AUDIT.md"), l.env.BT_FROZEN_AUDIT_SHA256)).toEqual([]);
+		expect(recordsOnlyProblems(join(l.backlog!, "AUDIT.md"), FROZEN_SHA256)).toEqual([]);
 		expect(recordsOnlyProblems(join(l.backlog!, "AUDIT.md"))[0]).toContain("is frozen (S156, law L13)");
 	});
 });

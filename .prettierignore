@@ -29,3 +29,7 @@ docs/v3/audit/**/*-snapshot.md
 
 # The backlog repository's checkout (S293): its own repository, formatted by its own writers
 .backlog/
+# A symlink named .backlog: `.backlog/` above matches only a directory
+.backlog
+# A clone in progress (or one Ctrl-C interrupted), beside it
+.backlog.clone-*/

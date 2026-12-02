@@ -5,19 +5,23 @@
  * (backlog-layout-fixture.ts), with a bare repository for the backlog's origin and no network.
  */
 
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import {
-	afterEach, describe, expect, it,
+	chmodSync, existsSync, readFileSync, writeFileSync,
+} from "node:fs";
+import { dirname, join } from "node:path";
+import {
+	afterAll, afterEach, beforeAll, describe, expect, it,
 } from "vitest";
 import { recordsInGit } from "./backlog-dir.ts";
 import type { Layout } from "./backlog-layout-fixture.ts";
 import {
 	commitIn, cut, gitIn, inlineLayout, newestRecord, passingGrader, runIn, separateLayout, shellIn, storyBody, writeIn,
 } from "./backlog-layout-fixture.ts";
+import { FakeGithub } from "./github-fake.ts";
 import { ledgerBase } from "./ledger.ts";
-import { readStageRecords } from "./live-check.ts";
+import { readStageRecords, runLiveCheck } from "./live-check.ts";
 import { renderRecord } from "./text-records.ts";
+import { createHash } from "node:crypto";
 
 let layouts: Layout[] = [];
 afterEach(() =>
@@ -96,6 +100,9 @@ describe("S293 AC 2: git questions go to the records' repository", () =>
 			const recordsCommit = l.kind === "inline" ? commitRecords(l, "a review") : gitIn(l.backlog!, "rev-parse", "HEAD");
 			const base = runIn(l, "node", ["scripts/backlog-vault/cli.ts", "ledger-base", "backlog"]).stdout.trim();
 			const bases = runIn(l, "node", ["scripts/backlog-vault/cli.ts", "ledger-bases", "backlog"]).stdout.trim().split("\t");
+			// A base that came back empty would make the prefix checks below vacuous.
+			expect(base.length, l.kind).toBeGreaterThan(6);
+			expect(bases[0]!.length, l.kind).toBeGreaterThan(6);
 			if (l.kind === "inline")
 			{
 				expect(base).toBe(recordsCommit.slice(0, base.length));
@@ -181,6 +188,59 @@ describe("S293 AC 2: git questions go to the records' repository", () =>
 			const recs = readStageRecords(at.git, at.ref, at.dir);
 			expect(recs?.map((r) => `${r.id} ${r.kind} ${r.file}`)).toEqual(["S7 create 2026-12-01/20261201T000003Z-S7-create.md"]);
 		}
+	});
+
+	it("S293 AC 2: live-check.ts's records at a ref, through runLiveCheck in the separate layout", () =>
+	{
+		const l = one(separateLayout());
+		const first = storyBody("seven");
+		const edited = storyBody("seven, as the owner edited it");
+		record(l, "create", "S7", "2026-12-01T00:00:03Z", first);
+		commitRecords(l, "S7 created");
+		const fake = new FakeGithub("o", "o", "o/r");
+		writeFileSync(join(l.env.BT_BACKLOG_CACHE!, "issues.json"), JSON.stringify({
+			repo: "o/r",
+			trusted: ["o"],
+			syncedAt: "x",
+			issues: [{
+				number: 7,
+				title: "S7: seven",
+				state: "open",
+				labels: [{
+					name: "story",
+				}],
+				user: {
+					login: "o",
+				},
+				body: edited,
+			}],
+		}));
+		const env = {
+			...l.env,
+		};
+		// The issue's body matches no record in the tree: an unlogged edit.
+		expect(runLiveCheck(l.product, env, fake.run).failures).toEqual([expect.stringContaining("S7 (#7): unlogged edit")]);
+		// Another worktree recorded the edit and pushed it to the backlog's origin/main; this checkout only fetched it.
+		const other = join(l.backlog!, "../other");
+		gitIn(l.product, "clone", "-q", l.remote!, other);
+		const from = readFileSync(join(l.backlog!, "audit/2026-12-01/20261201T000003Z-S7-create.md"), "utf8");
+		expect(from).toContain("seven");
+		const editName = "audit/2026-12-01/20261201T000004Z-S7-edit.md";
+		writeIn(other, editName, renderRecord({
+			kind: "edit",
+			id: "S7",
+			date: "2026-12-01",
+			stamp: "2026-12-01T00:00:04Z",
+			head: "h",
+			body: edited,
+			reason: "r",
+			from: createHash("sha256").update(first).digest("hex"),
+		} as Parameters<typeof renderRecord>[0]));
+		commitIn(other, "S7 edited");
+		gitIn(other, "push", "-q", "origin", "main");
+		gitIn(l.backlog!, "fetch", "-q", "origin");
+		expect(existsSync(join(l.backlog!, editName))).toBe(false);
+		expect(runLiveCheck(l.product, env, fake.run).failures).toEqual([]);
 	});
 
 	it("S293 AC 2: audit.sh apply", () =>
@@ -279,6 +339,8 @@ describe("S293 AC 2: git questions go to the records' repository", () =>
 				status: "done",
 				record: "x",
 			});
+			// No completion entry names a Shipped in commit, so the check is strict in both layouts (S293 change review 1:
+			// in the separate layout it is skipped only where the tree checked lacks the story's shipped commit).
 			const missing = runIn(l, "node", ["scripts/backlog-vault/cli.ts", "check"]);
 			expect(missing.stderr).toContain("S9");
 			expect(missing.stderr).toContain("changelog");
@@ -322,6 +384,55 @@ describe("S293 AC 4: explicit rows", () =>
 		return commitIn(l.product, "S9's code");
 	};
 
+	/**
+	 * One separate layout shared by the tests below that only read a story run's outcome (S293 fix round 3, to keep the
+	 * grader within its time): S9 finished once, that run's values recorded, then a fix round finished again. Its
+	 * grader prints what of the resolver's answers it was given. Made without `one()`, so this describe removes it.
+	 */
+	const shared = {} as {
+		l: Layout;
+		code: string;
+		first: { status: number | null;
+			stderr: string;
+			entryPath: string;
+			entry: string;
+			tip: string;
+			subject: string;
+			porcelain: string };
+		fix: string;
+		second: { status: number | null;
+			tip: string };
+	};
+	// Two full `audit.sh story` runs and a fixture: 3.3 s alone, 4.4 s beside the full `@bt/backlog-vault` run (every core
+	// busy), measured 2026-12-02 with 2 workers; 120 s leaves room (checklist item 42).
+	beforeAll(() =>
+	{
+		const l = separateLayout();
+		shared.l = l;
+		gitIn(l.product, "remote", "add", "origin", "https://github.com/o/r.git");
+		writeIn(l.product, "scripts/verify-S9.sh", "#!/usr/bin/env bash\ncd \"$(dirname \"$0\")/..\"\necho \"ledger=${BT_AUDIT_LEDGER-unset} layout=${BT_BACKLOG_LAYOUT-unset}\"\nsource scripts/lib/checks.sh\ncheck 1 \"it holds\"\nreport \"verify-S9\"\nexit $?\n");
+		chmodSync(join(l.product, "scripts/verify-S9.sh"), 0o755);
+		shared.code = commitIn(l.product, "S9's code");
+		const r = story(l);
+		const entryPath = newestRecord(l, "S9", "completed") ?? "";
+		shared.first = {
+			status: r.status,
+			stderr: r.stderr,
+			entryPath,
+			entry: entryPath === "" ? "" : readFileSync(join(l.backlog!, entryPath), "utf8"),
+			tip: shellIn(l, "story_tip S9").stdout.trim(),
+			subject: gitIn(l.remote!, "log", "--format=%s", "-1", "main"),
+			porcelain: gitIn(l.product, "status", "--porcelain"),
+		};
+		writeIn(l.product, "fix.txt", "the fix\n");
+		shared.fix = commitIn(l.product, "S9's fix round");
+		shared.second = {
+			status: story(l).status,
+			tip: shellIn(l, "story_tip S9").stdout.trim(),
+		};
+	}, 120_000);
+	afterAll(() => shared.l?.cleanup());
+
 	it("S293 AC 4: audit.sh story refuses a dirty product tree", () =>
 	{
 		const l = one(separateLayout());
@@ -335,36 +446,66 @@ describe("S293 AC 4: explicit rows", () =>
 
 	it("S293 AC 4: the completion entry names its product commit", () =>
 	{
-		const l = one(separateLayout());
-		const code = ready(l);
-		const r = story(l);
-		expect(r.status, r.stderr).toBe(0);
-		const entry = readFileSync(join(l.backlog!, newestRecord(l, "S9", "completed")!), "utf8");
-		expect(entry).toContain(`| Shipped in | \`${code}\` |`);
-		expect(entry).toContain("| Branch | `stage` |");
-		expect(entry).toContain("| Product repo | o/r |");
+		// The shared layout's first run, as recorded before its fix round.
+		const { code, first } = shared;
+		expect(first.status, first.stderr).toBe(0);
+		expect(first.entryPath).not.toBe("");
+		expect(first.entry).toContain(`| Shipped in | \`${code}\` |`);
+		expect(first.entry).toContain("| Branch | `stage` |");
+		expect(first.entry).toContain("| Product repo | o/r |");
 		// Committed and pushed to the backlog's origin, not left in the product tree.
-		expect(gitIn(l.remote!, "log", "--format=%s", "-1", "main")).toBe("S9: completion entry");
-		expect(gitIn(l.product, "status", "--porcelain")).toBe("");
-		expect(code.startsWith(shellIn(l, "story_tip S9").stdout.trim())).toBe(true);
+		expect(first.subject).toBe("S9: completion entry");
+		expect(first.porcelain).toBe("");
+		expect(first.tip.length).toBeGreaterThan(6);
+		expect(code.startsWith(first.tip)).toBe(true);
 	});
 
 	it("S293 AC 4: a fix round's newer entry wins", () =>
 	{
+		const {
+			first, fix, second,
+		} = shared;
+		expect(first.status).toBe(0);
+		expect(second.status).toBe(0);
+		expect(second.tip.length).toBeGreaterThan(6);
+		expect(fix.startsWith(second.tip)).toBe(true);
+	});
+
+	it("S293 AC 4: a failed run writes no completion entry and pushes nothing", () =>
+	{
 		const l = one(separateLayout());
-		ready(l);
-		expect(story(l).status).toBe(0);
-		writeIn(l.product, "fix.txt", "the fix\n");
-		const fix = commitIn(l.product, "S9's fix round");
-		expect(story(l).status).toBe(0);
-		const tip = shellIn(l, "story_tip S9").stdout.trim();
-		expect(tip.length).toBeGreaterThan(6);
-		expect(fix.startsWith(tip)).toBe(true);
+		gitIn(l.product, "remote", "add", "origin", "https://github.com/o/r.git");
+		writeIn(l.product, "scripts/verify-S9.sh", "#!/usr/bin/env bash\ncd \"$(dirname \"$0\")/..\"\nsource scripts/lib/checks.sh\ncheck 1 \"it holds\"\nbad 1 \"it does not\"\nreport \"verify-S9\"\nexit $?\n");
+		chmodSync(join(l.product, "scripts/verify-S9.sh"), 0o755);
+		commitIn(l.product, "S9's code, failing its grader");
+		const before = Number(gitIn(l.remote!, "rev-list", "--count", "main"));
+		// The kept entry goes under the fixture (TMPDIR), so the test leaves nothing in /tmp.
+		const r = story(l, {
+			TMPDIR: dirname(l.product),
+		});
+		expect(r.status).toBe(1);
+		expect(newestRecord(l, "S9", "completed")).toBeUndefined();
+		expect(Number(gitIn(l.remote!, "rev-list", "--count", "main"))).toBe(before);
+		expect(gitIn(l.backlog!, "status", "--porcelain")).toBe("");
+		const kept = /its entry is kept at (\S+)/.exec(r.stdout)?.[1];
+		expect(kept, r.stdout).toBeDefined();
+		expect(kept!.startsWith(dirname(l.product))).toBe(true);
+		expect(readFileSync(kept!, "utf8")).toContain("— S9 completed");
+		expect(r.stdout).toContain(`audit S9: wrote ${kept}`);
+		expect(r.stdout).toContain(`Ledger: not committed (the run failed); entry kept at ${kept}`);
+	});
+
+	it("S293 AC 1: a grader runs without the resolver's BT_AUDIT_LEDGER", () =>
+	{
+		// The shared layout's grader prints what it was given; its first run's entry holds that output.
+		expect(shared.first.status, shared.first.stderr).toBe(0);
+		expect(shared.first.entry).toContain("ledger=unset layout=unset");
 	});
 
 	it("S293 AC 4: review, parity and answers entries carry the product commit", () =>
 	{
-		const l = one(separateLayout());
+		// On the shared layout, after its story runs (reviews read the product HEAD whatever the backlog holds).
+		const l = shared.l;
 		const head = gitIn(l.product, "rev-parse", "HEAD");
 		review(l, "review");
 		review(l, "parity");

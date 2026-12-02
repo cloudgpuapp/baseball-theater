@@ -83,12 +83,16 @@ describe("S293 AC 5: audit.sh landed", () =>
 	it("S293 AC 5: landed writes an entry naming the pull request and its merge commit", () =>
 	{
 		const l = one(separateLayout());
-		const code = shipped(l);
+		// The code on its own branch, merged into stage with a merge commit, as a pull request merges it.
+		const code = shipped(l, false);
+		gitIn(l.product, "merge", "-q", "--no-ff", "-m", "Merge pull request #12", "story/S9");
+		const merge = gitIn(l.product, "rev-parse", "HEAD");
+		expect(merge).not.toBe(code);
 		const path = fakeGh(l, {
 			12: {
 				state: "closed",
 				merged: true,
-				merge_commit_sha: "abcdef1234567890abcdef1234567890abcdef12",
+				merge_commit_sha: merge,
 			},
 		});
 		const r = landed(l, "S9", "12", path);
@@ -97,7 +101,7 @@ describe("S293 AC 5: audit.sh landed", () =>
 		const text = readFileSync(join(l.backlog!, file), "utf8");
 		expect(text).toContain(`| Shipped in | \`${code}\` |`);
 		expect(text).toContain("| Pull request | #12 |");
-		expect(text).toContain("| Merge commit | `abcdef1234567890abcdef1234567890abcdef12` |");
+		expect(text).toContain(`| Merge commit | \`${merge}\` |`);
 		expect(text).toContain("| Product repo | o/r |");
 		const entry = parseFragment(text, file);
 		expect(entry).toMatchObject({
@@ -121,6 +125,24 @@ describe("S293 AC 5: audit.sh landed", () =>
 		}));
 		expect(r.status).toBe(1);
 		expect(r.stderr).toContain("is not on stage: it hasn't landed");
+		expect(newestRecord(l, "S9", "landed")).toBeUndefined();
+	});
+
+	it("S293 AC 5: landed refuses a pull request whose merge commit lacks the shipped commit", () =>
+	{
+		const l = one(separateLayout());
+		const base = gitIn(l.product, "rev-parse", "HEAD");
+		shipped(l);
+		// #13 merged, but at the product's base commit, from before S9's code.
+		const r = landed(l, "S9", "13", fakeGh(l, {
+			13: {
+				state: "closed",
+				merged: true,
+				merge_commit_sha: base,
+			},
+		}));
+		expect(r.status, r.stderr).toBe(1);
+		expect(r.stderr).toContain(`#13's merge commit ${base} doesn't contain S9's shipped commit`);
 		expect(newestRecord(l, "S9", "landed")).toBeUndefined();
 	});
 
@@ -176,15 +198,23 @@ describe("S293 AC 5: counts", () =>
 			review: "backlog",
 			verdict: "continue",
 		}), e("completed", "S1", 2), e("completed", "S2", 3), run];
-		const withLanded = [...without.slice(0, 3), e("landed", "S1", 4, {
+		// Each landed entry is placed where counting it as a completion would change an answer: S3 has no completion since
+		// the review (the count would grow), and S1 lands after S2's completion (the As of line and the history's order
+		// would move to S1).
+		const withLanded = [...without.slice(0, 3), e("landed", "S3", 4, {
 			pullRequest: 7,
-		}), run, e("landed", "S2", 6)];
+		}), e("landed", "S1", 5, {
+			pullRequest: 8,
+		}), run];
 		const texts = [{
 			id: "S1",
 			body: "**Baseline:** one.",
 		}, {
 			id: "S2",
 			body: "**Baseline:** two.",
+		}, {
+			id: "S3",
+			body: "**Baseline:** three.",
 		}];
 		const ledger = (entries: LedgerEntry[]) => ({
 			entries,

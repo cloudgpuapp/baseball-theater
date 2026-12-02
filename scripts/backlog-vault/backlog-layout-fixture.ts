@@ -10,11 +10,12 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
-	chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync,
+	chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { LEDGER_MARKER } from "./ledger.ts";
+import { FROZEN_AUDIT_SHA256, LEDGER_MARKER } from "./ledger.ts";
+import { scrubBacklogEnv } from "./test-setup.ts";
 
 export const VAULT = import.meta.dirname;
 export const SCRIPTS = join(VAULT, "..");
@@ -22,7 +23,10 @@ export const ROOT = join(SCRIPTS, "..");
 
 /** The frozen ledger a fixture starts from: its marker and nothing below it. */
 export const FROZEN = `# Ledger\n\n${LEDGER_MARKER}\n`;
-/** Its SHA-256, which the fast check (`cli.ts check --backlog-only`) pins for a fixture through BT_FROZEN_AUDIT_SHA256. */
+/**
+ * Its SHA-256, which a fixture's copy of ledger.ts pins as FROZEN_AUDIT_SHA256 ({@link copyTools}), so the fast check
+ * (`cli.ts check --backlog-only`) passes on the fixture's own frozen ledger with no test seam in the real tools.
+ */
 export const FROZEN_SHA256 = createHash("sha256").update(FROZEN).digest("hex");
 /** A frame note every fixture's notes folder holds, so `cli.ts build` and `check` have notes to read. */
 export const FRAME_NOTE = "## Current baseline\n\nThe baseline.\n";
@@ -101,8 +105,18 @@ export function copyTools(product: string): void
 	{
 		copyFileSync(join(VAULT, f), join(product, "scripts/backlog-vault", f));
 	}
+	// The copy's frozen ledger is the fixture's (FROZEN), so its pinned hash is FROZEN's.
+	const ledgerTs = join(product, "scripts/backlog-vault/ledger.ts");
+	const source = readFileSync(ledgerTs, "utf8");
+	if (!source.includes(FROZEN_AUDIT_SHA256))
+	{
+		throw new Error("ledger.ts no longer holds FROZEN_AUDIT_SHA256's value to pin");
+	}
+	writeFileSync(ledgerTs, source.replace(FROZEN_AUDIT_SHA256, FROZEN_SHA256));
 	symlinkSync(join(ROOT, "node_modules"), join(product, "node_modules"));
-	writeIn(product, ".gitignore", "node_modules\n.backlog/\n");
+	// The repository's own .backlog ignore lines (S293), so a fixture ignores the backlog checkout as a checkout does.
+	const backlogIgnores = readFileSync(join(ROOT, ".gitignore"), "utf8").split("\n").filter((line) => line.startsWith(".backlog"));
+	writeIn(product, ".gitignore", `node_modules\n${backlogIgnores.join("\n")}\n`);
 	writeIn(product, "package.json", "{\"type\":\"module\",\"scripts\":{\"verify\":\"x\"}}\n");
 	writeIn(product, "docs/v3/FEATURES.md", "# Features\n\n| Feature |\n|---|\n| Standings |\n");
 	writeIn(product, "docs/v3/INTENT.md", "# Intent\n");
@@ -131,17 +145,9 @@ function baseEnv(cache: string): Record<string, string | undefined>
 		...GIT_ENV,
 		BT_BACKLOG_CACHE: cache,
 		BT_BACKLOG_PUSH_BACKOFF_MS: "10",
-		BT_FROZEN_AUDIT_SHA256: FROZEN_SHA256,
 	};
-	for (const k of ["BT_AUDIT_LEDGER", "BT_BACKLOG_DIR", "BT_STAGE_REF", "BT_BACKLOG_TOOL_DEV", "BT_BACKLOG_REMOTE", "BT_BACKLOG_TOOLS"])
-	{
-		delete env[k];
-	}
-	for (const k of Object.keys(env).filter((k) => k.startsWith("BT_BACKLOG_") && !["BT_BACKLOG_CACHE", "BT_BACKLOG_PUSH_BACKOFF_MS", "BT_FROZEN_AUDIT_SHA256"].includes(k)))
-	{
-		delete env[k];
-	}
-	return env;
+	delete env.BT_STAGE_REF;
+	return scrubBacklogEnv(env);
 }
 
 /** An empty issue cache, so no reader touches the developer's. */

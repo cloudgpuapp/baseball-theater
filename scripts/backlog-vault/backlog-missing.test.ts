@@ -5,7 +5,9 @@
  * `pnpm backlog:clone` refuses while the backlog repository's main holds no AUDIT.md (before S294's cut).
  */
 
-import { existsSync, readFileSync } from "node:fs";
+import {
+	existsSync, readFileSync, rmSync,
+} from "node:fs";
 import { join } from "node:path";
 import {
 	afterEach, describe, expect, it,
@@ -16,10 +18,17 @@ import {
 } from "./backlog-layout-fixture.ts";
 
 let layouts: Layout[] = [];
+/** Other temporary folders a test made, removed with the layouts. */
+let extra: string[] = [];
 afterEach(() =>
 {
 	layouts.forEach((l) => l.cleanup());
 	layouts = [];
+	extra.forEach((d) => rmSync(d, {
+		recursive: true,
+		force: true,
+	}));
+	extra = [];
 });
 /** A product checkout with the tools and docs but no records anywhere. */
 const nowhere = (): Layout =>
@@ -32,6 +41,7 @@ const nowhere = (): Layout =>
 
 describe("S293 AC 10: a missing backlog checkout", () =>
 {
+
 	it("S293 AC 10: backlog:build writes an INDEX that lists only the docs and says so", () =>
 	{
 		const l = nowhere();
@@ -71,7 +81,9 @@ describe("S293 AC 10: a missing backlog checkout", () =>
 	it("S293 AC 10: backlog:clone refuses while the backlog repository's main holds no AUDIT.md", () =>
 	{
 		const l = nowhere();
-		const src = join(tmp("bt-early-"), "early");
+		const early = tmp("bt-early-");
+		extra.push(early);
+		const src = join(early, "early");
 		gitIn(l.product, "init", "-q", "-b", "main", src);
 		writeIn(src, "README.md", "the backlog, before the cut\n");
 		commitIn(src, "readme");

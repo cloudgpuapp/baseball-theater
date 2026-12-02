@@ -43,6 +43,9 @@ cd "$(dirname "$0")/.." || exit 0
 . scripts/lib/backlog-dir.sh
 backlog_resolve 2>/dev/null
 LEDGER="${BT_AUDIT_LEDGER:-docs/v3/AUDIT.md}"
+# A ledger outside the backlog checkout's top folder (a test's or a copy's) is read as today's layout reads it,
+# pull request scan included (backlog-dir.sh backlog_for_ledger).
+backlog_for_ledger "$LEDGER"
 
 # Blocked if the newest review or answers entry of the kind is a blocked review (ledger.ts
 # reviewBlocked, the ledger's one parser). A ledger that can't be read counts as blocked, so

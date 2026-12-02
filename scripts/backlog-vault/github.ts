@@ -58,7 +58,7 @@ import {
 } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-	ledgerPathFor, recordsInGit, resolveBacklog,
+	ledgerPathFor, recordsInGit, resolveForLedger,
 } from "./backlog-dir.ts";
 import type { LedgerEntry } from "./ledger.ts";
 import { readLedger } from "./ledger.ts";
@@ -1343,9 +1343,10 @@ function stampTime(stamp: string): number
 }
 
 /**
- * The fragment file names in the records' published state (`BT_STAGE_REF` when set), or undefined when there is no such
- * ref: docs/v3/audit on origin/stage in today's layout, the backlog checkout's audit/ on origin/main in the separate
- * one (backlog-dir.ts recordsInGit, S293), so `create`'s "no fragment on stage" asks the records' own repository.
+ * The fragment file names in the records' published state (`BT_STAGE_REF` today, `BT_BACKLOG_REF` in the separate
+ * layout, when set), or undefined when there is no such ref: docs/v3/audit on origin/stage in today's layout, the
+ * backlog checkout's audit/ on origin/main in the separate one (backlog-dir.ts recordsInGit, S293), so `create`'s
+ * "no fragment on stage" asks the records' own repository.
  */
 function stageFragmentNames(root: string, env: Record<string, string | undefined>): string[] | undefined
 {
@@ -1488,7 +1489,7 @@ export function main(argv: string[], run: GhRunner = ghRunner, root = repoRoot, 
 				throw new Error(`status <ID> <${STATUSES.join("|")}>`);
 			}
 			// S293 AC 5: in the separate layout a story is done only once it has landed; today's layout keeps its rule.
-			const layout = resolveBacklog(root, env);
+			const layout = resolveForLedger(root, env);
 			if (status === "done" && layout.layout === "separate")
 			{
 				const why = landedProblem(readLedger(resolve(root, ledgerPathFor(root, env))), id!);
@@ -1570,7 +1571,10 @@ export function main(argv: string[], run: GhRunner = ghRunner, root = repoRoot, 
 			const names = stageFragmentNames(root, env);
 			if (names === undefined)
 			{
-				console.error(`warning: no ${recordsInGit(root, env).ref} ref, so stage's records are not checked (git fetch origin)`);
+				const at = recordsInGit(root, env);
+				console.error(resolveForLedger(root, env).layout === "separate"
+					? `warning: no ${at.ref} ref in ${at.git}, so the published records (the backlog's origin/main) are not checked (pnpm backlog:pull)`
+					: `warning: no ${at.ref} ref, so stage's records are not checked (git fetch origin)`);
 			}
 			if (command === "next-id")
 			{

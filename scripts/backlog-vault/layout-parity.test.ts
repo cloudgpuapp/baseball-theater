@@ -12,10 +12,14 @@ import type { Layout } from "./backlog-layout-fixture.ts";
 import {
 	commitIn, gitIn, inlineLayout, runIn, storyBody, VAULT, writeIn,
 } from "./backlog-layout-fixture.ts";
-import { main as parityMain } from "./layout-parity.ts";
+import { parseAnswers, main as parityMain } from "./layout-parity.ts";
 import { renderRecord } from "./text-records.ts";
 
-/** Each of these tests runs many git and script processes: about 8 s alone (2026-12-02), so twice that and more under the full parallel run (checklist item 42). */
+/**
+ * Each comparison runs many git and script processes: 8.1 s and 8.5 s for this file's two alone (2 workers), up to
+ * 9.5 s under the full `@bt/backlog-vault` run with 2 workers, and 19.4 s under an unbounded parallel run (2026-12-02),
+ * so 60 s leaves room (checklist item 42).
+ */
 const HEAVY = 60_000;
 
 let layout: Layout | undefined;
@@ -90,26 +94,38 @@ describe("S293 AC 3: layout-parity.ts", {
 	it("S293 AC 3: a changed helper is caught", () =>
 	{
 		const { l, base } = fixture();
-		appendFileSync(join(l.product, "scripts/lib/checks.sh"), "\nstory_snapshot_status() { echo DONE; }\n");
+		// Three changed helpers: one answers differently on its first line, one adds a second line, and one keeps its
+		// output but exits nonzero; every line and exit code is compared, so each is caught.
+		appendFileSync(join(l.product, "scripts/lib/checks.sh"), [
+			"",
+			"story_snapshot_status() { echo DONE; }",
+			"eval \"$(declare -f story_snapshot_file | sed '1s/story_snapshot_file/_parity_ssf/')\"",
+			"story_snapshot_file() { _parity_ssf \"$@\"; echo 'a second line'; }",
+			"eval \"$(declare -f story_tip | sed '1s/story_tip/_parity_tip/')\"",
+			"story_tip() { _parity_tip \"$@\"; return 3; }",
+			"",
+		].join("\n"));
 		// A tool the checkout deleted is deleted in the changed worktree too (nothing compared reads this one).
 		rmSync(join(l.product, "scripts/review-gate.sh"));
-		const r = parity(l, base);
-		expect(r.status).toBe(1);
-		expect(r.stdout).toContain("DIFFERENT\tstory_snapshot_status S9");
-		expect(r.stdout).toContain("same\tstory_tip S9");
-		expect(r.stdout).toMatch(/layout-parity: \d+ of \d+ answers identical/);
-		// The same comparison in process: only that helper's answer differs.
+		// In process (the unchanged test drives the CLI as a child), so its lines are read directly.
 		const old = process.env.BT_BACKLOG_CACHE;
 		process.env.BT_BACKLOG_CACHE = l.env.BT_BACKLOG_CACHE;
 		try
 		{
 			const lines: string[] = [];
 			expect(parityMain(["--base", base, "--repo", l.product], (x) => lines.push(x))).toBe(1);
-			expect(lines).toContain("DIFFERENT\tstory_snapshot_status S9");
-			expect(parityMain([], (x) => lines.push(x))).toBe(2);
-			expect(parityMain(["--base", "no-such-commit", "--repo", l.product], (x) => lines.push(x))).toBe(1);
-			expect(lines.filter((x) => x.startsWith("DIFFERENT"))).toEqual(["DIFFERENT\tstory_snapshot_status S9"]);
+			// story_snapshot reads story_snapshot_file's answer, so its hash moves with the extra line too.
+			expect(lines.filter((x) => x.startsWith("DIFFERENT")).sort()).toEqual(["DIFFERENT\tstory_snapshot S9", "DIFFERENT\tstory_snapshot_file S9", "DIFFERENT\tstory_snapshot_status S9",
+				"DIFFERENT\tstory_tip S9"]);
+			expect(lines).toContain("same\tshipping_commit S9");
+			expect(lines.some((x) => /^layout-parity: \d+ of \d+ answers identical/.test(x))).toBe(true);
 			expect(lines).toContain(`  base:    ${JSON.stringify("done")}\n  changed: ${JSON.stringify("DONE")}`);
+			expect(lines.find((x) => x.includes("[exit 3]"))).toBeDefined();
+			expect(lines.find((x) => x.includes("a second line"))).toBeDefined();
+			expect(parityMain([], (x) => lines.push(x))).toBe(2);
+			// The CLI's own exit code, as a child process: a base that is no commit fails.
+			expect(runIn(l, "node", [join(VAULT, "layout-parity.ts"), "--base", "no-such-commit", "--repo", l.product]).status).toBe(1);
+			expect(parityMain(["--base", "no-such-commit", "--repo", l.product], (x) => lines.push(x))).toBe(1);
 		}
 		finally
 		{
@@ -122,5 +138,12 @@ describe("S293 AC 3: layout-parity.ts", {
 				process.env.BT_BACKLOG_CACHE = old;
 			}
 		}
+	});
+
+	it("reads every framed answer: all its lines and a nonzero exit", () =>
+	{
+		const answers = parseAnswers("exit 0\nnoise\n@@\tS9\tstory_tip\texit 0\nabc1234\n@@end\n@@\tS9\tstory_snapshot_file\texit 2\nline one\nline two\n@@end\n");
+		expect(answers.get("story_tip S9")).toBe("abc1234");
+		expect(answers.get("story_snapshot_file S9")).toBe("line one\nline two [exit 2]");
 	});
 });

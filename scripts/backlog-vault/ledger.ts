@@ -697,9 +697,12 @@ function newestReviewFragment(git: (args: string[]) => string, ledgerPath: strin
  * writes, one `<key>\t<product commit>` line per entry written before the cut, so an entry that names no product
  * commit of its own still resolves to the one it resolved to in today's layout (the product commit that added it).
  * A key is a fragment's path relative to the backlog checkout (`audit/2026-11-21/20261121T101500Z-S9-completed.md`),
- * or, for an entry of a frozen ledger, `<ledger file>#<its Captured (UTC) stamp>` (`AUDIT.md#2026-10-20T10:00:00Z`).
+ * or, for an entry of a frozen ledger, `<ledger file>#<its Captured (UTC) stamp>` (`AUDIT.md#2026-10-20T10:00:00Z`;
+ * read by `shipping_commit` alone: {@link ledgerBases} maps only fragments, since the newest review of each kind has
+ * been a fragment since S156).
  * Blank lines and `#` comment lines are skipped. Empty when there is no such file (today's layout has none). The one
- * reader: `shipping_commit` (scripts/lib/reverify.sh, through `backlog-dir.ts anchor`) and {@link ledgerBases} use it.
+ * reader: `shipping_commit` (scripts/lib/reverify.sh, through `backlog-dir.ts anchor`), {@link ledgerBases} and
+ * {@link shippedInOf} use it.
  */
 export function readAnchors(backlogDir: string): Map<string, string>
 {
@@ -718,6 +721,22 @@ export function readAnchors(backlogDir: string): Map<string, string>
 		}
 	}
 	return anchors;
+}
+
+/**
+ * The product commit story `id` shipped in, as `shipping_commit` (scripts/lib/reverify.sh) reads it for the separate
+ * layout: its newest completion or backfill fragment's `| Shipped in |` row (audit.sh story writes one there, S293),
+ * else that fragment's anchor in migration/anchors.tsv beside the ledger ({@link readAnchors}, an entry written before
+ * S294's cut), else undefined (no such fragment, or one naming neither). `entries` are readLedger's for `ledgerPath`.
+ */
+export function shippedInOf(ledgerPath: string, entries: LedgerEntry[], id: string): string | undefined
+{
+	const newest = entries.filter((e) => e.story === id && e.file !== undefined && (e.kind === "completed" || e.kind === "backfill")).at(-1);
+	if (newest === undefined)
+	{
+		return undefined;
+	}
+	return explicitProductCommit(readFileSync(join(dirname(ledgerPath), newest.file!), "utf8"), "Shipped in") ?? readAnchors(dirname(ledgerPath)).get(newest.file!);
 }
 
 /** An entry's explicit product commit row (`| Product commit | \`<sha>\` |` or `| Shipped in | \`<sha>\` …`), or undefined. */
@@ -761,7 +780,8 @@ export function ledgerBases(productRoot: string, recordsGit: string, ledgerPath:
 	const newest = newestReviewFragment(git, ledgerPath, kind, kinds);
 	if (newest === undefined)
 	{
-		throw new Error(`the newest ${kind} review entry is in ${ledgerPath} itself, which names no product commit: add its anchor to migration/anchors.tsv`);
+		throw new Error(`the newest ${kind} review entry is in ${ledgerPath} itself, which ledgerBases can't map to a product commit (it reads fragments' anchors only): `
+			+ "S294's cut must leave the newest review of each kind as a fragment with an anchor in migration/anchors.tsv");
 	}
 	const product = explicitProductCommit(git(["show", `HEAD:${newest}`]), "Product commit") ?? readAnchors(join(recordsGit, dirname(ledgerPath))).get(relative(dirname(ledgerPath), newest));
 	if (product === undefined)

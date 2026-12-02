@@ -6,19 +6,21 @@
 
 import { spawnSync } from "node:child_process";
 import {
-	existsSync, mkdirSync, writeFileSync,
+	existsSync, mkdirSync, realpathSync, symlinkSync, writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
 import {
 	afterEach, describe, expect, it,
 } from "vitest";
 import {
-	backlogRemote, cloneBacklog, ledgerPathFor, main, mainCheckout, printPaths, pullBacklog, recordsInGit, recordsRepoOf, resolveBacklog, UsageError,
+	backlogRemote, cloneBacklog, ledgerPathFor, main, mainCheckout, normalizeRemote, printPaths, pullBacklog, realLedgerPath, recordsInGit, recordsRepoOf, resolveBacklog,
+	resolveForLedger, sameRepository, UsageError,
 } from "./backlog-dir.ts";
 import {
 	commitIn, FROZEN, gitIn, ROOT, separateLayout, tmp, writeIn,
 } from "./backlog-layout-fixture.ts";
 import { commitBacklog } from "./commit.ts";
+import { auditLedgerPath } from "./search.ts";
 
 let cleanup: string[] = [];
 afterEach(() =>
@@ -189,7 +191,8 @@ describe("the resolver", () =>
 		});
 		expect(s.err.split("\n")).toEqual(r.warnings);
 		expect(s.out).toBe(printPaths(r));
-		expect(() => pullBacklog(p, {})).toThrow(/today's layout/);
+		// An early .backlog is pulled (K5); this one has no origin, so git's pull fails, naming it.
+		expect(() => pullBacklog(p, {})).toThrow(/git -C .*\.backlog pull --rebase --quiet failed/);
 	});
 
 	it("S293 AC 1: a worktree finds the main checkout's .backlog", () =>
@@ -234,6 +237,242 @@ describe("the resolver", () =>
 		expect(cli.stdout.trim()).toBe(printPaths(resolveBacklog(p, {
 			BT_BACKLOG_DIR: b,
 		})));
+	});
+});
+
+/** `bash -c` with scripts/lib/backlog-dir.sh sourced, in `cwd`, with no backlog variable but those in `env`. */
+function sh(cwd: string, script: string, env: Record<string, string | undefined> = {}, flags = "-c"): { out: string;
+	err: string;
+	status: number | null }
+{
+	const clean: Record<string, string | undefined> = {
+		...process.env,
+		...env,
+	};
+	for (const k of Object.keys(clean).filter((k) => (k.startsWith("BT_BACKLOG_") || k === "BT_AUDIT_LEDGER") && !(k in env)))
+	{
+		delete clean[k];
+	}
+	const r = spawnSync("bash", [flags, `. ${JSON.stringify(join(ROOT, "scripts/lib/backlog-dir.sh"))}; ${script}`], {
+		cwd,
+		encoding: "utf8",
+		env: clean,
+	});
+	return {
+		out: r.stdout.trim(),
+		err: r.stderr.trim(),
+		status: r.status,
+	};
+}
+
+describe("the resolver's edges (S293 fix round)", () =>
+{
+	it("S293 AC 1: a folder inside the product repository is passed over", () =>
+	{
+		const p = product(true);
+		// BT_BACKLOG_DIR naming the product's own docs/v3: today's layout, with one warning.
+		const r = resolveBacklog(p, {
+			BT_BACKLOG_DIR: "docs/v3",
+		});
+		expect(r.layout).toBe("inline");
+		expect(r.git).toBe(".");
+		expect(r.warnings).toEqual([`backlog: BT_BACKLOG_DIR (${join(p, "docs/v3")}) is the product's own repository (inside it, or another clone of it), so it is passed over (the records' repository is its own checkout)`]);
+		const s = shell(p, {
+			BT_BACKLOG_DIR: "docs/v3",
+		});
+		expect(s.out).toBe(printPaths(r));
+		expect(s.err.split("\n")).toEqual(r.warnings);
+		// A plain .backlog folder (no repository of its own) in the main checkout, seen from a worktree.
+		const bare = product(false);
+		writeIn(bare, ".backlog/AUDIT.md", FROZEN);
+		const wt = join(bare, ".claude/worktrees/S1");
+		gitIn(bare, "worktree", "add", "-q", "--detach", wt, "HEAD");
+		const w = resolveBacklog(wt, {});
+		expect(w.layout).toBe("none");
+		expect(w.warnings[0]).toContain("is the product's own repository (inside it, or another clone of it)");
+		expect(shell(wt).out).toBe(printPaths(w));
+		expect(recordsRepoOf(join(bare, ".backlog/AUDIT.md"), wt)).toEqual({
+			git: wt,
+			separate: false,
+		});
+		expect(sameRepository(wt, bare)).toBe(true);
+		// A folder outside git is never the same repository as another: a non-git backlog stays separate in both forms.
+		const loose = tmp("bt-loose-");
+		cleanup.push(loose);
+		writeIn(loose, "records/AUDIT.md", FROZEN);
+		writeIn(loose, "elsewhere/x", "x\n");
+		expect(sameRepository(join(loose, "records"), join(loose, "elsewhere"))).toBe(false);
+		const n = resolveBacklog(join(loose, "elsewhere"), {
+			BT_BACKLOG_DIR: join(loose, "records"),
+		});
+		expect(n.layout).toBe("separate");
+		expect(shell(join(loose, "elsewhere"), {
+			BT_BACKLOG_DIR: join(loose, "records"),
+		}).out).toBe(printPaths(n));
+	});
+
+	it("S293 AC 1: a symlinked .backlog resolves to its real path", () =>
+	{
+		const p = product(false);
+		const real = backlogAt(join(p, "..", "real-backlog"), true);
+		symlinkSync(real, join(p, ".backlog"));
+		const r = resolveBacklog(p, {});
+		expect(r.layout).toBe("separate");
+		expect(r.dir).toBe(realpathSync(real));
+		expect(recordsInGit(p, {}).dir).toBe("audit");
+		expect(shell(p).out).toBe(printPaths(r));
+		expect(sh(p, `backlog_resolve; backlog_rel "${real}/audit/x.md"`).out).toBe("audit/x.md");
+	});
+
+	it("S293 AC 1: in the separate layout the resolver exports BT_AUDIT_LEDGER", () =>
+	{
+		const p = product(false);
+		const b = backlogAt(join(p, "..", "b"), true);
+		expect(sh(p, "backlog_resolve; printenv BT_AUDIT_LEDGER", {
+			BT_BACKLOG_DIR: b,
+		}).out).toBe(join(b, "AUDIT.md"));
+	});
+
+	it("a relative BT_BACKLOG_DIR is exported absolute, so a child resolving from another folder finds the same backlog", () =>
+	{
+		const p = product(false);
+		const b = backlogAt(join(p, "..", "b"), true);
+		const elsewhere = product(false);
+		const r = sh(p, `backlog_resolve; printenv BT_BACKLOG_DIR; cd ${JSON.stringify(elsewhere)} && bash -c '. ${join(ROOT, "scripts/lib/backlog-dir.sh")}; backlog_resolve; echo "$BT_BACKLOG_LAYOUT $BT_BACKLOG_ROOT"'`, {
+			BT_BACKLOG_DIR: "../b",
+		});
+		expect(r.out.split("\n")).toEqual([b, `separate ${b}`]);
+	});
+
+	it("backlog_rel leaves a path as given with no records' repository, and a grader under set -e survives a backlog folder outside git", () =>
+	{
+		const p = product(false);
+		expect(sh(p, "BT_BACKLOG_GIT=; backlog_rel /a/b/AUDIT.md").out).toBe("/a/b/AUDIT.md");
+		const loose = tmp("bt-loose-");
+		cleanup.push(loose);
+		writeIn(loose, "AUDIT.md", FROZEN);
+		const r = sh(p, "backlog_resolve; echo \"ok $BT_BACKLOG_LAYOUT\"", {
+			BT_BACKLOG_DIR: loose,
+		}, "-ec");
+		expect(r.out).toBe("ok separate");
+		expect(r.status).toBe(0);
+		// The commit helper refuses such a folder by name rather than failing on its missing git directory.
+		expect(() => commitBacklog({
+			paths: [],
+			productRoot: p,
+			env: {
+				BT_BACKLOG_DIR: loose,
+			},
+		})).toThrow(`the backlog folder ${loose} is not a git checkout, so records can't be committed there`);
+	});
+
+	it("S293 AC 1: another clone of the product is passed over, its origin named over SSH or HTTPS", () =>
+	{
+		for (const [productUrl, cloneUrl] of [["https://github.com/o/r.git", "git@github.com:o/r.git"], ["git@github.com:o/r.git", "https://github.com/o/r/"],
+			["ssh://git@github.com/o/r", "https://github.com/o/r"], ["ssh://git@GitHub.com:22/O/R.git", "https://github.com/o/r"],
+			// An scp-style path whose owner is a number keeps it: no port there (change review 3).
+			["git@github.com:12345/repo.git", "https://github.com/12345/repo"]])
+		{
+			const p = product(true);
+			gitIn(p, "remote", "add", "origin", productUrl!);
+			const clone = join(p, "..", "another-clone");
+			gitIn(p, "clone", "-q", p, clone);
+			gitIn(clone, "remote", "set-url", "origin", cloneUrl!);
+			const env = {
+				BT_BACKLOG_DIR: join(clone, "docs/v3"),
+			};
+			const r = resolveBacklog(p, env);
+			expect(r.layout, `${productUrl} ${cloneUrl}`).toBe("inline");
+			expect(r.warnings[0]).toContain("is the product's own repository (inside it, or another clone of it)");
+			expect(shell(p, env).out).toBe(printPaths(r));
+		}
+		expect(normalizeRemote("git@github.com:o/r.git")).toBe("github.com/o/r");
+		expect(normalizeRemote("ssh://git@github.com/o/r")).toBe("github.com/o/r");
+		expect(normalizeRemote("https://github.com/o/r-backlog.git")).toBe("github.com/o/r-backlog");
+		// A port and letter case never make two names of one repository differ (COR-N5).
+		expect(normalizeRemote("ssh://git@GitHub.com:22/O/R.git")).toBe("github.com/o/r");
+		// Two numeric owners are two repositories, in both forms: a backlog checkout whose origin is the other one stays.
+		expect(normalizeRemote("git@github.com:12345/repo.git")).toBe("github.com/12345/repo");
+		expect(normalizeRemote("git@github.com:67890/repo")).not.toBe(normalizeRemote("git@github.com:12345/repo"));
+		const p = product(true);
+		gitIn(p, "remote", "add", "origin", "git@github.com:12345/repo.git");
+		const b = backlogAt(join(p, "..", "numeric-backlog"), true);
+		gitIn(b, "remote", "add", "origin", "git@github.com:67890/repo.git");
+		const env = {
+			BT_BACKLOG_DIR: b,
+		};
+		expect(resolveBacklog(p, env).layout).toBe("separate");
+		expect(shell(p, env).out).toBe(printPaths(resolveBacklog(p, env)));
+	});
+
+	it("a ledger path takes its folder's real path, never its own link's (realLedgerPath; search.ts and cli.ts read it so)", () =>
+	{
+		const p = product(false);
+		const real = backlogAt(join(p, "..", "real-backlog"), true);
+		symlinkSync(real, join(p, "..", "linked-backlog"));
+		expect(realLedgerPath(join(p, "..", "linked-backlog", "AUDIT.md"))).toBe(join(realpathSync(real), "AUDIT.md"));
+		// An AUDIT.md that is itself a link stays in its folder (as audit.sh's pwd -P of the folder keeps it).
+		writeIn(p, "../elsewhere/AUDIT.md", FROZEN);
+		const folder = join(p, "..", "link-ledger");
+		mkdirSync(folder);
+		symlinkSync(join(p, "..", "elsewhere", "AUDIT.md"), join(folder, "AUDIT.md"));
+		expect(realLedgerPath(join(folder, "AUDIT.md"))).toBe(join(realpathSync(folder), "AUDIT.md"));
+		expect(realLedgerPath("/no/such/folder/AUDIT.md")).toBe("/no/such/folder/AUDIT.md");
+		// search.ts reads its ledger through it.
+		expect(auditLedgerPath({
+			BT_AUDIT_LEDGER: join(p, "..", "linked-backlog", "AUDIT.md"),
+		})).toBe(join(realpathSync(real), "AUDIT.md"));
+		expect(auditLedgerPath({
+			BT_AUDIT_LEDGER: join(folder, "AUDIT.md"),
+		})).toBe(join(realpathSync(folder), "AUDIT.md"));
+	});
+
+	it("a BT_AUDIT_LEDGER outside the backlog checkout's top folder is read as today's layout (resolveForLedger = backlog_for_ledger)", () =>
+	{
+		const p = product(true);
+		const b = backlogAt(join(p, "..", "b"), true);
+		const copy = join(p, "..", "copy");
+		writeIn(copy, "AUDIT.md", FROZEN);
+		const env = {
+			BT_BACKLOG_DIR: b,
+			BT_AUDIT_LEDGER: join(copy, "AUDIT.md"),
+		};
+		expect(recordsInGit(p, env)).toEqual({
+			git: p,
+			ref: "origin/stage",
+			dir: "docs/v3/audit",
+		});
+		expect(resolveForLedger(p, env).layout).toBe("inline");
+		expect(sh(p, `backlog_resolve; backlog_for_ledger ${JSON.stringify(join(copy, "AUDIT.md"))}; backlog_print`, env).out).toBe(printPaths(resolveForLedger(p, env)));
+		// A V item's ledger beside AUDIT.md keeps the separate layout too (T-N2).
+		expect(resolveForLedger(p, {
+			BT_BACKLOG_DIR: b,
+			BT_AUDIT_LEDGER: join(b, "VAULT-MIGRATION-AUDIT.md"),
+		}).layout).toBe("separate");
+		// The checkout's own ledger keeps the separate layout.
+		expect(resolveForLedger(p, {
+			BT_BACKLOG_DIR: b,
+			BT_AUDIT_LEDGER: join(b, "AUDIT.md"),
+		}).layout).toBe("separate");
+	});
+
+	it("BT_STAGE_REF names only the product's stage; BT_BACKLOG_REF the backlog's published ref", () =>
+	{
+		const p = product(true);
+		const b = backlogAt(join(p, "..", "b"), true);
+		expect(recordsInGit(p, {
+			BT_BACKLOG_DIR: b,
+			BT_STAGE_REF: "refs/heads/p",
+			BT_BACKLOG_REF: "refs/heads/b",
+		}).ref).toBe("refs/heads/b");
+		expect(recordsInGit(p, {
+			BT_BACKLOG_DIR: b,
+			BT_STAGE_REF: "refs/heads/p",
+		}).ref).toBe("origin/main");
+		expect(recordsInGit(p, {
+			BT_STAGE_REF: "refs/heads/p",
+			BT_BACKLOG_REF: "refs/heads/b",
+		}).ref).toBe("refs/heads/p");
 	});
 });
 

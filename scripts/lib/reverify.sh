@@ -25,6 +25,9 @@ shipping_commit() {
   local ledger="$1" id="$2" entry shipped stamp dir frag anchor
   # shellcheck source=backlog-dir.sh
   source "${BASH_SOURCE[0]%/*}/backlog-dir.sh" && backlog_resolve
+  # A ledger outside the backlog checkout's top folder (beside AUDIT.md; a test's copy elsewhere) is asked as today's
+  # layout asks it.
+  backlog_for_ledger "$ledger"
   dir="$(dirname "$ledger")/$(basename "$ledger" .md | tr '[:upper:]' '[:lower:]')"
   frag="$(find "$dir" -type f \( -name "*-${id}-completed.md" -o -name "*-${id}-backfill.md" \) 2>/dev/null |
     awk -F/ '{ print $NF "\t" $0 }' | LC_ALL=C sort | tail -1 | cut -f2)"
@@ -75,10 +78,13 @@ _bt_anchor() {
 # scripts/lib/checks.sh and this file, which story_tip reads) in a temporary worktree checked out at <sha>; output to <log>.
 # Installs dependencies offline with husky off (it would rewrite the shared git config)
 # unless BT_REVERIFY_NO_INSTALL is set. The worktree is removed on every exit path.
-# Returns the grader's exit code (97 if the worktree could not be made).
+# Returns the grader's exit code (97 if the worktree could not be made). The grader runs without the resolver's answers
+# in its environment (backlog-dir.sh backlog_grader_env, S293): an old grader's old tests copy it into fixtures.
 reverify_at() {
   local sha="$1" grader="$2" log="$3" name
   name="$(basename "$grader")"
+  # shellcheck source=backlog-dir.sh
+  source "${BASH_SOURCE[0]%/*}/backlog-dir.sh"
   (
     root="$(mktemp -d)"
     wt="$root/wt"
@@ -101,6 +107,6 @@ reverify_at() {
       (cd "$wt" && HUSKY=0 pnpm install --frozen-lockfile --offline >"$root/install.log" 2>&1) ||
         { echo "reverify: pnpm install --offline failed at $sha:" >>"$log"; tail -5 "$root/install.log" >>"$log"; }
     fi
-    (cd "$wt" && bash "scripts/$name") >>"$log" 2>&1
+    (cd "$wt" && backlog_grader_env bash "scripts/$name") >>"$log" 2>&1
   )
 }

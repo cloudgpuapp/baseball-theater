@@ -15,16 +15,16 @@ cd "$(dirname "$0")/.."
 # shellcheck source=lib/checks.sh
 source "$(dirname "$0")/lib/checks.sh"
 
-check 1 "AC 1: one resolver in two forms (scripts/backlog-vault/backlog-dir.ts, scripts/lib/backlog-dir.sh): BT_BACKLOG_DIR, then the main checkout's .backlog, then docs/v3, then none; a folder without AUDIT.md passed over with a warning; a worktree finds the main checkout's .backlog; the shell form agrees; its 'S293 AC 1' tests pass"
+check 1 "AC 1: one resolver in two forms (scripts/backlog-vault/backlog-dir.ts, scripts/lib/backlog-dir.sh): BT_BACKLOG_DIR, then the main checkout's .backlog, then docs/v3, then none; a folder without AUDIT.md passed over with a warning; a worktree finds the main checkout's .backlog; the shell form agrees; a folder in the product's own repository (inside it, or another clone of it) is passed over; a symlinked .backlog resolves to its real path; the separate layout exports BT_AUDIT_LEDGER and a grader runs without it; its 'S293 AC 1' tests pass"
 check 2 "AC 2: every git question about a record runs in the records' repository (origin/main in the separate layout), review-gate skips its pull request scan there, cli.ts reads the docs from the product checkout, INDEX.md links into the backlog checkout and audit.jsonl is built there; its 'S293 AC 2' tests pass against both layouts"
 check 3 "AC 3: scripts/backlog-vault/layout-parity.ts --base <sha> compares the base commit's tools with the changed ones in today's layout, installs its base worktree's dependencies offline only (or links them), and its 'S293 AC 3' tests catch a changed helper and pass unchanged tools"
-check 4 "AC 4: in the separate layout audit.sh story refuses a dirty product tree and writes Shipped in, branch and Product repo rows; review, parity and answers entries carry Product commit; shipping_commit reads Shipped in, then anchors.tsv, and refuses an entry with neither; today's layout writes as before; its 'S293 AC 4' tests pass"
-check 5 "AC 5: audit.sh landed S<N> --pr <n> writes a landed entry (pull request and merge commit) and refuses a commit not on stage, an unmerged pull request and a bug; the landed kind moves no count, As of line or run summary; github.ts status S<N> done refuses without a newer landed entry in the separate layout, B<N> unchanged; its 'S293 AC 5' tests pass"
+check 4 "AC 4: in the separate layout audit.sh story refuses a dirty product tree and writes Shipped in, branch and Product repo rows; review, parity and answers entries carry Product commit; shipping_commit reads Shipped in, then anchors.tsv, and refuses an entry with neither; today's layout writes as before; a failed run commits no completion entry and pushes nothing; its 'S293 AC 4' tests pass"
+check 5 "AC 5: audit.sh landed S<N> --pr <n> writes a landed entry (pull request and merge commit) and refuses a commit not on stage, an unmerged pull request, one whose merge commit lacks the shipped commit, and a bug; the landed kind moves no count, As of line or run summary; github.ts status S<N> done refuses without a newer landed entry in the separate layout, B<N> unchanged; its 'S293 AC 5' tests pass"
 check 6 "AC 6: migration/anchors.tsv is read through one ledger.ts function, and a pre-cut story's tip and review's base resolve to the same product commits as in today's layout; its 'S293 AC 6' test passes"
 check 7 "AC 7: review-debt.sh and parity-debt.sh read record drift from the backlog repository and product drift from the product repository, giving the same --json for one backlog laid out both ways; its 'S293 AC 7' tests pass"
-check 8 "AC 8: pnpm backlog:commit (scripts/backlog-vault/commit.ts) locks like withClaimsLock (no flock), commits only the named paths, rebases, re-checks, pushes with retries, has --no-push, aborts a rebase conflict naming the file, counts unpushed commits offline, and guards the tool version; its 'S293 AC 8' tests pass"
+check 8 "AC 8: pnpm backlog:commit (scripts/backlog-vault/commit.ts) locks like withClaimsLock (a withDirLock call, no flock), commits only the named paths, rebases, re-checks, pushes with retries, has --no-push, aborts a rebase conflict naming the file and sets the writer's commit aside, pushes nothing after a failed fast check, counts unpushed commits offline, and guards the tool version; its 'S293 AC 8' tests pass"
 check 9 "AC 9: cli.ts check --backlog-only checks only the records (fragments, AUDIT.md's SHA-256, the chain, one item per ID, fields blocks) in seconds; its 'S293 AC 9' test times it and pins its failures"
-check 10 "AC 10: with no records found backlog:build lists only the docs, backlog:search exits 3, audit.sh writers refuse; backlog:clone refuses before the cut; backlog:pull exists; .backlog/ is git- and prettier-ignored; its 'S293 AC 10' tests pass"
+check 10 "AC 10: with no records found backlog:build lists only the docs, backlog:search exits 3, audit.sh writers refuse; backlog:clone refuses before the cut; backlog:clone and backlog:pull run backlog-dir.ts; .backlog/ and a .backlog symlink are git- and prettier-ignored, and so is an interrupted clone's .backlog.clone-*/; its 'S293 AC 10' tests pass"
 check 11 "AC 11: the resolver, the commit helper, shipping_commit and audit.sh landed say which layout they read, from which repository, and quote the owner"
 check 12 "AC 12: no file outside the fence, no rule file and no shipped grader changed; S293's snapshot records done"
 
@@ -41,20 +41,34 @@ story_own_changed_files S293 "$BASE" . >"$TMP/changed"
 present=()
 for t in "${TESTS[@]}"; do [ -f "$VAULT/$t" ] && present+=("$t"); done
 if [ "${#present[@]}" -gt 0 ]; then
-	(cd "$VAULT" && pnpm exec vitest run "${present[@]}" --reporter=json --outputFile="$TMP/r.json" >"$TMP/r.log" 2>&1) || echo "note: an S293 test failed or did not run (see each check)"
+	# Vitest's file filters match a substring (an absolute path too), so `commit.test.ts` would also run
+	# precommit.test.ts, which proves nothing here and costs the 60-second budget: it is excluded by name.
+	(cd "$VAULT" && pnpm exec vitest run "${present[@]}" --exclude '**/precommit.test.ts' --reporter=json --outputFile="$TMP/r.json" >"$TMP/r.log" 2>&1) || echo "note: an S293 test failed or did not run (see each check)"
 fi
+# Every test's status and full name, one `<status><TAB><full name>` line each, read from the run's report once (one
+# node, not one per title: the 60-second budget).
+[ -f "$TMP/r.json" ] && node -e '
+	const r = require(process.argv[1]);
+	for (const a of r.testResults.flatMap((t) => t.assertionResults)) console.log(`${a.status}\t${a.fullName.replace(/\n/g, " ")}`);
+' "$TMP/r.json" >"$TMP/results.tsv"
 # want_passed <check> <title> — a test whose full name contains <title> ran, and every such test passed.
 want_passed() {
-	local id="$1" title="$2"
-	if [ ! -f "$TMP/r.json" ]; then
+	local id="$1" title="$2" hits
+	if [ ! -f "$TMP/results.tsv" ]; then
 		bad "$id" "the tests did not run; '$title' not proven"
 		return
 	fi
-	node -e '
-		const r = require(process.argv[1]);
-		const hit = r.testResults.flatMap((t) => t.assertionResults).filter((a) => a.fullName.includes(process.argv[2]));
-		process.exit(hit.length > 0 && hit.every((a) => a.status === "passed") ? 0 : 1);
-	' "$TMP/r.json" "$title" || bad "$id" "no passing test named '$title'"
+	# The lines whose name holds the title (the status column holds no title's text), captured, never piped into
+	# `grep -q` under pipefail (checklist item 38).
+	hits="$(cut -f2- "$TMP/results.tsv" | grep -nF -- "$title" | cut -d: -f1 || true)"
+	if [ -z "$hits" ]; then
+		bad "$id" "no passing test named '$title'"
+		return
+	fi
+	local n
+	for n in $hits; do
+		[ "$(sed -n "${n}p" "$TMP/results.tsv" | cut -f1)" = passed ] || { bad "$id" "no passing test named '$title'"; return; }
+	done
 }
 # prose <file> — the file's comment text joined into one line, markers dropped, whitespace collapsed.
 prose() { sed -E 's#^[[:space:]]*(/\*\*|\*/|\*|//|\#)[[:space:]]?##' "$1" 2>/dev/null | tr '\n' ' ' | tr -s '[:space:]' ' '; }
@@ -72,7 +86,10 @@ has_all() {
 for t in "S293 AC 1: BT_BACKLOG_DIR holding AUDIT.md comes first" "S293 AC 1: the main checkout's .backlog comes next" \
 	"S293 AC 1: today's docs/v3 comes third" "S293 AC 1: none when no records are found" \
 	"S293 AC 1: a BT_BACKLOG_DIR or .backlog without AUDIT.md is passed over with one warning" \
-	"S293 AC 1: a worktree finds the main checkout's .backlog" "S293 AC 1: the shell form agrees with the TypeScript form"; do
+	"S293 AC 1: a worktree finds the main checkout's .backlog" "S293 AC 1: the shell form agrees with the TypeScript form" \
+	"S293 AC 1: a folder inside the product repository is passed over" "S293 AC 1: another clone of the product is passed over" \
+	"S293 AC 1: a symlinked .backlog resolves to its real path" \
+	"S293 AC 1: in the separate layout the resolver exports BT_AUDIT_LEDGER" "S293 AC 1: a grader runs without the resolver's BT_AUDIT_LEDGER"; do
 	want_passed 1 "$t"
 done
 
@@ -103,7 +120,7 @@ for t in "S293 AC 3: a changed helper is caught" "S293 AC 3: unchanged tools pas
 for t in "S293 AC 4: audit.sh story refuses a dirty product tree" "S293 AC 4: the completion entry names its product commit" \
 	"S293 AC 4: a fix round's newer entry wins" "S293 AC 4: review, parity and answers entries carry the product commit" \
 	"S293 AC 4: shipping_commit reads Shipped in, then anchors" "S293 AC 4: shipping_commit refuses an entry with neither" \
-	"S293 AC 4: today's layout writes as before"; do
+	"S293 AC 4: today's layout writes as before" "S293 AC 4: a failed run writes no completion entry and pushes nothing"; do
 	want_passed 4 "$t"
 done
 
@@ -111,7 +128,8 @@ done
 grep -qE '^\s*landed\)' scripts/audit.sh || bad 5 "audit.sh has no landed mode"
 for t in "S293 AC 5: landed writes an entry naming the pull request and its merge commit" "S293 AC 5: landed refuses a commit not on stage" \
 	"S293 AC 5: landed refuses an unmerged pull request" "S293 AC 5: landed refuses a bug" "S293 AC 5: the landed kind moves no count" \
-	"S293 AC 5: status S<N> done refuses without a landed entry" "S293 AC 5: status B<N> done needs no landed entry"; do
+	"S293 AC 5: status S<N> done refuses without a landed entry" "S293 AC 5: status B<N> done needs no landed entry" \
+	"S293 AC 5: landed refuses a pull request whose merge commit lacks the shipped commit"; do
 	want_passed 5 "$t"
 done
 
@@ -127,7 +145,10 @@ done
 
 # --- Check 8: AC 8: one commit helper ---
 if [ -f "$VAULT/commit.ts" ]; then
-	grep -qE 'withDirLock|withClaimsLock' "$VAULT/commit.ts" || bad 8 "commit.ts does not lock the way withClaimsLock does"
+	# A withDirLock( call on a line that is no comment (the header names it too), captured first, never piped into
+	# `grep -q` under pipefail (checklist item 38).
+	calls="$(grep -vE '^[[:space:]]*(\*|//|/\*)' "$VAULT/commit.ts" | grep -E '\bwithDirLock\(' || true)"
+	[ -n "$calls" ] || bad 8 "commit.ts does not lock the way withClaimsLock does (no withDirLock( call)"
 	# A call, not the header's word for what it avoids: `"flock"` passed to a spawn, or a `flock -…` command line.
 	grep -qE '"flock"|flock -' "$VAULT/commit.ts" && bad 8 "commit.ts uses flock"
 else
@@ -136,7 +157,7 @@ fi
 grep -qE '"backlog:commit": "node scripts/backlog-vault/commit.ts' package.json || bad 8 "package.json has no backlog:commit running commit.ts"
 for t in "S293 AC 8: a clean push" "S293 AC 8: --no-push then a push" "S293 AC 8: a rejected push rebases and succeeds" \
 	"S293 AC 8: a rebase conflict" "S293 AC 8: offline" "S293 AC 8: the tool version guard" \
-	"S293 AC 8: every audit.sh writer commits in the separate layout"; do
+	"S293 AC 8: every audit.sh writer commits in the separate layout" "S293 AC 8: a failed fast check pushes nothing"; do
 	want_passed 8 "$t"
 done
 
@@ -144,8 +165,13 @@ done
 want_passed 9 "S293 AC 9: check --backlog-only"
 
 # --- Check 10: AC 10: missing checkout ---
-grep -qE '"backlog:clone": ' package.json || bad 10 "package.json has no backlog:clone"
-grep -qE '"backlog:pull": ' package.json || bad 10 "package.json has no backlog:pull"
+grep -qF '"backlog:clone": "node scripts/backlog-vault/backlog-dir.ts clone"' package.json || bad 10 "package.json has no backlog:clone running backlog-dir.ts clone"
+grep -qF '"backlog:pull": "node scripts/backlog-vault/backlog-dir.ts pull"' package.json || bad 10 "package.json has no backlog:pull running backlog-dir.ts pull"
+git check-ignore -q .backlog.clone-1/AUDIT.md || bad 10 "an interrupted clone's .backlog.clone-<pid>/ is not git-ignored"
+grep -qxF ".backlog.clone-*/" .prettierignore || bad 10 ".prettierignore does not ignore an interrupted clone's .backlog.clone-*/"
+# A symlink named .backlog (to a checkout elsewhere) is no directory, so `.backlog/` alone misses it.
+grep -qxF ".backlog" .gitignore || bad 10 ".gitignore does not ignore a .backlog symlink (a .backlog line)"
+grep -qxF ".backlog" .prettierignore || bad 10 ".prettierignore does not ignore a .backlog symlink (a .backlog line)"
 grep -qxF ".backlog/" .gitignore || bad 10 ".gitignore does not ignore .backlog/"
 grep -qxF ".backlog/" .prettierignore || bad 10 ".prettierignore does not ignore .backlog/"
 for t in "S293 AC 10: backlog:build" "S293 AC 10: backlog:search exits 3" "S293 AC 10: audit.sh writers refuse" "S293 AC 10: backlog:clone refuses"; do

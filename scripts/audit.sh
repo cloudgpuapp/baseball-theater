@@ -49,8 +49,9 @@
 # Story text (S164): GitHub owns each item's state; the repository records only its text, one-way.
 # create, edit and migration write a text record (scripts/backlog-vault/text-records.ts renders it)
 # without touching GitHub; `apply`, run on an up-to-date stage once the records' ledger pull request
-# merged, sends them (github.ts). `story` writes a snapshot (the newest text and `done`) before it
-# runs the grader. No record path takes a status, label or milestone.
+# merged, sends them (github.ts); in the separate layout (S293, below) it runs on an up-to-date
+# backlog checkout instead. `story` writes a snapshot (the newest text and `done`) before it runs
+# the grader. No record path takes a status, label or milestone.
 #
 # An answers entry records the owner's answers to a review's questions and what
 # was applied from them. Applying them is part of finishing that review, not new
@@ -101,9 +102,20 @@
 #     round's newer entry names its new commit, and the newest entry wins;
 #   - review, parity, answers and skip entries carry `| Product commit |`, the product HEAD they read, which the debt
 #     scripts measure product drift from (S293 AC 7);
-#   - `landed S<N> --pr <n>` proves the shipped commit reached origin/stage through that merged pull request (the
-#     owner's done proof, 2026-12-02: "Yes, both (Recommended)": a completion entry plus a landed entry naming the
-#     merged pull request), read through github.ts (REST); a bug (B<N>) has no completion entry, so it is refused.
+#   - a failed completion or backfill run (grader or pnpm verify) commits nothing to the backlog: its entry is moved
+#     out to $TMPDIR and the path printed, so a failed entry never counts as done there;
+#   - answers and skip `--commit <sha>` must name a product commit in HEAD (the entry's Product commit is the HEAD it
+#     read), or a records-only commit in the backlog checkout;
+#   - `landed S<N> --pr <n>` proves the shipped commit reached origin/stage through that merged pull request, whose
+#     merge commit contains it (the owner's done proof, 2026-12-02: "Yes, both (Recommended)": a completion entry plus
+#     a landed entry naming the merged pull request), read through github.ts (REST); a bug (B<N>) has no completion
+#     entry, so it is refused;
+#   - `apply` runs on an up-to-date backlog checkout (its origin/main, after pnpm backlog:pull; records there have no
+#     pull request), sending what it holds.
+# A BT_AUDIT_LEDGER outside the backlog checkout's top folder (beside AUDIT.md; a test's or a copy's ledger elsewhere)
+# is written as in today's layout, even with a backlog checkout present (backlog_for_ledger), so it never reaches the
+# real backlog. Graders run without the resolver's answers in their environment (backlog_grader_env), so their tests'
+# fixtures can't inherit them.
 # With no records found at all, every writer refuses (pnpm backlog:clone makes the checkout).
 
 set -uo pipefail
@@ -112,8 +124,15 @@ cd "$(dirname "$0")/.."
 # shellcheck source=lib/backlog-dir.sh
 source scripts/lib/backlog-dir.sh
 backlog_resolve
-# Overridable for a separate backlog + ledger (docs/v3/VAULT-MIGRATION.md); the resolver sets it in the separate layout.
+# Overridable for a separate backlog + ledger (scripts/lib/backlog-dir.sh); the resolver sets it in the separate layout.
 LEDGER="${BT_AUDIT_LEDGER:-docs/v3/AUDIT.md}"
+# A ledger outside the backlog checkout's top folder is read as today's layout reads it (backlog_for_ledger).
+backlog_for_ledger "$LEDGER"
+# In the separate layout, by its real path (a symlinked .backlog, say), as the resolver names the checkout, so each
+# entry's path is one commit.ts can name relative to it.
+if [ "$BT_BACKLOG_LAYOUT" = separate ]; then
+  LEDGER="$(cd "$(dirname "$LEDGER")" && pwd -P)/$(basename "$LEDGER")"
+fi
 # Where new entries go: beside the ledger, in the folder named for it in lower case
 # (ledger.ts fragmentsDirFor and reverify.sh shipping_commit derive it the same way).
 FRAGMENTS="$(dirname "$LEDGER")/$(basename "$LEDGER" .md | tr '[:upper:]' '[:lower:]')"
@@ -132,7 +151,7 @@ else
 fi
 
 usage() {
-  sed -n '2,62p' "$0" | sed 's/^# \{0,1\}//' >&2
+  sed -n '2,63p' "$0" | sed 's/^# \{0,1\}//' >&2
   exit 2
 }
 
@@ -160,7 +179,26 @@ grep -qF "$MARKER" "$LEDGER" || {
 # every reader of the ledger would fail), only a dot file. If the name is taken (two entries for
 # one ID and kind within one second) it waits for the next second rather than overwrite one.
 FRAG_TMP=""
-trap 'rm -f "${FRAG_TMP:-}" "${FRAG_TMP:+${FRAG_TMP%.tmp}.new.tmp}" "${ADOPT_TMP:-}"' EXIT
+# PENDING_RECORDS: in the separate layout, the entries a story run has written into the shared backlog checkout, kept
+# until the commit helper has run (its snapshot, then its completion entry). An interrupted run (Ctrl-C during the
+# grader or pnpm verify) removes them, so no other worktree reads an uncommitted `done`; a path already in the backlog's
+# HEAD (committed, only the push failed) is never removed. Once the commit helper has run, its messages say where each
+# entry stands: one it could not commit stays, named, until pnpm backlog:commit takes it or the next run of the story
+# removes it (story mode, before it writes). INT and TERM exit through the EXIT trap, which also removes the run's
+# grader and verify logs.
+PENDING_RECORDS=()
+audit_cleanup() {
+  local p
+  rm -f "${FRAG_TMP:-}" "${FRAG_TMP:+${FRAG_TMP%.tmp}.new.tmp}" "${ADOPT_TMP:-}" "${grader_log:-}" "${verify_log:-}" "${snap_body:-}"
+  for p in ${PENDING_RECORDS[@]+"${PENDING_RECORDS[@]}"}; do
+    backlog_in_head "$p" || rm -f "$p"
+  done
+}
+trap audit_cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+# backlog_in_head <path> — whether a record path is in the records' repository's HEAD (committed there).
+backlog_in_head() { git -C "$BT_BACKLOG_GIT" cat-file -e "HEAD:$(backlog_rel "$1")" 2>/dev/null; }
 new_fragment() {
   FRAG_ID="$1"
   FRAG_KIND="$2"
@@ -274,17 +312,61 @@ SEPARATE=""
 [ "$BT_BACKLOG_LAYOUT" = separate ] && SEPARATE=1
 # The product HEAD in full, for the rows that name it there.
 HEAD_FULL="$(git rev-parse HEAD)"
-# product_repo — `<owner>/<repo>` from the product checkout's origin (never hard-coded).
-product_repo() { git remote get-url origin 2>/dev/null | sed -E 's#^.*github\.com[:/]+##; s#\.git$##; s#/+$##'; }
+# product_repo — `<owner>/<repo>` from the product checkout's origin (never hard-coded), through the one URL
+# normaliser (backlog-dir.sh _bt_origin, its host dropped), so an SSH origin with a port reads as an HTTPS one does.
+product_repo() { _bt_origin . | sed 's#^[^/]*/##'; }
 # backlog_commit <message> <path>… — in the separate layout, commit and push the written entries to the backlog
 # repository (pnpm backlog:commit); in today's layout nothing, since they ship in the product commit with the code.
+# When it fails, each path says what state it was left in (commit.ts printed why): set aside (gone from the
+# checkout), committed but not pushed (in its HEAD), or not committed at all.
 backlog_commit() {
   [ -n "$SEPARATE" ] || return 0
-  local msg="$1"
+  local msg="$1" p
   shift
-  node scripts/backlog-vault/commit.ts --message "$msg" -- "$@" ||
-    { echo "audit: wrote $* but could not commit it to the backlog checkout (pnpm backlog:commit --message … -- $*)" >&2; return 1; }
+  node scripts/backlog-vault/commit.ts --message "$msg" -- "$@" && return 0
+  for p in "$@"; do
+    if [ ! -e "$p" ]; then
+      echo "audit: ${p} was set aside on a set-aside/ branch: bring it back as the message above says, or fix the cause and run audit.sh again" >&2
+    elif backlog_in_head "$p"; then
+      echo "audit: ${p} is committed in the backlog checkout but not pushed: commit.ts's message above says what blocks the push; once that is fixed," \
+        "pnpm backlog:commit pushes it (don't run audit.sh again, which would write a second entry)" >&2
+    else
+      if [ "$MODE" = story ] && [ "${LABEL:-}" = completion ]; then
+        # A completion run removes an earlier run's uncommitted snapshot and completion entry before it writes (COR-N3),
+        # so a rerun is safe; --reverify and --backfill entries are not removed, so for them a rerun writes a second.
+        echo "audit: wrote ${p} but could not commit it to the backlog checkout: pnpm backlog:commit --message … -- ${p}," \
+          "or run audit.sh story again, which removes it first" >&2
+      else
+        echo "audit: wrote ${p} but could not commit it to the backlog checkout: pnpm backlog:commit --message … -- ${p}" \
+          "(don't run audit.sh again, which would write a second entry)" >&2
+      fi
+    fi
+  done
+  return 1
 }
+# applied_in <sha> — the `Applied in` / `Change` row's value for answers and skip `--commit`. In the separate layout the
+# entry's Product commit is the HEAD it reads, so a product commit must be in HEAD (S293); a commit found only in the
+# backlog checkout (a records-only change, an audit.sh edit's commit) is named from there; one in neither is refused.
+applied_in() {
+  local c="$1"
+  if [ -z "$SEPARATE" ]; then
+    printf '`%s` — %s' "$(git rev-parse --short "$c")" "$(git log -1 --format=%s "$c")"
+    return 0
+  fi
+  if git rev-parse --verify --quiet "${c}^{commit}" >/dev/null; then
+    git merge-base --is-ancestor "$c" HEAD ||
+      { echo "audit: ${c} is not in this checkout's HEAD; run audit.sh from a checkout that has the change (its Product commit is the HEAD it reads)" >&2; return 2; }
+    printf '`%s` — %s' "$(git rev-parse --short "$c")" "$(git log -1 --format=%s "$c")"
+  elif git -C "$BT_BACKLOG_GIT" rev-parse --verify --quiet "${c}^{commit}" >/dev/null; then
+    printf '`%s` — %s' "$(git -C "$BT_BACKLOG_GIT" rev-parse --short "$c")" "$(git -C "$BT_BACKLOG_GIT" log -1 --format=%s "$c")"
+  else
+    echo "audit: ${c} is in neither the product checkout nor the backlog checkout (git fetch origin, or pnpm backlog:pull)" >&2
+    return 2
+  fi
+}
+# shown_path <path> — a record path as an entry names it: relative to the backlog checkout in the separate layout,
+# product-relative today, as before.
+shown_path() { if [ -n "$SEPARATE" ]; then printf '%s' "${1#"${BT_BACKLOG_ROOT}/"}"; else printf '%s' "$1"; fi; }
 # Writers refuse a backlog tool version other than origin/stage's (commit.ts guard; S293 AC 8).
 if [ -n "$SEPARATE" ] && [ "$MODE" != apply ]; then
   node scripts/backlog-vault/commit.ts guard || exit 2
@@ -396,7 +478,19 @@ if [ "$MODE" = "create" ] || [ "$MODE" = "edit" ] || [ "$MODE" = "migration" ]; 
   node "$RECORDS" fields "${flags[1]}" "$ID" >/dev/null || { echo "audit: ${ID}'s text has no parsable ### Backlog fields block" >&2; exit 2; }
   write_record "$MODE" "$ID" "${flags[@]}" || exit 2
   echo "audit ${ID}: recorded its ${MODE} in ${FRAG}"
-  backlog_commit "${ID}: ${MODE}" "$FRAG" || exit 2
+  if ! backlog_commit "${ID}: ${MODE}" "$FRAG"; then
+    # The adopted edit is recorded; its Applied comment is posted once the record is committed and pushed.
+    # Set aside (no longer in the checkout), the edit is redone by a rerun of the adopt, which posts its comment itself.
+    if [ -n "$ADOPT" ]; then
+      if [ ! -e "$FRAG" ]; then
+        echo "audit: once it is pushed, post its Applied comment: node scripts/backlog-vault/github.ts applied ${ID} ${FRAG}" \
+          "(a rerun of audit.sh edit --adopt posts it itself)" >&2
+      else
+        echo "audit: once it is pushed, post its Applied comment: node scripts/backlog-vault/github.ts applied ${ID} ${FRAG}" >&2
+      fi
+    fi
+    exit 2
+  fi
   if [ -n "$ADOPT" ]; then
     node scripts/backlog-vault/github.ts applied "$ID" "$FRAG" || {
       echo "audit: ${FRAG} is recorded, but its Applied comment wasn't posted: node scripts/backlog-vault/github.ts applied ${ID} ${FRAG}" >&2
@@ -408,7 +502,8 @@ fi
 
 # --- apply (S164) ------------------------------------------------------------------
 # Sends each recorded create and edit GitHub doesn't have yet (github.ts apply), on an up-to-date
-# stage: the records are applied only once their ledger pull request merged.
+# stage: the records are applied only once their ledger pull request merged. In the separate layout
+# (S293) on an up-to-date backlog checkout (its origin/main), whose records have no pull request.
 if [ "$MODE" = "apply" ]; then
   # The records sent are the ones in this tree, so they must be exactly what merged: no changed or
   # untracked fragment under the records folder (a change elsewhere sends nothing, so it doesn't block). Asked of the
@@ -436,9 +531,10 @@ fi
 # --- landed (S293) ---------------------------------------------------------------
 # Proof a story reached stage: its shipped commit (shipping_commit: the completion entry's `Shipped in`, or the
 # commit that added it in today's layout) is an ancestor of origin/stage in the product checkout, and the pull
-# request named is merged (github.ts merged-pr, REST through gh). The owner's done proof, 2026-12-02: "Yes, both
-# (Recommended)", a completion entry plus a landed entry naming the merged pull request. A landed entry is no
-# completion: it moves no review count, As of line or run summary (ledger.ts). A bug has no completion entry, so
+# request named is merged (github.ts merged-pr, REST through gh) with a merge commit that contains
+# it. The owner's done proof, 2026-12-02: "Yes, both (Recommended)", a completion entry plus a
+# landed entry naming the merged pull request. A landed entry is no completion: it moves no review
+# count, As of line or run summary (ledger.ts). A bug has no completion entry, so
 # `landed B<N>` is refused; its issue closes when its fix merges, as before.
 if [ "$MODE" = "landed" ]; then
   ID="${1:-}"
@@ -464,6 +560,11 @@ if [ "$MODE" = "landed" ]; then
   git merge-base --is-ancestor "$SHIP_FULL" "$STAGE_REF" 2>/dev/null ||
     { echo "audit: ${ID}'s shipped commit ${SHIP} is not on ${STAGE_REF}: it hasn't landed (merge its pull request first)" >&2; exit 1; }
   MERGE="$(node scripts/backlog-vault/github.ts merged-pr "$PR")" || exit 1
+  # The pull request named must be the one that carried it: its merge commit contains the shipped commit.
+  git cat-file -e "${MERGE}^{commit}" 2>/dev/null ||
+    { echo "audit: #${PR}'s merge commit ${MERGE} is not in this checkout (git fetch origin)" >&2; exit 2; }
+  git merge-base --is-ancestor "$SHIP_FULL" "$MERGE" ||
+    { echo "audit: #${PR}'s merge commit ${MERGE} doesn't contain ${ID}'s shipped commit ${SHIP}: name the pull request that merged it" >&2; exit 1; }
   new_fragment "$ID" landed || exit 2
   {
     echo "## ${TODAY} — ${ID} landed"
@@ -611,6 +712,16 @@ if [ "$MODE" = "story" ]; then
       # A story with no text record yet (its note is still its text, before the migration) has no
       # snapshot; once migrated, every story has one, and new graders require it (story_snapshot_status).
       # A chain with a fork or gap has no one text to ship: fix the records first (audit.sh edit refuses it too).
+      # In the separate layout an earlier run's entries that never reached the backlog's HEAD (one killed outright, past
+      # any trap, or one whose commit failed) are removed first, so this run's are the story's only ones.
+      if [ -n "$SEPARATE" ] && [ -d "$FRAGMENTS" ]; then
+        while IFS= read -r left; do
+          [ -n "$left" ] || continue
+          backlog_in_head "$left" && continue
+          rm -f "$left"
+          echo "audit ${ID}: removed ${left}, an earlier run's uncommitted entry"
+        done < <(find "$FRAGMENTS" -type f \( -name "*-${ID}-snapshot.md" -o -name "*-${ID}-completed.md" \) 2>/dev/null)
+      fi
       problems="$(node "$RECORDS" newest "$ID" --field problems 2>/dev/null || true)"
       if [ -n "$problems" ]; then
         echo "audit: ${ID}'s text records are inconsistent; fix them first:" >&2
@@ -626,13 +737,15 @@ if [ "$MODE" = "story" ]; then
         node "$RECORDS" render snapshot "$ID" --stamp "$STAMP" --date "$TODAY" --head "${HEAD_SHA} (tree ${TREE})" "${snap_flags[@]}" >"$FRAG_TMP" || exit 2
         finish_fragment || exit 2
         SNAPSHOT="$FRAG"
+        [ -n "$SEPARATE" ] && PENDING_RECORDS+=("$SNAPSHOT")
       else
         echo "audit ${ID}: no text record, so no snapshot (its grader reads its note)"
       fi
       rm -f "$snap_body"
     fi
     echo "audit ${ID}: running ${GRADER}…"
-    "$GRADER" >"$grader_log" 2>&1
+    # Without the resolver's answers in its environment (backlog_grader_env): its tests' fixtures copy it.
+    backlog_grader_env "$GRADER" >"$grader_log" 2>&1
     grader_exit=$?
   fi
 
@@ -715,13 +828,11 @@ if [ "$MODE" = "story" ]; then
     echo "| Grader | \`${GRADER}\` — exit \`${grader_exit}\` |"
     if [ -n "${SNAPSHOT:-}" ]; then
       # Named as the backlog checkout names it in the separate layout; the product-relative path today, as before.
-      shown="$SNAPSHOT"
-      [ -n "$SEPARATE" ] && shown="${SNAPSHOT#"${BT_BACKLOG_ROOT}/"}"
-      echo "| Snapshot | \`${shown}\` — SHA-256 \`$(shasum -a 256 "$SNAPSHOT" | cut -d' ' -f1)\` |"
+      echo "| Snapshot | \`$(shown_path "$SNAPSHOT")\` — SHA-256 \`$(shasum -a 256 "$SNAPSHOT" | cut -d' ' -f1)\` |"
     elif [ "$LABEL" = "reverify" ]; then
       snap="$(find "$FRAGMENTS" -type f -name "*-${ID}-snapshot.md" 2>/dev/null | awk -F/ '{ print $NF "\t" $0 }' | LC_ALL=C sort | tail -1 | cut -f2)"
       if [ -n "$snap" ]; then
-        echo "| Snapshot | \`${snap}\` — SHA-256 \`$(shasum -a 256 "$snap" | cut -d' ' -f1)\` (the text and status its grader read) |"
+        echo "| Snapshot | \`$(shown_path "$snap")\` — SHA-256 \`$(shasum -a 256 "$snap" | cut -d' ' -f1)\` (the text and status its grader read) |"
       else
         echo "| Snapshot | none — shipped before S164, so its grader read its note at the shipping commit |"
       fi
@@ -770,9 +881,30 @@ if [ "$MODE" = "story" ]; then
     fi
   } >"$FRAG_TMP"
   finish_fragment || exit 2
+  [ -n "$SEPARATE" ] && PENDING_RECORDS+=("$FRAG")
 
   rm -f "$grader_log" "$verify_log"
-  backlog_commit "${ID}: ${LABEL} entry" ${SNAPSHOT:+"$SNAPSHOT"} "$FRAG" || exit 2
+  # In the separate layout a failed completion or backfill run commits nothing: a committed entry would count as done
+  # (and give story_tip a shipped commit) for every worktree at once. Its entry moves out of the backlog checkout, kept
+  # for reading; today's layout leaves it in the tree, as before. A failed --reverify is a real record and is committed.
+  run_failed=""
+  { [ "$grader_exit" -ne 0 ] || { [ "$verify_exit" != "skipped" ] && [ "$verify_exit" -ne 0 ]; }; } && run_failed=1
+  if [ -n "$SEPARATE" ] && [ -n "$run_failed" ] && [ "$LABEL" != reverify ]; then
+    kept="${TMPDIR:-/tmp}/audit-${ID}-failed-${STAMP//[-:]/}.md"
+    mv "$FRAG" "$kept" || exit 2
+    PENDING_RECORDS=()
+    FRAG="$kept"
+    echo "audit ${ID}: the run failed, so nothing was committed to the backlog; its entry is kept at ${FRAG}"
+    LEDGER_LINE="not committed (the run failed); entry kept at ${FRAG}"
+  else
+    # Once the commit helper has run, its messages say where each entry stands (committed, set aside, or not), so
+    # the cleanup leaves them be.
+    backlog_commit "${ID}: ${LABEL} entry" ${SNAPSHOT:+"$SNAPSHOT"} "$FRAG"
+    committed=$?
+    PENDING_RECORDS=()
+    [ "$committed" -eq 0 ] || exit 2
+    LEDGER_LINE="$FRAG"
+  fi
 
   echo
   echo "audit ${ID}: wrote ${FRAG}"
@@ -782,7 +914,7 @@ if [ "$MODE" = "story" ]; then
   if [ -n "$check_lines" ]; then
     echo "$check_lines" | sed 's/^/  /'
   fi
-  echo "Ledger: ${FRAG}"
+  echo "Ledger: ${LEDGER_LINE}"
   echo "---"
 
   if [ "$grader_exit" -ne 0 ]; then exit 1; fi
@@ -805,7 +937,7 @@ if [ "$MODE" = "answers" ]; then
     case "$1" in
       --review) REVIEW_DATE="${2:-}"; shift 2 || usage ;;
       --answers) ANSWERS="$(read_arg "${2:-}")"; shift 2 || usage ;;
-      --commit) APPLIED_IN="\`$(git rev-parse --short "${2:-}")\` — $(git log -1 --format=%s "${2:-}")"; shift 2 || usage ;;
+      --commit) [ -n "${2:-}" ] || usage; APPLIED_IN="$(applied_in "$2")" || exit 2; shift 2 ;;
       *) echo "audit: unknown option $1" >&2; usage ;;
     esac
   done
@@ -901,7 +1033,7 @@ if [ "$MODE" = "skip" ]; then
   while [ $# -gt 0 ]; do
     case "$1" in
       --answers) ANSWERS="$(read_arg "${2:-}")"; shift 2 || usage ;;
-      --commit) APPLIED_IN="\`$(git rev-parse --short "${2:-}")\` — $(git log -1 --format=%s "${2:-}")"; shift 2 || usage ;;
+      --commit) [ -n "${2:-}" ] || usage; APPLIED_IN="$(applied_in "$2")" || exit 2; shift 2 ;;
       *) echo "audit: unknown option $1" >&2; usage ;;
     esac
   done

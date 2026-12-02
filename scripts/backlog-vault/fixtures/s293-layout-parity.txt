@@ -1,8 +1,8 @@
-# S293 AC 3's recorded run (2026-12-02), in the product checkout's worktree after the product code was in the tree
-# pnpm backlog:sync: incremental, 3 issue(s) listed, 465 cached
+# S293 AC 3's recorded run (2026-12-02, fix round 4), in the product checkout's worktree with the final tools of the fix round
+# pnpm backlog:sync: incremental, 0 issue(s) listed, 465 cached
 # node scripts/backlog-vault/layout-parity.ts --base c1cf4f022dca8325c8d4f0fb35052626502ac35a
-layout-parity: base worktree: linked 8 node_modules folder(s) (the lockfiles match)
-layout-parity: changed worktree: linked 8 node_modules folder(s) (the lockfiles match)
+layout-parity: base worktree: linked 10 node_modules folder(s) (the lockfiles match)
+layout-parity: changed worktree: linked 10 node_modules folder(s) (the lockfiles match)
 layout-parity: 94 stories whose snapshot records done
 same	story_tip S5
 same	story_snapshot_file S5
@@ -487,7 +487,7 @@ same	story_own_diff (fixture branch)
 same	story_own_diff (patch) (fixture branch)
 layout-parity: 481 of 481 answers identical
 exit 0
-# reverify_at "$(shipping_commit docs/v3/AUDIT.md S267)" scripts/verify-S267.sh <log>; the same for S100 (no ledger entry, no pnpm verify)
+# reverify_at "$(shipping_commit docs/v3/AUDIT.md S267)" scripts/verify-S267.sh <log>; the same for S100 (no ledger entry, no pnpm verify); fix round 4's final tools
 == S267 at 440d857d
 S267 exit 0
 --- verify-S267: 10/10 checks passed ---
