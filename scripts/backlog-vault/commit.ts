@@ -128,6 +128,12 @@ function unpushedCount(dir: string, env: Record<string, string | undefined>): nu
 	return r.status === 0 ? Number(r.stdout) : Number(git(dir, env, ["rev-list", "--count", "HEAD"]).stdout || 0);
 }
 
+/** How many entries the checkout's stash holds (`git stash list` with a fixed format, one line each). */
+function stashCount(dir: string, env: Record<string, string | undefined>): number
+{
+	return git(dir, env, ["stash", "list", "--format=%H"]).stdout.split("\n").filter(Boolean).length;
+}
+
 /** Whether a failed fetch or push couldn't reach origin at all (as opposed to being refused by it). */
 function unreachable(r: GitResult): boolean
 {
@@ -261,6 +267,7 @@ function pushWithRetries(dir: string, productRoot: string, ledger: string, env: 
 	{
 		// This call's commit is always the newest local one: the tip before each rebase, whatever sha the last one gave it.
 		const tip = git(dir, env, ["rev-parse", "HEAD"]).stdout;
+		const stashesBefore = stashCount(dir, env);
 		const pull = git(dir, env, ["pull", "--rebase", "--autostash", "--quiet", "origin", "main"]);
 		if (pull.status !== 0)
 		{
@@ -295,7 +302,12 @@ function pushWithRetries(dir: string, productRoot: string, ledger: string, env: 
 				+ `git -C ${dir} branch set-aside/${short} ${stopped} && git -C ${dir} rebase --onto ${stopped}^ ${stopped}, redo its edit on the fresh file, then run pnpm backlog:commit, `
 				+ "which pushes what waits");
 		}
-		if (/autostash resulted in conflicts/i.test(`${pull.stdout}\n${pull.stderr}`))
+		// Whether the autostash could not be put back is read from the checkout's state, never from git's message,
+		// whose wording changed between versions (2.43: "Applying autostash resulted in conflicts."; 2.56: "Your local
+		// changes are stashed, however applying them resulted in conflicts."): after a pull that succeeded, an unmerged
+		// file can only be the autostash's, and a stash entry git kept is the autostash it couldn't drop.
+		const unmergedAfterPull = git(dir, env, ["diff", "--name-only", "--diff-filter=U"]).stdout.split("\n").filter(Boolean);
+		if (unmergedAfterPull.length > 0 || stashCount(dir, env) > stashesBefore)
 		{
 			// The stash's edits conflicted with what came in: git left files unmerged (with markers every reader would read,
 			// or, for a file the other side deleted, not in HEAD at all) and the stash's other edits applied and staged.
