@@ -356,10 +356,10 @@ describe("deploy.yml build inputs (S146 AC 3)", () =>
 		const check = stepIndex(list, /id: inputs\n/);
 		const cover = stepIndex(list, /build-inputs\.ts cover /);
 		const store = stepIndex(list, /actions\/upload-artifact@v4/);
-		// B894's no-change deployment sits between the cover and its store (scripts/laws/staging-deployment.test.ts pins it).
+		// B894's no-change deployment comes after the cover's store, as the last step (scripts/laws/staging-deployment.test.ts pins it).
 		const recorded = stepIndex(list, /repos\/\$GITHUB_REPOSITORY\/deployments/);
 		expect(list[node]).not.toMatch(/cache: pnpm/);
-		const order = [node < fetch, fetch < served, served < release, release < check, check < cover, cover === recorded - 1, recorded === store - 1, store === list.length - 1];
+		const order = [node < fetch, fetch < served, served < release, release < check, check < cover, cover === store - 1, store === recorded - 1, recorded === list.length - 1];
 		expect(order).toEqual(order.map(() => true));
 		expect(list[release]).toMatch(/\n {14}if: steps\.served\.outputs\.deploy == 'true'\n/);
 		expect(list[check]).toMatch(/\n {14}if: steps\.served\.outputs\.deploy == 'true'\n/);

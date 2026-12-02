@@ -149,10 +149,11 @@
 		// outside scripts/ to check a property of the product tree. Each file outside the unit they read is
 		// named here, so a change to one reruns them and any other change replays them: every unit's manifest
 		// by name (law L16) and the root's, the workspace list; the units' Vitest configs test-load.test.ts
-		// imports; the workflows (laws P11, L12, ci-law, release-order, build-label-workflow); the docs under
-		// docs/v3/ and changelog.d/ (the laws registry, the ADR's settings, the backlog notes, the ledger and
-		// its frozen AUDIT.md, which check-at-commit, merge-safety, worktree-for and product-tree.test.ts read
-		// or archive); the skills, agents and CLAUDE.md (law L18, the pnpm commands the rules name); all of
+		// imports; the workflows (laws P11, L12, ci-law, release-order, build-label-workflow,
+		// staging-deployment); the docs under docs/v3/ and changelog.d/ (the laws registry, the ADR's
+		// settings, the backlog notes, the ledger and its frozen AUDIT.md, which check-at-commit, merge-safety,
+		// worktree-for and product-tree.test.ts read or archive); the skills, agents and CLAUDE.md (law L18, the
+		// pnpm commands the rules name); all of
 		// scripts/, since the pnpm-commands test lists it and reads each shell script there but the graders
 		// (one, the graders' runner, can't be named here: law L12), so only the whole folder puts a script
 		// added later in the hash (it also holds verify.sh's task list, audit.sh and lib/ for merge-safety,

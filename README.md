@@ -270,14 +270,19 @@ automatically 2. Mirror"):
   repository's own Deploy runs stored it (`build-inputs.ts trust`: for staging a push or manual run of a
   commit on `stage`, for a preview that pull request's own runs), so no other workflow or fork's artifact
   of the same name can stop a deploy. The skip is decided in the `staging-inputs` job, which names no
-  environment, so a skipped run never starts the `staging` job; instead it records a deployment of the
-  skipped commit in GitHub's `staging` environment saying "no build changes since <the commit staging
-  serves>" (#894), so the deployments page always shows the latest code push. It stores the record
-  again with `covers` naming the skipped commit, so an older run still queued sees staging standing for
-  that newer commit (`build-inputs.ts stands`) and doesn't deploy over it. Only when runs race does the
-  `staging` job start and then deploy nothing: it repeats the served-commit check, and decides itself
-  when `staging-inputs` was cancelled. To deploy staging whatever the record says (a rotated secret or
-  variable changes no file), run **Deploy** by hand on `stage` from Actions with **force** checked; it
+  environment; the `staging` job starts only when `staging-inputs` says deploy or was cancelled. A skip
+  stores the record again with `covers` naming the skipped commit, so an older run still queued sees
+  staging standing for that newer commit (`build-inputs.ts stands`) and doesn't deploy over it, then
+  records a deployment of the skipped commit in GitHub's `staging` environment saying "no build changes
+  since <the commit staging serves>" (#894). So the deployments page shows the newest code push whose
+  `verify` passed, not only the newest deploy: a docs-only push, or one whose `verify` fails or times
+  out, records nothing, and neither does a run whose `staging-inputs` job fails at any step (its record
+  call included: the run fails with the `covers` record already stored, a re-run skips and adds no
+  record, and the next code push records its own or deploys).
+  Only when runs race does the `staging` job start and then deploy nothing: it repeats the served-commit
+  check, and decides itself when `staging-inputs` was cancelled; that run shows in the `staging`
+  environment as a plain deployment, possibly of an older commit (#898). To deploy staging whatever the
+  record says (a rotated secret or variable changes no file), run **Deploy** by hand on `stage` from Actions with **force** checked; it
   redeploys the commit staging stands for, never an older one. Production always deploys.
   The branch is created schema-only from production the first time (production's tables, none of its
   rows) and filled only by `pnpm db:migrate`, so it never holds a fan's data. Copying production's

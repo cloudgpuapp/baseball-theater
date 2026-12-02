@@ -1,10 +1,14 @@
 /**
- * B894 (#894): a push to `stage` whose build inputs are unchanged since staging's last deploy still
- * records a deployment to GitHub's `staging` environment, so the deployments page always shows the
- * latest `stage` commit (owner, 2026-12-02, asked how the deploy should show each push to `stage`:
- * "Record 'no changes' too (Recommended)"; "When a push changes nothing the app is built from, the
- * staging job still records a deployment saying 'no build changes since <commit>'"). Before it, the
- * skip left no trace there, so a day of docs and design merges looked like staging had stopped deploying.
+ * B894 (#894): a code push to `stage` whose verify passes and whose build inputs are unchanged since
+ * staging's last deploy still records a deployment to GitHub's `staging` environment, so the deployments
+ * page shows the newest code push to `stage` whose verify passed, not only the newest deploy (owner,
+ * 2026-12-02, asked how the deploy should show each push to `stage`, chose "Record 'no changes' too
+ * (Recommended)", the option that records a deployment saying "no build changes since <commit>" when a
+ * push changes nothing the app is built from). A docs-only push (owner, 2026-12-02: "Code pushes only
+ * (Recommended)"), or one whose verify fails or times out, records nothing; neither does a run whose
+ * `staging-inputs` job fails at any step (its record call included), and when runs race the `staging`
+ * job's own environment records them instead (#898). Before it, the skip left no trace there, so a day of
+ * docs and design merges looked like staging had stopped deploying.
  *
  * These tests read `.github/workflows/deploy.yml` and run the recording step's own script against a
  * stand-in `gh`, so the request bodies GitHub would get are checked, not just the step's text. The
@@ -13,7 +17,7 @@
  */
 import { spawnSync } from "node:child_process";
 import {
-	chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync,
+	chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -40,7 +44,8 @@ interface Step
 interface Job
 {
 	if?: string;
-	environment?: unknown;
+	environment?: string | { name?: string;
+		url?: string; };
 	permissions?: Record<string, string>;
 	steps?: Step[];
 }
@@ -74,8 +79,14 @@ interface Call
 	body: unknown;
 }
 
-/** Runs the record step's script with a stand-in `gh` that answers the create call with id 4242, returning the calls it got. */
-function runRecord(step: Step, served: string, sha: string): { status: number | null;
+/**
+ * Runs the record step's script with a stand-in `gh` that behaves like gh where the step relies on it:
+ * it reads a request body from stdin only after `--input -` (real gh otherwise sends none), answers with
+ * the whole JSON object unless `--jq` picks from it (the create call's answer has id 4242), and fails with
+ * an HTTP 500 on the call numbered `fail` (0 the create, 1 the status). Returns the calls it got.
+ */
+function runRecord(step: Step, served: string, sha: string, fail?: number): { status: number | null;
+	stdout: string;
 	stderr: string;
 	calls: Call[]; }
 {
@@ -87,10 +98,23 @@ function runRecord(step: Step, served: string, sha: string): { status: number | 
 	mkdirSync(log);
 	writeFileSync(join(bin, "gh"), [
 		"#!/bin/bash",
-		"n=$(ls \"$GH_LOG\" | wc -l)",
+		"set -u",
+		// Arithmetic expansion drops the spaces some `wc -l` (macOS's) pad the count with.
+		"n=$(( $(find \"$GH_LOG\" -name '*.args' | wc -l) ))",
 		"printf '%s\\n' \"$@\" >\"$GH_LOG/$n.args\"",
-		"cat >\"$GH_LOG/$n.body\"",
-		"case \"$*\" in *\"/deployments/\"*) ;; *\"/deployments \"*) echo 4242 ;; esac",
+		"input='' filter='' prev=''",
+		"for arg in \"$@\"; do",
+		"\tif [ \"$prev\" = --input ]; then input=\"$arg\"; fi",
+		"\tif [ \"$prev\" = --jq ]; then filter=\"$arg\"; fi",
+		"\tprev=\"$arg\"",
+		"done",
+		"if [ \"$input\" = - ]; then cat >\"$GH_LOG/$n.body\"; fi",
+		"if [ \"$n\" = \"${GH_FAIL:-}\" ]; then echo 'HTTP 500: Server Error' >&2; exit 1; fi",
+		"case \"$*\" in",
+		"\t*/statuses*) answer='{\"id\":1,\"state\":\"success\"}' ;;",
+		"\t*) answer='{\"id\":4242,\"url\":\"https://api.github.com/repos/owner/repo/deployments/4242\"}' ;;",
+		"esac",
+		"if [ -n \"$filter\" ]; then printf '%s' \"$answer\" | jq -r \"$filter\"; else printf '%s\\n' \"$answer\"; fi",
 		"",
 	].join("\n"));
 	chmodSync(join(bin, "gh"), 0o755);
@@ -106,18 +130,21 @@ function runRecord(step: Step, served: string, sha: string): { status: number | 
 			GITHUB_REPOSITORY: "owner/repo",
 			GITHUB_SERVER_URL: "https://github.com",
 			GITHUB_RUN_ID: "77",
+			GH_FAIL: fail === undefined ? "" : String(fail),
 		},
 	});
 	const calls = readdirSync(log).filter((name) => name.endsWith(".args")).sort().map((name) =>
 	{
-		const n = name.slice(0, -".args".length);
+		const body = join(log, `${name.slice(0, -".args".length)}.body`);
 		return {
 			args: readFileSync(join(log, name), "utf8").trimEnd().split("\n"),
-			body: JSON.parse(readFileSync(join(log, `${n}.body`), "utf8") || "null") as unknown,
+			// No body file: the call sent no body (no `--input -`).
+			body: existsSync(body) ? JSON.parse(readFileSync(body, "utf8") || "null") as unknown : null,
 		};
 	});
 	return {
 		status: result.status,
+		stdout: result.stdout,
 		stderr: result.stderr,
 		calls,
 	};
@@ -125,7 +152,7 @@ function runRecord(step: Step, served: string, sha: string): { status: number | 
 
 describe("deploy.yml records a staging deployment when a push has no build changes (#894)", () =>
 {
-	it("staging-inputs records one, only on the unchanged path, between writing the covers record and storing it (#894)", () =>
+	it("staging-inputs records one, only on the unchanged path, after storing the covers record, as the job's last step (#894)", () =>
 	{
 		const step = recordStep();
 		expect(step, "a staging-inputs step that records a deployment to the staging environment").toBeDefined();
@@ -133,15 +160,16 @@ describe("deploy.yml records a staging deployment when a push has no build chang
 		// records that one), and never when staging already stands for a newer commit (an older run landing
 		// late would make an older commit look newest).
 		expect(step?.if).toBe(UNCHANGED);
-		// Before the covers record is stored, so a failed record fails the run with nothing stored and a
-		// re-run records both; once stored, a re-run finds staging standing for this commit and skips.
+		// After the covers record is stored, so a failed record still leaves it: an older run queued behind
+		// finds staging standing for this commit and never deploys over it (a re-run finds the same, skips
+		// this step and adds no record). A failed store skips this step, and a re-run does both once.
 		const cover = decideSteps.findIndex((s) => /build-inputs\.ts cover /.test(s.run ?? ""));
 		const store = decideSteps.findIndex((s) => /actions\/upload-artifact@v4/.test(s.uses ?? ""));
 		expect(cover).toBeGreaterThan(-1);
-		expect(decideSteps.indexOf(step!)).toBe(cover + 1);
-		expect(store).toBe(cover + 2);
-		expect(store).toBe(decideSteps.length - 1);
-		// The token only on this step, the served commit from the served check, a failure failing the job.
+		expect(store).toBe(cover + 1);
+		expect(decideSteps.indexOf(step!)).toBe(store + 1);
+		expect(decideSteps.indexOf(step!)).toBe(decideSteps.length - 1);
+		// This step's env is exactly the token and the served commit from the served check; a failure fails the job.
 		expect(step?.env).toEqual({
 			GH_TOKEN: "${{ github.token }}",
 			SERVED: "${{ steps.served.outputs.served }}",
@@ -168,17 +196,24 @@ describe("deploy.yml records a staging deployment when a push has no build chang
 			status, stderr, calls,
 		} = runRecord(step!, served, sha);
 		expect(status, stderr).toBe(0);
-		expect(calls.map((call) => call.args.slice(0, 4))).toEqual([
-			["api", "-X", "POST", "repos/owner/repo/deployments"],
-			["api", "-X", "POST", "repos/owner/repo/deployments/4242/statuses"],
+		// Every argument: each body goes on stdin (`--input -`), and the status goes to the id the create returned.
+		expect(calls.map((call) => call.args)).toEqual([
+			["api", "-X", "POST", "repos/owner/repo/deployments", "--input", "-", "--jq", ".id"],
+			["api", "-X", "POST", "repos/owner/repo/deployments/4242/statuses", "--input", "-"],
 		]);
+		// The environment and address the staging job deploys to.
+		const environment = jobs.staging?.environment;
+		const name = typeof environment === "string" ? environment : environment?.name;
+		const url = typeof environment === "string" ? undefined : environment?.url;
+		expect(name).toBeDefined();
+		expect(url).toBeDefined();
 		const description = `no build changes since ${served}`;
 		// This run's commit, so the page shows the latest stage commit; the served commit in the
 		// description and the payload, so a reader of the newest deployment still learns what is served.
 		// No required contexts: this run's own checks are still going, and GitHub would refuse it.
 		expect(calls[0]?.body).toEqual({
 			ref: sha,
-			environment: "staging",
+			environment: name,
 			description,
 			auto_merge: false,
 			required_contexts: [],
@@ -191,17 +226,23 @@ describe("deploy.yml records a staging deployment when a push has no build chang
 		// Staging's address; the deploy that built what staging serves stays active.
 		expect(calls[1]?.body).toEqual({
 			state: "success",
-			environment_url: "https://stage.baseball.theater",
+			environment_url: url,
 			log_url: "https://github.com/owner/repo/actions/runs/77",
 			description,
 			auto_inactive: false,
 		});
 	});
 
-	it("the staging job still runs only to deploy, so the unchanged path deploys nothing and records once (#894)", () =>
+	it("a failed GitHub call fails the step, and a failed create makes no status call (#894)", () =>
 	{
-		const staging = jobs.staging ?? {};
-		expect(staging.if).toContain("((needs.staging-inputs.result == 'success' && needs.staging-inputs.outputs.deploy == 'true') || needs.staging-inputs.result == 'cancelled')");
-		expect(decideSteps.some((step) => /wrangler deploy|pnpm install/.test(step.run ?? ""))).toBe(false);
+		const step = recordStep();
+		expect(step, "a staging-inputs step that records a deployment to the staging environment").toBeDefined();
+		const created = runRecord(step!, "a".repeat(40), "b".repeat(40), 0);
+		expect(created.status, created.stdout).not.toBe(0);
+		expect(created.calls).toHaveLength(1);
+		const statused = runRecord(step!, "a".repeat(40), "b".repeat(40), 1);
+		expect(statused.status, statused.stdout).not.toBe(0);
+		expect(statused.calls).toHaveLength(2);
+		expect(statused.stdout).not.toContain("recorded staging deployment");
 	});
 });
