@@ -270,7 +270,9 @@ automatically 2. Mirror"):
   repository's own Deploy runs stored it (`build-inputs.ts trust`: for staging a push or manual run of a
   commit on `stage`, for a preview that pull request's own runs), so no other workflow or fork's artifact
   of the same name can stop a deploy. The skip is decided in the `staging-inputs` job, which names no
-  environment, so a skipped run doesn't appear in GitHub's `staging` environment; it stores the record
+  environment, so a skipped run never starts the `staging` job; instead it records a deployment of the
+  skipped commit in GitHub's `staging` environment saying "no build changes since <the commit staging
+  serves>" (#894), so the deployments page always shows the latest code push. It stores the record
   again with `covers` naming the skipped commit, so an older run still queued sees staging standing for
   that newer commit (`build-inputs.ts stands`) and doesn't deploy over it. Only when runs race does the
   `staging` job start and then deploy nothing: it repeats the served-commit check, and decides itself
