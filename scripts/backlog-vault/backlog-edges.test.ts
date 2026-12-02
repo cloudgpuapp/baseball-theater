@@ -306,7 +306,7 @@ describe("C2: the commit helper never leaves a commit in the shared checkout's w
 	 * runs `around` with the real git's path in $REAL: "before" stands in for a git that keeps its autostash with no
 	 * unmerged file, "after" for another process pushing to the shared stash while the pull ran.
 	 */
-	function gitShim(l: Layout, when: "before" | "after", around: string): Record<string, string>
+	function gitShim(l: Layout, when: "before" | "after", around: string, after = ""): Record<string, string>
 	{
 		const real = spawnSync("bash", ["-c", "command -v git"], {
 			encoding: "utf8",
@@ -317,6 +317,7 @@ REAL=${JSON.stringify(real)}
 case " $* " in
   *" pull "*)
     ${when === "before" ? `{ ${around}; } >/dev/null 2>&1; "$REAL" "$@"; rc=$?` : `"$REAL" "$@"; rc=$?; [ $rc -eq 0 ] && { ${around}; } >/dev/null 2>&1`}
+    ${after === "" ? "" : `[ $rc -eq 0 ] && { ${after}; } >/dev/null 2>&1`}
     exit $rc ;;
 esac
 exec "$REAL" "$@"
@@ -393,17 +394,39 @@ exec "$REAL" "$@"
 		expect(gitIn(l.backlog!, "stash", "list", "--format=%s")).toContain("foreign");
 	});
 
-	it("review of db981238: an autostash git kept with no unmerged file is still restored, and named", () =>
+	it("an autostash kept with no unmerged file is only warned about, naming its entry: nothing is reset", () =>
 	{
 		const l = one(separateLayout());
 		handEditsAndUpstream(l);
-		// A git that keeps the autostash back without leaving an unmerged file: stashed at the tip, never popped.
-		const shim = gitShim(l, "before", "\"$REAL\" -c core.hooksPath=/dev/null stash push -q -m kept-autostash");
+		// A git that keeps the autostash back without leaving an unmerged file (stashed at the tip, never popped), with
+		// part of it in the working tree afterwards: a staged file a reset would drop.
+		const PARTIAL = "frame/05 Partial.md";
+		const shim = gitShim(l, "before", "\"$REAL\" -c core.hooksPath=/dev/null stash push -q -m kept-autostash",
+			`printf 'partly back\\n' > ${JSON.stringify(PARTIAL)} && "$REAL" -c core.hooksPath=/dev/null add -- ${JSON.stringify(PARTIAL)}`);
 		const { r, warned } = commitWarned(l, shim);
 		expect(r.pushed).toBe(true);
-		expect(warned.join("\n")).toContain("the edits are now only in its stash, stash@{0}");
-		expect(readFileSync(join(l.backlog!, FRAME), "utf8")).not.toContain("Edited by hand.");
+		expect(warned.join("\n")).toContain("they are safe in its stash, stash@{0}");
+		expect(warned.join("\n")).toContain("the working tree may hold part of them; nothing was reset");
+		expect(readFileSync(join(l.backlog!, PARTIAL), "utf8")).toContain("partly back");
+		expect(gitIn(l.backlog!, "diff", "--cached", "--name-only")).toContain(PARTIAL);
 		expect(gitIn(l.backlog!, "stash", "show", "--name-only", "stash@{0}").split("\n").sort()).toEqual([FRAME, STAGED].sort());
+	});
+
+	it("a pull that rebases nothing, then another process's stash push after a clean pop: nothing is reset", () =>
+	{
+		const l = one(separateLayout());
+		// No upstream change: the pull rebases nothing, so HEAD stays at the tip the foreign stash is made on.
+		writeIn(l.backlog!, OTHER, "## Other\n\nCommitted.\n");
+		commit(l, [OTHER]);
+		writeIn(l.backlog!, FRAME, "## Current baseline\n\nEdited by hand.\n");
+		writeIn(l.backlog!, STAGED, "## New\n\nStaged by hand.\n");
+		gitIn(l.backlog!, "add", STAGED);
+		const shim = gitShim(l, "after", `printf 'foreign\\n' >> ${JSON.stringify(OTHER)} && "$REAL" -c core.hooksPath=/dev/null stash push -q -m foreign -- ${JSON.stringify(OTHER)}`);
+		const { r, warned } = commitWarned(l, shim);
+		expect(r.pushed).toBe(true);
+		editsSurvive(l);
+		expect(warned.join("\n")).not.toContain("are now only in");
+		expect(gitIn(l.backlog!, "stash", "list", "--format=%s")).toContain("foreign");
 	});
 
 	it("COR-N2: a commit that can't be put back after the check fails without it too stays on its branch", () =>

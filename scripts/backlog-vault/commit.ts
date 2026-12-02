@@ -309,25 +309,27 @@ function pushWithRetries(dir: string, productRoot: string, ledger: string, env: 
 		}
 		// Whether the autostash could not be put back is read from the checkout's state, never from git's message, whose
 		// wording changed between versions (2.43: "Applying autostash resulted in conflicts."; 2.56: "Your local changes
-		// are stashed, however applying them resulted in conflicts."). Assumed: after a pull that succeeded, an unmerged
-		// file can only be the autostash's (git refuses to pull over unmerged files); and the autostash is the stash entry
-		// made at this attempt's tip, so it is the one kept only when refs/stash moved during the pull and the newest
-		// entry's first parent is that tip. The stash is shared by every process using this checkout, so a count would
-		// take another process's `git stash push` for a kept autostash, and the restore below would then drop that
-		// process's staged files.
+		// are stashed, however applying them resulted in conflicts."). The stash is shared by every process using this
+		// checkout, so it decides nothing destructive:
+		// - unmerged files after a pull that succeeded can only be the autostash's (git refuses to pull over unmerged
+		//   files), so they, and only they, lead to the reset below;
+		// - a stash entry made during the pull whose first parent is this attempt's tip looks like a kept autostash, but
+		//   on a pull that rebased nothing another process's `git stash push` looks the same, so it only warns, naming
+		//   the entry; nothing is reset.
 		const unmergedAfterPull = git(dir, env, ["diff", "--name-only", "--diff-filter=U"]).stdout.split("\n").filter(Boolean);
 		const stashAfter = git(dir, env, ["rev-parse", "--verify", "--quiet", "refs/stash"]).stdout;
 		const autostashKept = stashAfter !== "" && stashAfter !== stashBefore && git(dir, env, ["rev-parse", "--verify", "--quiet", "refs/stash^1"]).stdout === tip;
-		if (unmergedAfterPull.length > 0 || autostashKept)
+		const entry = unmergedAfterPull.length > 0 || autostashKept ? autostashEntry(dir, env, tip) : undefined;
+		const stashed = entry === undefined ? [] : git(dir, env, ["stash", "show", "--name-only", entry]).stdout.split("\n").filter(Boolean);
+		const where = entry === undefined ? `its stash (git -C ${dir} stash list)` : `its stash, ${entry} (git -C ${dir} stash show -p ${entry})`;
+		const files = stashed.length > 0 ? ` (${stashed.join(", ")})` : "";
+		if (unmergedAfterPull.length > 0)
 		{
-			// The stash's edits conflicted with what came in (or git kept them back): git left files unmerged (with markers
-			// every reader would read, or, for a file the other side deleted, not in HEAD at all) and the stash's other
-			// edits applied and staged. `reset --merge` puts every file back to HEAD, so the autostash, which git keeps, is
-			// the only copy of those edits. Assumed safe here: the autostash had just taken every dirty tracked change at
-			// this attempt's tip, and writers only add new files, which stay untracked; what is staged or unmerged now
-			// came from the autostash.
-			const entry = autostashEntry(dir, env, tip);
-			const stashed = entry === undefined ? [] : git(dir, env, ["stash", "show", "--name-only", entry]).stdout.split("\n").filter(Boolean);
+			// The stash's edits conflicted with what came in: git left files unmerged (with markers every reader would read,
+			// or, for a file the other side deleted, not in HEAD at all) and the stash's other edits applied and staged.
+			// `reset --merge` puts every file back to HEAD, so the autostash, which git keeps, is the only copy of those
+			// edits. Assumed safe here: an unmerged file proves the autostash was applied over this tree, and it had just
+			// taken every dirty tracked change; writers only add new files, which stay untracked.
 			const reset = git(dir, env, ["reset", "--quiet", "--merge"]);
 			if (reset.status !== 0)
 			{
@@ -336,9 +338,14 @@ function pushWithRetries(dir: string, productRoot: string, ledger: string, env: 
 					+ `resolve them (git -C ${dir} reset --merge), the edits being in git -C ${dir} stash list, then run pnpm backlog:commit, which pushes the commit waiting`);
 			}
 			// Printed at once (not with the outcome's messages, so it is said once), since the call may still fail later.
-			const where = entry === undefined ? `its stash (git -C ${dir} stash list)` : `its stash, ${entry} (git -C ${dir} stash show -p ${entry})`;
-			warn(`backlog: uncommitted edits in ${dir}${stashed.length > 0 ? ` (${stashed.join(", ")})` : ""} could not be put back after the rebase, so those files hold `
+			warn(`backlog: uncommitted edits in ${dir}${files} could not be put back after the rebase, so those files hold `
 				+ `the committed text (or are gone, where the other side deleted them); the edits are now only in ${where}`);
+		}
+		else if (autostashKept)
+		{
+			// Never reset here: the entry may be another process's, and what the working tree holds may be its edits.
+			warn(`backlog: uncommitted edits in ${dir}${files} may not have been put back after the rebase: they are safe in ${where}, and the working tree may `
+				+ "hold part of them; nothing was reset");
 		}
 		const failed = fastCheck(productRoot, ledger, env);
 		if (failed !== undefined)
