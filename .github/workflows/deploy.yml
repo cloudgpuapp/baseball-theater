@@ -11,7 +11,11 @@ name: Deploy
 # - Every push to stage that changes code deploys staging at stage.baseball.theater (a docs-only push
 #   deploys nothing), on the Neon `staging` branch: a schema-only branch that never holds a fan's data,
 #   unless its build inputs are unchanged since staging's last successful deploy (`pnpm build:inputs
-#   check`, S146), which deploys nothing either. A manual run of Deploy on stage with `force` deploys
+#   check`, S146), which deploys nothing either but still records a deployment in GitHub's staging
+#   environment saying "no build changes since <the commit staging serves>" (B894), so its deployments
+#   page shows the newest code push to stage whose verify passed (a docs-only push, or one whose verify
+#   fails or times out, records nothing; for a run whose staging-inputs job fails, and for runs that
+#   race, see staging-inputs' record step). A manual run of Deploy on stage with `force` deploys
 #   staging whatever the inputs say (a rotated secret or variable changes no file).
 # - Build inputs (S146; owner, 2026-11-11: "check the inputs to the build at build time or prior to
 #   it (ideal)"): each staging and preview deploy records every file its build read, with its git blob
@@ -89,9 +93,10 @@ jobs:
     # to stage doesn't deploy staging either, since nothing it serves changed (owner, 2026-11-11:
     # "Can we avoid deploying when the only change was docs?", then "yeah, I like your plan"). A push
     # whose own change (its commit against its first parent, the previous stage head) is docs-only is
-    # code=false at once and never deploys, so GitHub's staging environment lists only code deploys
-    # (owner, 2026-11-22: "I don't like that I can't tell when the last actual change that triggered a
-    # deploy to stage happened since some changes skip that"; asked whether a docs-only merge should
+    # code=false at once and never deploys, so GitHub's staging environment lists only code pushes
+    # (their deploys and B894's "no build changes" records) (owner, 2026-11-22: "I don't like that I
+    # can't tell when the last actual change that triggered a deploy to stage happened since some
+    # changes skip that"; asked whether a docs-only merge should
     # simply never deploy, at the cost of no longer quietly retrying an earlier code deploy that failed
     # or was cancelled: "Never deploy docs-only (Recommended)"). So a docs merge no longer heals a code
     # run that failed or was cancelled: re-run that run (`gh run rerun <id>`), or the next code merge
@@ -476,13 +481,16 @@ jobs:
     # unless its build inputs are unchanged since staging's last successful deploy (`pnpm build:inputs
     # check`, S146): then install, build, migrations and deploy are skipped. A manual run (workflow_dispatch
     # on stage with `force`) deploys whatever the record says. The skip is decided first, in the
-    # staging-inputs job below (it runs before this one: this job needs it), which names no environment,
-    # so a skipped run never appears in GitHub's staging environment (owner, 2026-11-26: "Only real
-    # deploys (Recommended)"). Two exceptions, both when runs race in the deploy-staging group: this job
-    # repeats the served-commit check, since another run may have deployed or skipped between the two
-    # jobs, and if staging-inputs was cancelled (the group keeps one pending job, and a newer queued one
-    # cancels it, whatever runs they belong to) this job decides itself. Either way it may then deploy,
-    # so it needs `environment: staging` before it knows, and a run it then skips still shows there.
+    # staging-inputs job below (it runs before this one: this job needs it), and this job's `if:` starts it
+    # only when staging-inputs says deploy or was cancelled. The owner's 2026-11-26 answer kept skips out of
+    # GitHub's staging environment ("Only real deploys (Recommended)"); their 2026-12-02 answer, "Record 'no
+    # changes' too (Recommended)", now records a skip for unchanged inputs there, as the "no build changes"
+    # deployment staging-inputs makes through the REST API (B894). Two exceptions, both when runs race in
+    # the deploy-staging group: this job repeats the served-commit check, since another run may have
+    # deployed or skipped between the two jobs, and if staging-inputs was cancelled (the group keeps one
+    # pending job, and a newer queued one cancels it, whatever runs they belong to) this job decides
+    # itself. Either way it may then deploy, so it needs `environment: staging` before it knows, and a run
+    # it then skips still shows there as a plain success, possibly of an older commit (#898).
     staging:
         # Only when something besides docs changed since the last passing run, and verify passed;
         # never after it failed or was cancelled. A docs-only push deploys nothing.
@@ -730,12 +738,15 @@ jobs:
                   path: ${{ runner.temp }}/build-inputs/build-inputs.json
                   if-no-files-found: error
 
-    # Runs before staging (staging needs it) and decides whether staging deploys at all, so a run that
-    # skips never touches GitHub's staging environment (owner, 2026-11-26: "Only real deploys
-    # (Recommended)"): no environment, no secrets, nothing installed. It holds the same deploy-staging
-    # group as staging, so a decision never falls inside another run's deploy. It sits after staging in
-    # this file because the docs-only law's test (scripts/laws/ci-law.test.ts) reads the text
-    # from `staging:` to `production:` as the staging jobs; job order in the file changes nothing at run time.
+    # Runs before staging (staging needs it) and decides whether staging deploys at all: staging's `if:`
+    # starts it only when this job says deploy or was cancelled. No environment, no secrets, nothing
+    # installed. The owner's 2026-11-26 answer kept skips out of GitHub's staging environment ("Only real
+    # deploys (Recommended)"); their 2026-12-02 answer, "Record 'no changes' too (Recommended)", now has
+    # this job's skip for unchanged inputs record a deployment there through the REST API, saying "no build
+    # changes since <the served commit>" (B894). It holds the same deploy-staging group as staging, so a
+    # decision never falls inside another run's deploy. It sits after staging in this file because the
+    # docs-only law's test (scripts/laws/ci-law.test.ts) reads the text from `staging:` to `production:`
+    # as the staging jobs; job order in the file changes nothing at run time.
     # When the inputs are unchanged it stores staging's record again with `covers` set to this commit
     # (build-inputs.ts cover), the one record store not after a deploy: the record still names the
     # commit staging serves and its files, and says this commit builds the same.
@@ -746,10 +757,12 @@ jobs:
         needs: [changes, verify]
         runs-on: ubuntu-latest
         timeout-minutes: 10
-        # The last record (actions: read) and the release lookup (scripts/build-release.sh merged, #47).
+        # The last record (actions: read), the release lookup (scripts/build-release.sh merged, #47) and a
+        # skip's no-change deployment (deployments: write, B894).
         permissions:
             actions: read
             contents: read
+            deployments: write
             issues: read
             pull-requests: read
         concurrency:
@@ -903,6 +916,45 @@ jobs:
                   name: build-inputs-staging
                   path: ${{ runner.temp }}/build-inputs/build-inputs.json
                   if-no-files-found: error
+
+            # B894 (#894; owner, 2026-12-02, asked how the deploy should show each push to stage: "Record 'no
+            # changes' too (Recommended)"): a skip records a deployment of this commit to GitHub's staging
+            # environment, saying "no build changes since <the commit staging serves>", so the deployments page
+            # shows the newest code push to stage whose verify passed, not only the newest deploy. A docs-only
+            # push (owner, 2026-12-02: "Code pushes only (Recommended)"), or one whose verify fails or times
+            # out, records nothing; neither does a run whose staging-inputs job (this one) fails at any step,
+            # this step's calls included (below). When runs race (this job cancelled, or another run deploying
+            # or covering a newer commit between this job and staging, so staging's repeated served check
+            # skips), the staging job's `environment: staging` records a plain success there, possibly of an
+            # older commit (#898). Made through the REST API, so this job still names no environment and holds
+            # no secret, and nothing is built or deployed: staging serves the same Worker and bt-commit.txt.
+            # The payload names the served commit too. auto_inactive false keeps the deploy that built the
+            # served code active, and each no-change record stays active too, so N unchanged pushes in a row
+            # leave N+1 active staging deployments; nothing reads that state (only production's deployments are
+            # read, by its Release order step). No required contexts: this run's own checks are still going,
+            # and GitHub refuses a deployment whose commit's checks haven't all passed. The job's last step,
+            # after the covers record is stored: a failed store skips it, and a re-run then does both once.
+            # When a call here fails (a 5xx, say), the run fails with the covers record stored, so an older run
+            # queued behind still finds staging standing for this commit and never deploys over it; a re-run
+            # finds the same, skips the input check and every step after it, this one included, and adds no
+            # record, and the next code push records its own or deploys. A cancel, or a failed statuses call
+            # after the create, leaves a deployment with no status.
+            - name: Record a staging deployment saying no build changes (B894)
+              if: steps.served.outputs.deploy == 'true' && steps.inputs.outputs.build == 'false'
+              shell: bash
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  SERVED: ${{ steps.served.outputs.served }}
+              run: |
+                  set -euo pipefail
+                  description="no build changes since $SERVED"
+                  id="$(jq -n --arg ref "$GITHUB_SHA" --arg description "$description" --arg served "$SERVED" \
+                      '{ref: $ref, environment: "staging", description: $description, auto_merge: false, required_contexts: [], payload: {served: $served}, production_environment: false, transient_environment: false}' |
+                      gh api -X POST "repos/$GITHUB_REPOSITORY/deployments" --input - --jq '.id')"
+                  jq -n --arg description "$description" --arg log "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
+                      '{state: "success", environment_url: "https://stage.baseball.theater", log_url: $log, description: $description, auto_inactive: false}' |
+                      gh api -X POST "repos/$GITHUB_REPOSITORY/deployments/$id/statuses" --input - >/dev/null
+                  echo "recorded staging deployment $id of $GITHUB_SHA: $description"
 
     # next.baseball.theater (until the owner's cutover, S119), when the owner publishes a GitHub Release,
     # once verify passes on its tag (S121). The release's tag is what deploys, never a branch head.
