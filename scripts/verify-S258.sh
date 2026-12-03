@@ -40,7 +40,7 @@ check 1 "AC 1: S258's text carries a **Patreon API check:** line naming the iden
 check 2 "AC 2: S258's text carries an **Owner answer:** line for each of (a) the benefit, its words and A3's Unlink / Manage on Patreon, (b) whether a claim outlives a deleted account (ADR-028), and (c) whether BT snapshots BT's campaign members before the tiers retire, each naming its question and quoting the owner, with the owner's 2026-12-03 words: (a) 'Membership by what they gave (Recommended)', 'No, membership only (Recommended)', 'Both go (Recommended)'; (b) 'Yes, kept for good (Recommended)'; (c) 'Yes, snapshot first (Recommended)'"
 check 3 "AC 3: a standings-search-settings amendment headed '(S258)' draws settings-patreon-<state>-<mobile|desktop> for every state (offer, looking, found, none, failed, claimed), each exported and listed with its width (and every own frame listed), says what of A3 it overrides or repeals (A3's linked and not-linked frames overridden, 'Manage on Patreon' and 'Unlink Patreon' repealed), and its ## Rules give each state (Failed with a way to try again; Found saying 'Thanks for backing Baseball Theater on Patreon' and 'Your membership is on us until', with the old tier and the total) and what a screen reader reads for each"
 check 4 "AC 4: the amendment's ## Components name the Patreon block as one component set whose variants cover the states, placed as instances; it names BT's Figma file, links its section's node, and says the live file is never evidence of what is ratified"
-check 5 "AC 5: the amendment is ratified (Ratified by, a dated Date, a quoted Go-ahead in ## Ratification), no longer calls itself a draft, answers every open question in quotes, its ## Manifest hashes exactly its own PNGs, and S258's text carries a **Ratified:** line quoting the same go-ahead"
+check 5 "AC 5: the amendment is ratified (Ratified by, a dated Date, a quoted Go-ahead in ## Ratification), no longer calls itself a draft, answers every open question in quotes, its ## Manifest hashes exactly its own PNGs, and S258's text carries a **Ratified:** line quoting the same go-ahead; both quote the owner's 2026-12-03 words 'It's fine for now. I'll change the design a bit later' and 'Yes, ratify now' (the Go-ahead)"
 check 6 "AC 6: FEATURES' Patreon connection row quotes every owner quote of AC 2 (a)-(c)"
 check 7 "AC 7: S258's snapshot records Status done (story_snapshot_status)"
 check 8 "no sealed standings-search-settings file changed: RATIFIED.md, DESIGN.md and their PNGs, the other amendments and the PNGs their manifests seal"
@@ -195,6 +195,15 @@ else
 	[ -n "$ratl" ] || bad 5 "no '**Ratified:**' line in S258's text"
 	[ -n "$go" ] && { grep -qF "*\"$go\"*" <<<"$ratl" || bad 5 "the **Ratified:** line does not quote the go-ahead *\"$go\"*"; }
 	grep -qiE 'Draft, not ratified|awaiting ratification|\*\*Draft' "$A" && bad 5 "$A still calls itself a draft"
+	# The owner's ratification, 2026-12-03 (through the coordinator's question): asked to ratify A11, answered in
+	# Other *"It's fine for now. I'll change the design a bit later"*; asked to confirm ratifying A11 as drawn now,
+	# with later changes as a new amendment, chose *"Yes, ratify now"*. Both are quoted in ## Ratification and on
+	# the **Ratified:** line; the second is the Go-ahead.
+	[ "$go" = "Yes, ratify now" ] || bad 5 "the Go-ahead is not the owner's \"Yes, ratify now\""
+	for w in "Yes, ratify now" "It's fine for now. I'll change the design a bit later"; do
+		grep -qF "\"$w\"" <<<"$rat" || bad 5 "## Ratification does not quote the owner's \"$w\""
+		grep -qF "*\"$w\"*" <<<"$ratl" || bad 5 "the **Ratified:** line does not quote the owner's *\"$w\"*"
+	done
 	oq=$(section "$A" "Open questions" | sed '/^[[:space:]]*$/d')
 	if [ -n "$oq" ] && [ "$oq" != "None." ]; then
 		while IFS= read -r q; do
