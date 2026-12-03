@@ -36,7 +36,8 @@
 # Reads committed history (HEAD; uncommitted edits are not counted) and, for the `removed` event,
 # the issue cache when there is one (scripts/lib/story-notes.sh cache_removed).
 #
-# Inside an open /run-backlog run (the main checkout's `.run/run.json` exists) none of the above makes the review
+# Inside an open /run-backlog run (a run.json in the runs folder: the backlog checkout's runs/<run id>/ since S295,
+# found through the resolver, scripts/lib/backlog-dir.sh backlog_run_state) none of the above makes the review
 # due by itself: the review tracker's newest parity score and the hard ceiling decide, as scripts/review-debt.sh
 # says (run-backlog step 2, "Reviews inside a run"; owner, 2026-11-24: "Yes, with a ceiling (Recommended)"), and
 # the reasons above are listed as what the tracker weighs. `--json`'s `due` follows the same rule.
@@ -195,11 +196,12 @@ fi
 print_counts() { printf "${counts}\n" "parity" "doc parity review"; }
 
 # Inside an open run the review tracker and its ceiling decide instead (the header): status 1 due, 0 not, 3 no run.
-# `.run/` is the main checkout's, found through git's common dir, as review-debt.sh finds it.
-main_checkout="$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")"
-run_state="$(in_run_state parity "$base" "$main_checkout")"
+# The open run's journal is the resolver's (backlog_run_state: the backlog checkout's runs/<run id>/ since S295), as
+# review-debt.sh reads it.
+backlog_run_state || { echo "parity: could not read the run state" >&2; exit 2; }
+run_state="$(in_run_state parity "$base" "$BT_RUN_JOURNAL")"
 run_status=$?
-[ "$run_status" -eq 2 ] && { echo "parity: could not read the run journal ${main_checkout}/.run/run.json" >&2; exit 2; }
+[ "$run_status" -eq 2 ] && { echo "parity: could not read the run journal ${BT_RUN_JOURNAL}" >&2; exit 2; }
 
 if [ -n "$json" ]; then
   due=false

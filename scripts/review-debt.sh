@@ -19,7 +19,7 @@
 # `### ADR-NNN` section holds a changed line.
 #
 # Always prints the `done` count since the last review and the in-flight count (S156): the items
-# workers have claimed (`--in-flight`, else the run's .run/claims/<ID>.json files). A review that
+# workers have claimed (`--in-flight`, else the current run folder's claims/<ID>.json files). A review that
 # falls due starts beside them in its own subagent, never pausing them (owner, 2026-11-20: "Run
 # them in parallel (Recommended)"), so the count says how many will land past it.
 #
@@ -44,14 +44,15 @@
 #   - the `verify` script in package.json changed (the gate moved)
 #   - 6 stories went `done` (doubled from 3 by the owner, 2026-10-21)
 #   - a turn cap hit (S158 AC 7; owner, 2026-11-21: "Yes, add it to S158 (Recommended)"): each `turn-cap`
-#     event in a run entry, in the main checkout's live `.run/run.json` or in its `.run/ended/*.json`
-#     (runs whose entry may not have reached stage yet), until a backlog review entry lists that exact
+#     event in a run entry, in the open run's journal or in an ended run's (runs/ended/*.json; runs whose
+#     entry may not be recorded yet), until a backlog review entry lists that exact
 #     (ID, time) in its `Turn-cap hits read` row (`audit.sh review --debt-json`). No time cutoff, and a
 #     skip or answers entry never clears one (scripts/backlog-vault/runs.ts turn-caps)
 # Not detectable here, so still the agent's to notice: a scope fence widened, and a turn cap hit
 # logged in no journal (one outside a /run-backlog run).
 #
-# Inside an open /run-backlog run (the main checkout's `.run/run.json` exists) the backlog review is not due by
+# Inside an open /run-backlog run (a run.json in the runs folder: the backlog checkout's runs/<run id>/ since S295,
+# found through the resolver, scripts/lib/backlog-dir.sh backlog_run_state) the backlog review is not due by
 # these events or the 6-story count: the review tracker's newest score and the hard ceiling decide
 # (run-backlog step 2, "Reviews inside a run"; owner, 2026-11-24: "rather than scheduling them by event or
 # item count, a super light agent simply tracks how important each review type is over the lifetime of the
@@ -70,7 +71,7 @@
 # Reads committed history (HEAD; uncommitted edits are not counted) and, for the `removed` event,
 # the issue cache when there is one (scripts/lib/story-notes.sh cache_removed). Turn-cap hits are the
 # exception: they are read from the working tree's ledger (AUDIT.md and its fragments, committed or
-# not) and the main checkout's live `.run/run.json` and `.run/ended/*.json`.
+# not) and the run journals in the runs folder (the open run's and runs/ended/*.json).
 
 set -uo pipefail
 cd "$(dirname "$0")/.."
@@ -274,9 +275,10 @@ if [ "$done_count" -ge "$BACKSTOP" ]; then
 fi
 
 # Turn-cap hits no backlog review has listed (S158 AC 7): one reason and one `turn-cap` event per item,
-# the event carrying each unlisted hit's time. `.run/` is the main checkout's, found through git's common dir.
-main_checkout="$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")"
-caps="$(node scripts/backlog-vault/runs.ts turn-caps --audit "$LEDGER" --run-dir "${main_checkout}/.run")" ||
+# the event carrying each unlisted hit's time. The runs folder is the resolver's (backlog_run_state: the backlog
+# checkout's runs/ since S295, or the container's own with no backlog checkout).
+backlog_run_state || { echo "review: could not read the run state" >&2; exit 2; }
+caps="$(node scripts/backlog-vault/runs.ts turn-caps --audit "$LEDGER" --run-dir "$BT_RUN_RUNS")" ||
   { echo "review: could not read the turn-cap hits" >&2; exit 2; }
 while IFS=$'\t' read -r id event; do
   [ -z "$id" ] && continue
@@ -296,9 +298,9 @@ fi
 print_counts() { printf "${counts}\n" "review" "backlog review"; }
 
 # Inside an open run the review tracker and its ceiling decide instead (the header): status 1 due, 0 not, 3 no run.
-run_state="$(in_run_state backlog "$base" "$main_checkout")"
+run_state="$(in_run_state backlog "$base" "$BT_RUN_JOURNAL")"
 run_status=$?
-[ "$run_status" -eq 2 ] && { echo "review: could not read the run journal ${main_checkout}/.run/run.json" >&2; exit 2; }
+[ "$run_status" -eq 2 ] && { echo "review: could not read the run journal ${BT_RUN_JOURNAL}" >&2; exit 2; }
 
 if [ -n "$json" ]; then
   due=false

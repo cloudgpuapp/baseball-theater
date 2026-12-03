@@ -1,13 +1,13 @@
 ---
 name: pending
-description: Ask the owner every open question in .pending/needs-input.md with the interactive question tool, letting them skip any, then remove the answered ones and act on each answer. Use when the owner types /pending or asks what is waiting for them.
+description: Ask the owner every open question in the backlog repository's pending/needs-input.md with the interactive question tool, letting them skip any, then remove the answered ones and act on each answer. Use when the owner types /pending or asks what is waiting for them.
 ---
 
 # Pending questions
 
 The owner's idea (2026-11-19): "Could we make something I can run at any time, like /pending or something else similarly named, which will ask me the questions you have with your interactive Q&A thing? I'd need to be able to skip questions."
 
-The questions live in one git-ignored file, `.pending/needs-input.md` (owner, same day: "not a file per question, one file total"). **Whenever you ask the owner anything, add a section there at the same time**, and remove it once it is answered, whether through `/pending` or in chat. If the file (or `.pending/`) doesn't exist, create it with a `# Needs your input` heading, then add the section.
+The questions live in one file, `pending/needs-input.md` in the backlog repository (owner, same day: "not a file per question, one file total"), in the backlog checkout (`BT_BACKLOG_DIR`, else `<main checkout>/.backlog`; the `BT_RUN_NEEDS_INPUT` line `node scripts/backlog-vault/backlog-dir.ts run-state` prints), committed there since S295 so the questions outlive the container that asked them. The container's old pending folder in the product checkout is no longer read: a tool that finds it warns once, naming the new place. **Whenever you ask the owner anything, add a section there at the same time**, and remove it once it is answered, whether through `/pending` or in chat. If the file (or `pending/`) doesn't exist, create it with a `# Needs your input` heading, then add the section. Inside a `/run-backlog` run the run's next checkpoint (a park, a merge, a review starting, the run's end) commits and pushes it; outside one, commit and push it yourself once it changes: `pnpm backlog:commit --message "pending: <what changed>" -- pending/needs-input.md`.
 
 ## Section format
 
@@ -44,9 +44,9 @@ On answer: <what the agent does next>
 
 ## 1. Read the file, and cover every blocked item
 
-Run `node scripts/backlog-vault/claims.ts questions` (from the main checkout). After the questions it prints `no question: <ID> is blocked` for every story or bug whose issue is labelled `status:blocked` (from the cache `pnpm backlog:sync` writes; read one with `pnpm backlog:search item <ID>`) that no section's `Blocks:` line names, with any local branch whose name holds the ID. For each such line, before asking anything, find out why the item is stuck: its newest checkpoint or its issue's `Notes:` bullet, the local branches the line names (`git log origin/stage..<branch>`: work that was never pushed, such as an owner answer or ratification already committed), and any open pull request. Then write its section, `Blocks:` naming it, asking for what would unblock it. If nothing the owner can answer holds it (the work is done but stranded, or it waits on another item), the section says so and offers the action (land it, or leave it parked) as the options. Commit nothing for this; the file is git-ignored.
+Run `node scripts/backlog-vault/claims.ts questions` (from the main checkout). After the questions it prints `no question: <ID> is blocked` for every story or bug whose issue is labelled `status:blocked` (from the cache `pnpm backlog:sync` writes; read one with `pnpm backlog:search item <ID>`) that no section's `Blocks:` line names, with any local branch whose name holds the ID. For each such line, before asking anything, find out why the item is stuck: its newest checkpoint or its issue's `Notes:` bullet, the local branches the line names (`git log origin/stage..<branch>`: work that was never pushed, such as an owner answer or ratification already committed), and any open pull request. Then write its section, `Blocks:` naming it, asking for what would unblock it. If nothing the owner can answer holds it (the work is done but stranded, or it waits on another item), the section says so and offers the action (land it, or leave it parked) as the options. Commit it as the top of this file says.
 
-Then read `.pending/needs-input.md`. Say "Nothing is waiting for you." and stop only when it has no `##` sections and the command printed no `no question:` line.
+Then read `pending/needs-input.md`. Say "Nothing is waiting for you." and stop only when it has no `##` sections and the command printed no `no question:` line.
 
 ## 2. Ask
 

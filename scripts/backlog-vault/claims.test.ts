@@ -6,7 +6,7 @@
  */
 import { spawn, spawnSync } from "node:child_process";
 import {
-	copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync,
+	copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -1740,7 +1740,10 @@ describe("CLI in a temp root", () =>
 	it("audit.sh edit --review refuses a claimed item (exit 1), and lets an unclaimed one through", () =>
 	{
 		const scripts = join(dirname(fileURLToPath(import.meta.url)), "..");
-		for (const f of ["audit.sh", "lib/reverify.sh", "lib/backlog-dir.sh"])
+		// The backlog tool's modules too: audit.sh finds the claims through backlog-dir.ts's run state (S295).
+		const vault = readdirSync(join(scripts, "backlog-vault")).filter((n) => n.endsWith(".ts") && !n.endsWith(".test.ts")).map((n) => `backlog-vault/${n}`);
+		symlinkSync(join(scripts, "../node_modules"), join(root, "node_modules"));
+		for (const f of ["audit.sh", "lib/reverify.sh", "lib/backlog-dir.sh", ...vault])
 		{
 			mkdirSync(dirname(join(root, "scripts", f)), {
 				recursive: true,

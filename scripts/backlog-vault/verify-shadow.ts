@@ -27,7 +27,7 @@
  * worktree's own git directory, and saves its result to `<file>`; the full graph runs; `end <file> <full exit> <full
  * start ms>` reads the full run's failing tasks from its Turborepo run summary, flags a miss or a disagreement
  * (shadow-result.ts), appends the result to `bt-verify-shadow.jsonl` in the same git directory (never a file of the
- * tree, so the S222 stamp's manifests match), and, under `/run-backlog` (an open run in the main checkout's `.run/`),
+ * tree, so the S222 stamp's manifests match), and, under `/run-backlog` (a run open where backlog-dir.ts runState looks),
  * logs it as the item's `shadow` event (`claims.ts run event shadow <ID> --result <json>`). Both always exit 0 unless
  * called wrongly (exit 2): whatever fails once called rightly is said and passed over. It never calls `pnpm verify`
  * (a full one's `stamp_begin` would remove the gate's stamp): it runs Turborepo and Vitest itself, with
@@ -44,7 +44,7 @@ import {
 import {
 	dirname, join, resolve,
 } from "node:path";
-import { ledgerPathFor } from "./backlog-dir.ts";
+import { ledgerPathFor, runState } from "./backlog-dir.ts";
 import { type LedgerEntry, readLedger } from "./ledger.ts";
 import { isRunDirectly } from "./run-directly.ts";
 import {
@@ -506,7 +506,7 @@ export function shadowEnd(root: string, outFile: string, fullExit: number, fullS
 	}
 	io.log(`pnpm verify: shadow gate recorded: ${shadowSummary(result)}`);
 	const main = dirname(git(root, ["rev-parse", "--path-format=absolute", "--git-common-dir"]));
-	if (result.item && existsSync(join(main, ".run", "run.json")))
+	if (result.item && runState(main, env).journal !== undefined)
 	{
 		const r = io.run("node", [join(import.meta.dirname, "claims.ts"), "run", "event", "shadow", result.item, "--root", main, "--result", JSON.stringify(result)], {
 			cwd: root,

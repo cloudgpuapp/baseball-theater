@@ -399,7 +399,8 @@ export class NoCacheError extends Error
 
 /**
  * Where the cache lives: `BT_BACKLOG_CACHE` when set (tests, the grader), else `.backlog-cache/` in the
- * main checkout, found like `.run/` through git's common dir, so every worktree reads one copy.
+ * main checkout, found through git's common dir (as backlog-dir.ts finds the main checkout's `.backlog`), so
+ * every worktree reads one copy.
  */
 export function cacheDir(root: string, env: Record<string, string | undefined> = process.env): string
 {

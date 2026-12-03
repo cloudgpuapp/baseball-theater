@@ -124,6 +124,29 @@ describe("S293 AC 8: pnpm backlog:commit", {
 		expect(remoteCount(l)).toBe(before + 2);
 	});
 
+	it("B918: a revert that deletes a record commits", () =>
+	{
+		// The rules' way to hold a story's backlog commits (`git revert --no-commit <sha>`, then pnpm backlog:commit naming
+		// its paths) leaves each reverted record's deletion staged, gone from the working tree and the index: git add
+		// refused it ("pathspec did not match"), so the revert had to be committed by hand (#918).
+		const l = fresh();
+		const path = fragment(l);
+		expect(commit(l, [path]).pushed).toBe(true);
+		const added = gitIn(l.backlog!, "rev-parse", "HEAD");
+		gitIn(l.backlog!, "revert", "--no-commit", added);
+		expect(gitIn(l.backlog!, "status", "--porcelain")).toBe(`D  ${path}`);
+		const r = commit(l, [path]);
+		expect(r.committed).toBeDefined();
+		expect(r.pushed).toBe(true);
+		expect(gitIn(l.remote!, "show", "--name-status", "--format=", "main")).toBe(`D\t${path}`);
+		// A deletion not yet staged (the file only removed from disk) is staged and committed the same way.
+		const second = fragment(l);
+		expect(commit(l, [second]).pushed).toBe(true);
+		rmSync(join(l.backlog!, second));
+		expect(commit(l, [second]).pushed).toBe(true);
+		expect(gitIn(l.remote!, "show", "--name-status", "--format=", "main")).toBe(`D\t${second}`);
+	});
+
 	it("S293 AC 8: a rejected push rebases and succeeds", () =>
 	{
 		const l = fresh();
@@ -439,7 +462,7 @@ describe("S293 AC 8: the helper's other paths", {
 		expect(gitIn(l.backlog!, "log", "-1", "--format=%s")).toBe(`records: ${abs.slice(l.backlog!.length + 1)}`);
 		expect(r.pushed).toBe(true);
 		expect(commit(l, [abs]).committed).toBeUndefined();
-		expect(() => commit(l, ["no/such/file.md"])).toThrow(/git add failed/);
+		expect(() => commit(l, ["no/such/file.md"])).toThrow(/no file, index entry or commit in .* holds no\/such\/file\.md/);
 		// Every push loses the race: five rejections, then it stops with the count.
 		const other = otherClone(l);
 		let k = 0;

@@ -90,7 +90,7 @@ if [ "${#todo[@]}" -eq 0 ]; then
 fi
 
 body="$(printf '%s\n\n' "${todo[@]}")"
-instructions="Review debt is due. Run these reviews now, in this order (CLAUDE.md Agent / loop rules). In a parallel /run-backlog (in-flight items claimed in .run/claims/), each starts at once in its own worktree beside the in-flight items and never pauses them: it edits no in-flight item's note, logs its entry with --in-flight <IDs>, and no new story starts until it is logged (bugs may). Otherwise run it before starting the next story:
+instructions="Review debt is due. Run these reviews now, in this order (CLAUDE.md Agent / loop rules). In a parallel /run-backlog (in-flight items claimed in the run's folder in the backlog repository, runs/<run id>/claims/), each starts at once in its own worktree beside the in-flight items and never pauses them: it edits no in-flight item's note, logs its entry with --in-flight <IDs>, and no new story starts until it is logged (bugs may). Otherwise run it before starting the next story:
 
 ${body}
 Each review's records and ledger entry are committed and pushed to the backlog repository by scripts/audit.sh (pnpm backlog:commit), and a FEATURES or INTENT edit opens a product pull request that merges before the record citing it is pushed. Run the backlog or design intake review before the doc parity review, and re-run scripts/review-debt.sh and scripts/parity-debt.sh after each one, since one review can make the other due. A doc parity review whose FEATURES or INTENT edit is in an open product pull request has run: don't run it again; wait for that pull request to merge, then push its entry. If a verdict is \`blocked\`, stop and ask the owner its questions.${wait_note:+

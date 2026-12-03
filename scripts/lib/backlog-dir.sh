@@ -10,7 +10,8 @@
 #
 # backlog_resolve exports BT_BACKLOG_LAYOUT (separate | inline | none) and BT_BACKLOG_ROOT, _LEDGER, _RECORDS,
 # _FRAME, _NOTES, _GIT (the records' repository, for `git -C`), _GIT_DIR, _MAIN_REF (where its published state is
-# read), _INDEX, _RUNS and _PENDING (S295's; nothing reads them yet). In today's layout they are the product-relative
+# read), _INDEX, _RUNS and _PENDING (S295: the folders holding a run's state and the owner's questions; read through
+# backlog_run_state below). In today's layout they are the product-relative
 # paths the tools always used (docs/v3/AUDIT.md, docs/v3/audit, `.`, origin/stage), so every answer is unchanged; in
 # the separate layout they are absolute, the records' repository is the backlog checkout read at origin/main, and
 # BT_AUDIT_LEDGER (which audit.sh, checks.sh, search.ts, text-records.ts, runs.ts and both debt scripts already
@@ -139,7 +140,10 @@ backlog_as_inline() {
   else
     BT_BACKLOG_LAYOUT=none
     BT_BACKLOG_ROOT="" BT_BACKLOG_LEDGER="" BT_BACKLOG_RECORDS="" BT_BACKLOG_FRAME="" BT_BACKLOG_NOTES=""
-    BT_BACKLOG_GIT="" BT_BACKLOG_GIT_DIR="" BT_BACKLOG_INDEX="" BT_BACKLOG_RUNS="" BT_BACKLOG_PENDING=""
+    BT_BACKLOG_GIT="" BT_BACKLOG_GIT_DIR="" BT_BACKLOG_INDEX=""
+    # Run state isn't a record: with no backlog checkout it stays the container's own, as before S295.
+    BT_BACKLOG_RUNS="$main/.run"
+    BT_BACKLOG_PENDING="$main/.pending"
   fi
   _bt_export
 }
@@ -167,6 +171,31 @@ backlog_grader_env() {
     drop+=(-u BT_AUDIT_LEDGER)
   fi
   env "${drop[@]}" "$@"
+}
+
+# backlog_run_state — after backlog_resolve (and backlog_for_ledger), set and export BT_RUN_COMMITTED (1 when the state
+# is committed to the backlog repository), BT_RUN_RUNS, BT_RUN_ENDED, BT_RUN_JOURNAL (the open run's journal, or
+# empty), BT_RUN_ID, BT_RUN_FOLDER (the open run's folder, runs/<run id>/, else runs/between/; the flat .run with no
+# backlog checkout), BT_RUN_CLAIMS, BT_RUN_REPORTS and BT_RUN_NEEDS_INPUT (pending/needs-input.md), from the folders
+# resolved here. The answer is backlog-dir.ts `run-state`'s (its runStateIn), the one implementation, so both forms
+# never disagree. It prints, once, a warning for the product checkout's old run state (backlog-dir.ts
+# oldStateWarnings), and exports BT_RUN_STATE_WARNED so the tools it runs don't repeat it. Status 2 when it fails.
+backlog_run_state() {
+  local out line committed=0 tools
+  [ "${BT_BACKLOG_LAYOUT:-}" = separate ] && committed=1
+  # This file's own backlog-dir.ts (a fixture's copy, a reverify worktree's), whatever the working directory.
+  tools="$(cd "$(dirname "${BASH_SOURCE[0]}")/../backlog-vault" && pwd)"
+  out="$(node "$tools/backlog-dir.ts" run-state --runs "$BT_BACKLOG_RUNS" --pending "$BT_BACKLOG_PENDING" --committed "$committed")" || return 2
+  while IFS= read -r line; do
+    case "$line" in
+      BT_RUN_*=*)
+        printf -v "${line%%=*}" '%s' "${line#*=}"
+        export "${line%%=*}"
+        ;;
+    esac
+  done <<<"$out"
+  BT_RUN_STATE_WARNED=1
+  export BT_RUN_STATE_WARNED
 }
 
 _bt_export() {

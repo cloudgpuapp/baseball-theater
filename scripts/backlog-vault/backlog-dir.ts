@@ -11,7 +11,7 @@
  *
  * 1. `BT_BACKLOG_DIR`, when set and holding `AUDIT.md`;
  * 2. else `<main checkout>/.backlog`, when it holds `AUDIT.md`: the main checkout is found through
- *    `git rev-parse --git-common-dir`, as `.backlog-cache/` and `.run/` are, so every worktree under
+ *    `git rev-parse --git-common-dir`, as `.backlog-cache/` is, so every worktree under
  *    `.claude/worktrees/` shares one backlog checkout;
  * 3. else the product tree's own `docs/v3/`, when `docs/v3/AUDIT.md` is there (today's layout);
  * 4. else none: readers warn and writers refuse (`pnpm backlog:clone` makes the checkout).
@@ -22,6 +22,10 @@
  * folder named `.backlog`, or a second clone's docs/v3): it is no separate checkout, and the commit helper would push to
  * the product's own main ({@link sameRepository}).
  *
+ * A run's state and the owner's questions (S295) are found the same way: in the backlog checkout's `runs/<run id>/`,
+ * `runs/ended/` and `pending/needs-input.md` when separate, else the main checkout's own `.run` and `.pending`
+ * ({@link RunState}, {@link runState}).
+ *
  * In today's layout the paths are the product-relative ones the tools always used (`docs/v3/AUDIT.md`,
  * `docs/v3/audit`, …, the records' repository being the product's own, `.`, read at `origin/stage`), so every
  * answer is unchanged; in the separate layout they are absolute, and the records' repository is the backlog
@@ -31,6 +35,11 @@
  *                                                    form's `backlog_print` prints the same lines)
  *   node scripts/backlog-vault/backlog-dir.ts anchor <key>   the product commit the backlog checkout's
  *                                                    migration/anchors.tsv names for <key> (ledger.ts readAnchors), or nothing
+ *   node scripts/backlog-vault/backlog-dir.ts run-state [--runs <dir> --pending <dir> --committed 0|1]
+ *                                                    where a run's state is ({@link runState}), one `BT_RUN_*=value`
+ *                                                    line each; the flags give the folders the shell form resolved
+ *                                                    (backlog-dir.sh `backlog_run_state`), else the resolver's are used;
+ *                                                    the old-place warnings ({@link oldStateWarnings}) go to stderr
  *   pnpm backlog:clone                               clone the backlog repository into <main checkout>/.backlog;
  *                                                    refuses while its `main` holds no AUDIT.md (before S294's cut)
  *   pnpm backlog:pull                                `git -C <backlog> pull --rebase`, then `pnpm backlog:build`;
@@ -40,11 +49,12 @@
 
 import { execFileSync, spawnSync } from "node:child_process";
 import {
-	existsSync, realpathSync, renameSync, rmSync,
+	existsSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync,
 } from "node:fs";
 import {
 	basename, dirname, join, relative, resolve,
 } from "node:path";
+import { parseArgs } from "node:util";
 import { readAnchors } from "./ledger.ts";
 import { isRunDirectly } from "./run-directly.ts";
 
@@ -73,10 +83,13 @@ export interface BacklogPaths
 	mainRef: string;
 	/** The built ledger index, audit.jsonl: in docs/v3 today, inside the backlog checkout when separate. */
 	index: string | undefined;
-	/** Run state (S295; no tool reads it yet): the main checkout's `.run` today, `<backlog>/runs` when separate. */
-	runs: string | undefined;
-	/** The owner's pending questions (S295; no tool reads it yet): `.pending` today, `<backlog>/pending` when separate. */
-	pending: string | undefined;
+	/**
+	 * The folder holding every run's state (S295; read through {@link runState}): `<backlog>/runs` when separate, else
+	 * the main checkout's git-ignored `.run`, the container's own, as before S295 (no backlog checkout to commit it to).
+	 */
+	runs: string;
+	/** The folder holding the owner's questions, `needs-input.md` (S295): `<backlog>/pending` when separate, else the main checkout's `.pending`. */
+	pending: string;
 	/**
 	 * What was passed over, one line each: a folder without AUDIT.md, or one that is the product's own repository (inside
 	 * it, or another clone of it: {@link sameRepository}).
@@ -259,8 +272,9 @@ function inlinePaths(root: string, warnings: string[]): BacklogPaths
 		gitDir: undefined,
 		mainRef: "origin/stage",
 		index: undefined,
-		runs: undefined,
-		pending: undefined,
+		// Run state isn't a record: with no backlog checkout it stays the container's own, as before S295.
+		runs: join(main, ".run"),
+		pending: join(main, ".pending"),
 		warnings,
 	};
 }
@@ -374,6 +388,174 @@ export function printPaths(p: BacklogPaths): string
 		`BT_BACKLOG_INDEX=${v(p.index)}`,
 		`BT_BACKLOG_RUNS=${v(p.runs)}`,
 		`BT_BACKLOG_PENDING=${v(p.pending)}`,
+	].join("\n");
+}
+
+/** The folder under the runs folder holding the state kept between runs (claims made outside any run, their reports). */
+export const BETWEEN_RUNS = "between";
+
+/**
+ * Where a `/run-backlog` run's state and the owner's questions are (S295), as every tool reads them. In the separate
+ * layout they live in the backlog repository, committed (owner, 2026-12-02: "I think we should do the 2 repos thing.
+ * The backlog repo could be just direct commits."):
+ *
+ *   runs/<run id>/run.json            the open run's journal (claims.ts `run start|event`)
+ *   runs/<run id>/claims/<ID>.json    its in-flight claims
+ *   runs/<run id>/findings.md, rules-pending.md, reports/   what its workers and reviewers write
+ *   runs/between/                     the same folders for work outside any run (claims.ts moves its claims into a
+ *                                     run at `run start`, and a run's claims still held back out at `run end`)
+ *   runs/ended/<run id>.json          an ended run's journal; the run's folder stays, its reports/ pruned at its end
+ *                                     (owner, 2026-12-02: "Commit, prune at end (Recommended)"), history keeping them
+ *   runs/claims.lock                  the claims lock, git-ignored
+ *   pending/needs-input.md            the owner's questions
+ *
+ * With no backlog checkout (today's layout, or none) the state is the main checkout's own, as before S295: one flat,
+ * git-ignored `.run` (its run.json, claims/, findings.md, reports/, ended/) and `.pending/needs-input.md`, committed
+ * nowhere. {@link openJournalIn} reads both shapes, so a reader given only the runs folder needs no layout.
+ */
+export interface RunState
+{
+	/** Whether the state is committed to the backlog repository (the separate layout), one folder per run. */
+	committed: boolean;
+	/** The folder holding every run (`<backlog>/runs`, or the main checkout's `.run`). */
+	runs: string;
+	/** Where ended runs' journals go: `<runs>/ended`. */
+	ended: string;
+	/** The open run's journal, or undefined when no run is open. */
+	journal: string | undefined;
+	/** The open run's ID (its folder's name when committed), or undefined. */
+	runId: string | undefined;
+	/** The folder holding the current state: the open run's, else the between-runs one (committed), or `runs` itself. */
+	folder: string;
+	/** `<folder>/claims`: one `<ID>.json` per in-flight item. */
+	claims: string;
+	/** `<folder>/findings.md`. */
+	findings: string;
+	/** `<folder>/rules-pending.md`. */
+	rulesPending: string;
+	/** `<folder>/reports`. */
+	reports: string;
+	/** The claims lock, `<runs>/claims.lock`: one for every run, so a run starting never splits it. */
+	lock: string;
+	/** The folder holding the owner's questions. */
+	pending: string;
+	/** `<pending>/needs-input.md`. */
+	needsInput: string;
+}
+
+/**
+ * The open run's journal under the runs folder `runs`: the flat `<runs>/run.json` (no backlog checkout), else the newest
+ * `<runs>/R<stamp>/run.json` (only one is ever open; IDs sort by start time). Undefined when none is open.
+ */
+export function openJournalIn(runs: string): string | undefined
+{
+	if (existsSync(join(runs, "run.json")))
+	{
+		return join(runs, "run.json");
+	}
+	let names: string[];
+	try
+	{
+		names = readdirSync(runs);
+	}
+	catch
+	{
+		return undefined;
+	}
+	const open = names.filter((n) => /^R\d{8}T\d{6}Z$/.test(n) && existsSync(join(runs, n, "run.json"))).sort().at(-1);
+	return open === undefined ? undefined : join(runs, open, "run.json");
+}
+
+/** The run state for a runs folder and a pending folder ({@link RunState}); `committed` says which shape `runs` has. */
+export function runStateIn(runs: string, pending: string, committed: boolean): RunState
+{
+	const journal = openJournalIn(runs);
+	const perRun = committed && journal !== undefined && dirname(journal) !== runs;
+	const folder = perRun ? dirname(journal!) : committed ? join(runs, BETWEEN_RUNS) : runs;
+	let runId: string | undefined;
+	if (journal !== undefined)
+	{
+		try
+		{
+			runId = (JSON.parse(readFileSync(journal, "utf8")) as { id?: string }).id;
+		}
+		catch
+		{
+			// A journal that doesn't parse names no ID here; claims.ts reports it when it reads the journal.
+			runId = perRun ? basename(dirname(journal)) : undefined;
+		}
+	}
+	return {
+		committed,
+		runs,
+		ended: join(runs, "ended"),
+		journal,
+		runId,
+		folder,
+		claims: join(folder, "claims"),
+		findings: join(folder, "findings.md"),
+		rulesPending: join(folder, "rules-pending.md"),
+		reports: join(folder, "reports"),
+		lock: join(runs, "claims.lock"),
+		pending,
+		needsInput: join(pending, "needs-input.md"),
+	};
+}
+
+/**
+ * The run state for the product checkout at `root` (any of its worktrees): the resolver's runs and pending folders
+ * ({@link resolveForLedger}, so a test's ledger outside the backlog keeps its state outside it too).
+ */
+export function runState(root: string, env: Record<string, string | undefined> = process.env): RunState
+{
+	const p = resolveForLedger(root, env);
+	return runStateIn(p.runs, p.pending, p.layout === "separate");
+}
+
+/** Where a run starting now with `id` writes its journal: its own folder when committed, the flat `run.json` otherwise. */
+export function newJournalPath(state: RunState, id: string): string
+{
+	return state.committed ? join(state.runs, id, "run.json") : join(state.runs, "run.json");
+}
+
+/**
+ * S295 AC 5: once run state is committed, the main checkout's old `.run/` and `.pending/` (the container's state
+ * before S295) are no longer read; one line each when they are still there, naming the new place. A caller prints
+ * them once (claims.ts, and backlog-dir.sh `backlog_run_state` for the shell tools, which sets
+ * `BT_RUN_STATE_WARNED` so the tools it runs don't repeat them).
+ */
+export function oldStateWarnings(root: string, state: RunState, env: Record<string, string | undefined> = process.env): string[]
+{
+	if (!state.committed || env.BT_RUN_STATE_WARNED === "1")
+	{
+		return [];
+	}
+	const main = mainCheckout(root);
+	const out: string[] = [];
+	if (existsSync(join(main, ".run")))
+	{
+		out.push(`run state: ${join(main, ".run")} is no longer read; a run's state is in ${state.runs}/<run id>/ and ${state.ended}/ (S295): carry what is still needed there, then remove it`);
+	}
+	if (existsSync(join(main, ".pending")))
+	{
+		out.push(`run state: ${join(main, ".pending")} is no longer read; the owner's questions are in ${state.needsInput} (S295): carry them there, then remove it`);
+	}
+	return out;
+}
+
+/** The `NAME=value` lines `run-state` prints for the shell form (backlog-dir.sh `backlog_run_state`). */
+export function printRunState(s: RunState): string
+{
+	return [
+		`BT_RUN_COMMITTED=${s.committed ? 1 : 0}`,
+		`BT_RUN_RUNS=${s.runs}`,
+		`BT_RUN_ENDED=${s.ended}`,
+		`BT_RUN_JOURNAL=${s.journal ?? ""}`,
+		`BT_RUN_ID=${s.runId ?? ""}`,
+		`BT_RUN_FOLDER=${s.folder}`,
+		`BT_RUN_CLAIMS=${s.claims}`,
+		`BT_RUN_REPORTS=${s.reports}`,
+		`BT_RUN_NEEDS_INPUT=${s.needsInput}`,
 	].join("\n");
 }
 
@@ -500,12 +682,32 @@ export function main(argv: string[], root: string, env: Record<string, string | 
 			const p = resolveBacklog(root, env);
 			return (p.layout === "separate" ? readAnchors(p.dir!).get(arg ?? "") : undefined) ?? "";
 		}
+		case "run-state":
+		{
+			const flags = parseArgs({
+				args: argv.slice(1),
+				options: {
+					runs: {
+						type: "string",
+					},
+					pending: {
+						type: "string",
+					},
+					committed: {
+						type: "string",
+					},
+				},
+			}).values;
+			const s = flags.runs === undefined ? runState(root, env) : runStateIn(resolve(root, flags.runs), resolve(root, flags.pending ?? ""), flags.committed === "1");
+			oldStateWarnings(root, s, env).forEach(warn);
+			return printRunState(s);
+		}
 		case "clone":
 			return cloneBacklog(root, env);
 		case "pull":
 			return pullBacklog(root, env);
 		default:
-			throw new UsageError("usage: backlog-dir.ts print|anchor <key>|clone|pull");
+			throw new UsageError("usage: backlog-dir.ts print|anchor <key>|run-state [--runs <dir> --pending <dir> --committed 0|1]|clone|pull");
 	}
 }
 

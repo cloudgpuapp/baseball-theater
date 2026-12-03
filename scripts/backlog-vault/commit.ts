@@ -12,16 +12,21 @@
  * What it does, in order:
  * 1. Takes a lock in the backlog checkout's git directory, the way {@link withClaimsLock} locks (an atomic mkdir,
  *    claims.ts withDirLock), never `flock`, which macOS lacks, so two worktrees' writers never interleave.
- * 2. Adds only the paths it is named (relative to the backlog checkout, or absolute inside it), and commits them.
+ * 2. Adds only the paths it is named (relative to the backlog checkout, or absolute inside it), deletions included
+ *    (`git add -A`: a folder names everything under it, so a run's pruned reports/ is staged as a deletion, S295),
+ *    and commits them. A named path already gone from the working tree and the index, its deletion staged (as
+ *    `git revert --no-commit` leaves a reverted record, #918), has nothing left to add and is committed as it is; one
+ *    that no commit, index entry or file ever held is refused, naming it.
  * 3. Runs `git pull --rebase --autostash` from origin's `main` (so an uncommitted edit elsewhere in the shared checkout,
  *    a frame note half-written by hand, doesn't block every writer), then the fast check (`cli.ts check
  *    --backlog-only`, AC 9) with the product checkout's own cli.ts.
  * 4. Pushes to origin's `main`, retrying a rejected push (someone pushed first) up to {@link PUSH_ATTEMPTS} times with
  *    a doubling backoff, each retry rebasing and checking again.
  *
- * With `--no-push` it stops after the commit (no rebase, check or push): the mode S295's run events use. A later call
- * without it pushes every commit waiting. Offline (the fetch or the push can't reach origin) the commit stays local
- * and it prints "N backlog commits unpushed", exiting 0: the record is written, and the next call pushes it.
+ * With `--no-push` it stops after the commit (no rebase, check or push): the mode a run's events use (claims.ts, S295:
+ * committed on every run event, pushed at its checkpoints). A later call without it pushes every commit waiting.
+ * Offline (the fetch or the push can't reach origin) the commit stays local and it prints "N backlog commits
+ * unpushed", exiting 0: the record is written, and the next call pushes it.
  *
  * A rebase conflict aborts the rebase and exits 1 naming the file, so the writer redoes its edit on the fresh file
  * (fragments are new files with unique names, so only a shared file such as a frame note can conflict). The checkout
@@ -178,8 +183,17 @@ export function commitBacklog(opts: CommitOptions): CommitResult
 		if (opts.paths.length > 0)
 		{
 			const rel = opts.paths.map((p) => (isAbsolute(p) ? relative(dir, p) : p));
-			const add = git(dir, env, ["add", "--", ...rel]);
-			if (add.status !== 0)
+			// What git would refuse ("pathspec did not match") is decided from the repository's state, never its message:
+			// a path neither on disk nor in the index has nothing to add, and is fine only when HEAD holds it (its
+			// deletion is staged already, #918).
+			const toAdd = rel.filter((p) => existsSync(join(dir, p)) || git(dir, env, ["ls-files", "--", p]).stdout !== "");
+			const unknown = rel.filter((p) => !toAdd.includes(p) && git(dir, env, ["ls-tree", "-r", "--name-only", "HEAD", "--", p]).stdout === "");
+			if (unknown.length > 0)
+			{
+				throw new BacklogCommitError(`no file, index entry or commit in ${dir} holds ${unknown.join(", ")}, so there is nothing to commit for it`);
+			}
+			const add = toAdd.length === 0 ? undefined : git(dir, env, ["add", "-A", "--", ...toAdd]);
+			if (add !== undefined && add.status !== 0)
 			{
 				throw new BacklogCommitError(`git add failed in ${dir}: ${add.stderr}`);
 			}
