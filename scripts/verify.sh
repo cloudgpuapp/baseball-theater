@@ -54,7 +54,7 @@ stamp_end() {
 if [ "${BT_VERIFY_FULL:-}" = 1 ]; then
 	echo "pnpm verify: every task, executed fresh (BT_VERIFY_FULL=1, no cache read)"
 	stamp_begin full
-	pnpm exec turbo run lint typecheck test build size backlog:check dup:check format:md --cache=local:w "${COMMON[@]}"
+	pnpm exec turbo run lint typecheck test build size dup:check format:md --cache=local:w "${COMMON[@]}"
 	status=$?
 	stamp_end "$status"
 	exit "$status"
@@ -106,7 +106,7 @@ case "$MODE" in
 		# The shadow's record of the full graph's failing tasks comes from its Turborepo run summary (.turbo/runs/).
 		[ -n "$SHADOW_OUT" ] && [ -z "${BT_VERIFY_SUMMARIZE:-}" ] && COMMON+=(--summarize)
 		full_start="$(node -e 'console.log(Date.now())')"
-		pnpm exec turbo run lint typecheck test build size backlog:check dup:check format:md --cache=local:rw "${COMMON[@]}"
+		pnpm exec turbo run lint typecheck test build size dup:check format:md --cache=local:rw "${COMMON[@]}"
 		status=$?
 		[ -n "$GATE" ] && shadow_end "$status" "$full_start"
 		[ -n "$GATE" ] && stamp_end "$status"
@@ -114,7 +114,7 @@ case "$MODE" in
 		;;
 esac
 
-pnpm exec turbo run lint typecheck test build size backlog:check dup:check format:md "${FILTERS[@]}" --cache=local:rw "${COMMON[@]}"
+pnpm exec turbo run lint typecheck test build size dup:check format:md "${FILTERS[@]}" --cache=local:rw "${COMMON[@]}"
 status=$?
 if [ "$ORPHAN" = 1 ]; then
 	# A file in no unit and no task's inputs changes no hash, so a plain run would replay a cached pass; a
@@ -122,6 +122,6 @@ if [ "$ORPHAN" = 1 ]; then
 	# isUnitFile, S225): run the law-test unit's test and the root tasks write-only, so they execute and
 	# law (a) sees it.
 	echo "pnpm verify: a changed file lies in no unit and no task's inputs, or is a test file or Vitest config in no unit; running the law tests and root tasks fresh"
-	pnpm exec turbo run test backlog:check dup:check format:md --filter=@bt/laws --filter=// --cache=local:w "${COMMON[@]}" || status=1
+	pnpm exec turbo run test dup:check format:md --filter=@bt/laws --filter=// --cache=local:w "${COMMON[@]}" || status=1
 fi
 exit "$status"

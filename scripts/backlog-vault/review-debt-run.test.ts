@@ -102,48 +102,21 @@ describe("review-debt.sh and parity-debt.sh inside an open /run-backlog run: the
 		}
 	});
 
-	it("the ceiling: frame note 00's review log (its Last review / Earlier review entries) changing alone forces neither review; a rule edit there forces both", () =>
+	it("the ceiling: any edit to frame note 00 forces both reviews, since its review log left it for the backlog repository (S294)", () =>
 	{
-		// Every backlog review rewrites these entries, so counting them made each backlog review force another doc
-		// parity review (owner, 2026-11-26: "Skip this one, fix it in S221's rules PR (Recommended)").
+		// The review log once lived in frame note 00, and an edit inside it alone forced neither review (owner,
+		// 2026-11-26: "Skip this one, fix it in S221's rules PR (Recommended)"). At S294's cut it moved to the backlog
+		// repository's frame/00 review log.md (owner, 2026-12-02: "Rules stay, log moves (Recommended)"), so what stays
+		// in the note is rules, and every edit to it is a rule change.
 		const frame = "docs/v3/backlog/frame/00 Baseball Theater v3 — Checkable backlog.md";
-		const note = (rule: string, log: string) =>
-			`# Backlog\n\n1. ${rule}\n\n### Backlog reviews\n\n**Last review:** ${log}\n\n- **Amended:** S1.\n\n**Earlier review:** 2026-11-01.\n\n**Next review due:** by count.\n\n- a chore\n`;
 		reviewed({
 			".gitignore": "node_modules\n.run/\n",
-			[frame]: note("Rule one.", "2026-11-02."),
+			[frame]: "# Backlog\n\n1. Rule one.\n\n**Last review:** 2026-11-02.\n\n**Next review due:** by count.\n",
 		});
-		write(frame, note("Rule one.", "2026-11-03, focused.\n\n- **Amended:** S2.\n\n**Earlier review:** 2026-11-02."));
-		commit("a backlog review's log entry");
-		journal([score(1, "backlog", 0, 9), score(1, "parity", 0, 9)]);
-		for (const script of ["parity-debt.sh", "review-debt.sh"])
-		{
-			const r = debt(script);
-			expect(r.status, r.stdout).toBe(0);
-			expect(r.stdout).not.toContain("ceiling reached");
-		}
-		write(frame, note("Rule one, amended.", "2026-11-03, focused.\n\n- **Amended:** S2.\n\n**Earlier review:** 2026-11-02."));
-		commit("a backlog rule changed");
-		for (const script of ["parity-debt.sh", "review-debt.sh"])
-		{
-			const r = debt(script);
-			expect(r.status, r.stdout).toBe(1);
-			expect(r.stdout).toContain(`ceiling reached: ${frame} changed`);
-		}
-	});
-
-	it("the ceiling: a frame note 00 without exactly one of each review-log marker counts whole, so even a log-only edit forces both", () =>
-	{
-		// Two `**Last review:**` lines (or none) leave the log's edges unknown; skipping anything could hide a rule edit.
-		const frame = "docs/v3/backlog/frame/00 Baseball Theater v3 — Checkable backlog.md";
-		const note = (log: string) =>
-			`# Backlog\n\n1. Rule one.\n\n**Last review:** ${log}\n\n**Last review:** 2026-11-01.\n\n**Next review due:** by count.\n`;
-		reviewed({
-			".gitignore": "node_modules\n.run/\n",
-			[frame]: note("2026-11-02."),
-		});
-		write(frame, note("2026-11-03."));
-		commit("a review-log-only edit in a note with two Last review markers");
+		// An edit only between a **Last review:** line and **Next review due:**, the region the removed exemption
+		// skipped: it counts now.
+		write(frame, "# Backlog\n\n1. Rule one.\n\n**Last review:** 2026-11-03.\n\n**Next review due:** by count.\n");
+		commit("an edit where the review log used to be");
 		journal([score(1, "backlog", 0, 9), score(1, "parity", 0, 9)]);
 		for (const script of ["parity-debt.sh", "review-debt.sh"])
 		{
@@ -152,7 +125,6 @@ describe("review-debt.sh and parity-debt.sh inside an open /run-backlog run: the
 			expect(r.stdout).toContain(`ceiling reached: ${frame} changed`);
 		}
 	});
-
 	it("the ceiling: pnpm verify itself changing forces it", () =>
 	{
 		reviewed({

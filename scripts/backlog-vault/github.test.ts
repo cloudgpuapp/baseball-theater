@@ -18,6 +18,7 @@ import {
 	request, statusOf, syncIssues, trustedId, writeCache,
 } from "./github.ts";
 import { FakeGithub } from "./github-fake.ts";
+import { LEDGER_MARKER } from "./ledger.ts";
 import type { RecordInput } from "./text-records.ts";
 import {
 	parseRecord, renderFields, renderRecord,
@@ -918,6 +919,13 @@ describe("requests (AC 1)", () =>
 			body: storyBody(),
 		});
 		main(["sync"], fake.run, dir, env);
+		// A story is done only with a completion entry and a newer landed entry (S294 AC 6, in every layout).
+		writeFileSync(join(dir, "AUDIT.md"), `# Ledger\n\n${LEDGER_MARKER}\n`);
+		mkdirSync(join(dir, "audit/2026-11-21"), {
+			recursive: true,
+		});
+		writeFileSync(join(dir, "audit/2026-11-21/20261121T010000Z-S4-completed.md"), "## 2026-11-21 — S4 completed\n\n| Captured (UTC) | `2026-11-21T01:00:00Z` |\n");
+		writeFileSync(join(dir, "audit/2026-11-21/20261121T010100Z-S4-landed.md"), "## 2026-11-21 — S4 landed\n\n| Pull request | #7 |\n");
 		expect(main(["status", "S4", "done"], fake.run, dir, env)).toContain("closed");
 		expect(fake.issues.get(1)!.state_reason).toBe("completed");
 		expect(fake.issues.get(1)!.labels.map((l) => l.name)).toEqual(["story", "status:done"]);

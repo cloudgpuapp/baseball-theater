@@ -25,14 +25,20 @@
  */
 
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import {
-	basename, join, resolve,
+	existsSync, readFileSync, realpathSync,
+} from "node:fs";
+import {
+	basename, join, relative, resolve,
 } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isRunDirectly } from "./run-directly.ts";
 import { parse as parseYaml } from "yaml";
-import { FRAGMENT_NAME, fragmentFiles } from "./ledger.ts";
+import { ledgerPathFor } from "./backlog-dir.ts";
+import {
+	FRAGMENT_NAME, fragmentFiles, fragmentsDirFor, FROZEN_AUDIT_SHA256, readLedger,
+} from "./ledger.ts";
 
 /** The record kinds, as their fragment file names spell them. */
 export const RECORD_KINDS = ["migration", "create", "edit", "snapshot"] as const;
@@ -601,11 +607,66 @@ function flags(argv: string[]): Record<string, string>
 
 const repoRoot = resolve(fileURLToPath(import.meta.url), "../../..");
 
-/** The fragments folder audit.sh writes to (`BT_AUDIT_LEDGER`'s lower-case sibling). */
+/**
+ * The fragments folder audit.sh writes to (`BT_AUDIT_LEDGER`'s lower-case sibling): the resolver's ledger
+ * (backlog-dir.ts ledgerPathFor, S293), so docs/v3/audit in today's layout and the backlog checkout's audit/ when separate.
+ */
 export function fragmentsDir(env: Record<string, string | undefined> = process.env): string
 {
-	const ledger = resolve(repoRoot, env.BT_AUDIT_LEDGER ?? "docs/v3/AUDIT.md");
+	const ledger = resolve(repoRoot, ledgerPathFor(repoRoot, env));
 	return join(ledger, "..", basename(ledger, ".md").toLowerCase());
+}
+
+/**
+ * The records folder `dir` relative to the top of the git checkout holding it (S293): `docs/v3/audit` in today's
+ * layout, `audit` in a backlog checkout; `docs/v3/audit` when it is in no checkout.
+ */
+function recordsPrefix(dir: string): string
+{
+	try
+	{
+		const top = execFileSync("git", ["rev-parse", "--show-toplevel"], {
+			cwd: dir,
+			encoding: "utf8",
+			stdio: ["ignore", "pipe", "ignore"],
+		}).trim();
+		return relative(realpathSync(top), realpathSync(dir));
+	}
+	catch
+	{
+		return "docs/v3/audit";
+	}
+}
+
+/**
+ * What only the records themselves must hold (S293 AC 9; `cli.ts check --backlog-only`, which the backlog commit helper
+ * runs before every push): every fragment parses (ledger.ts readLedger), the frozen AUDIT.md at `auditPath` still
+ * hashes to `pinned` (ledger.ts FROZEN_AUDIT_SHA256 unless a test pins its fixture's), and the text records' hashes,
+ * chains, one recorded item per ID and fields blocks hold ({@link textRecordProblems}). Reads the ledger's folder
+ * alone, never the product tree, the issue cache or GitHub. Empty when all hold.
+ */
+export function recordsOnlyProblems(auditPath: string, pinned: string = FROZEN_AUDIT_SHA256): string[]
+{
+	if (!existsSync(auditPath))
+	{
+		return [`${auditPath} is missing (no backlog records found: run pnpm backlog:clone)`];
+	}
+	const problems: string[] = [];
+	const sha = createHash("sha256").update(readFileSync(auditPath)).digest("hex");
+	if (sha !== pinned)
+	{
+		problems.push(`${auditPath} is frozen (S156, law L13), but its SHA-256 is ${sha.slice(0, 12)}…, not ${pinned.slice(0, 12)}…`);
+	}
+	try
+	{
+		readLedger(auditPath);
+		problems.push(...textRecordProblems(readRecords(fragmentsDirFor(auditPath)), []));
+	}
+	catch (error)
+	{
+		problems.push((error as Error).message);
+	}
+	return problems;
 }
 
 /** The CLI audit.sh calls: `render` prints a record fragment, `newest` prints a body record. */
@@ -704,7 +765,9 @@ export function main(argv: string[]): string
 		//   X <id> <path>                   a migration that rewrote the story's text (its diffs are in it)
 		const dir = fragmentsDir();
 		const all = readRecords(dir);
-		const rel = (file: string) => `docs/v3/audit/${file}`;
+		// Paths as the records' repository names them (S293): docs/v3/audit/… today, audit/… in a backlog checkout.
+		const prefix = recordsPrefix(dir);
+		const rel = (file: string) => `${prefix}/${file}`;
 		const lines: string[] = [];
 		for (const path of rest)
 		{

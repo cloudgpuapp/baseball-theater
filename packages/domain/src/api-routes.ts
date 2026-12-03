@@ -260,6 +260,20 @@ export interface GamePitchTypesResponse {
 }
 
 /**
+ * The range of Postgres's `integer` (`int4`), the type of the columns that hold MLB ids (`game_pk`, `person_id`,
+ * `venue_id`, the team ids): an id outside it can't be stored, and Postgres rejects it even as a value to compare with,
+ * so a query naming one fails rather than finding nothing. So a route that takes an id as any run of digits checks it
+ * against {@link PG_INTEGER_MAX} before any read and answers as for an id BT holds nothing for (the game routes, #849;
+ * the pitch-types route; `PERSON_ID_MAX` and `CLIP_VIEW_GAME_PK_MAX` are this top under their routes' names), and code
+ * that reads an id out of a JSON document keeps only one inside both bounds (the Postgres adapter's `jsonInteger` and
+ * its memory double). One name for the range (#854, ADR-025), so no route borrows another route's.
+ */
+export const PG_INTEGER_MIN = -2147483648;
+
+/** The top of Postgres's `integer` range, 2³¹ − 1: see {@link PG_INTEGER_MIN}. */
+export const PG_INTEGER_MAX = 2147483647;
+
+/**
  * The body of `POST /api/v1/clips/:mediaId/views` (S174 AC 4): the game the clip belongs to, what happened, and where the
  * clip sat in the game's ranked Videos list. Nothing about the viewer. `parseClipViewRequest` checks it.
  */

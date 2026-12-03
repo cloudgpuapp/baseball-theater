@@ -19,10 +19,21 @@ if [ ${#ids[@]} -eq 0 ]; then
 fi
 
 today="$(date +%Y-%m-%d)"
+# The ledgers sit in the backlog checkout since S294's cut (BT_BACKLOG_DIR, or the main checkout's .backlog),
+# found by S293's resolver; docs/v3 in a tree from before it.
+# shellcheck source=lib/backlog-dir.sh
+source scripts/lib/backlog-dir.sh
+backlog_resolve
+# With none, every story would print "no completion entry", a table that looks like a result: refuse instead.
+if [ "$BT_BACKLOG_LAYOUT" = none ]; then
+  echo "reverify-all: no backlog records found: run pnpm backlog:clone (or set BT_BACKLOG_DIR)" >&2
+  exit 2
+fi
+records="$BT_BACKLOG_ROOT"
 for id in "${ids[@]}"; do
   case "$id" in
-    V*) ledger="docs/v3/VAULT-MIGRATION-AUDIT.md" ;;
-    *) ledger="docs/v3/AUDIT.md" ;;
+    V*) ledger="${records}/VAULT-MIGRATION-AUDIT.md" ;;
+    *) ledger="${records}/AUDIT.md" ;;
   esac
   ship="$(shipping_commit "$ledger" "$id")"
   if [ -z "$ship" ]; then

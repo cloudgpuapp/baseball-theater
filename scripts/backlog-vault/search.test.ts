@@ -957,6 +957,23 @@ describe("the seed command (S163 AC 2)", () =>
 		expect(out.queries[0]).toMatch(/^query: seed parity --since abc1234 → /);
 	});
 
+	it("S293: a separate layout's <product>+<records> base goes whole to the debt script, its product side to git", async () =>
+	{
+		const io = stubIo();
+		const gits: string[][] = [];
+		const git = io.git;
+		io.git = (args) =>
+		{
+			gits.push(args);
+			return git(args);
+		};
+		const out = JSON.parse(await main(["seed", "parity", "--since", "abc1234+def5678", "--json"], source(), io)) as { queries: string[] };
+		expect(io.calls.since).toBe("abc1234+def5678");
+		expect(out.queries[0]).toMatch(/^query: seed parity --since abc1234\+def5678 → /);
+		expect(gits.filter((a) => a[0] === "show").map((a) => a[1])).toContain("abc1234:docs/v3/FEATURES.md");
+		await expect(main(["seed", "parity", "--since", "abc1234+"], source(), stubIo())).rejects.toThrow(/seed needs --since <sha>/);
+	});
+
 	it("prints each picked item with its issue link, and an unaccepted bug as unaccepted, not a fake note path or pInfinity", async () =>
 	{
 		const out = await main(["seed", "backlog", "--since", "abc1234"], {
@@ -1209,7 +1226,6 @@ describe("the seed's reach outside the notes (S163 AC 2)", () =>
 
 	it("auditLedgerPath honours BT_AUDIT_LEDGER, as the debt scripts do", () =>
 	{
-		expect(auditLedgerPath({})).toBe(join(REPO_ROOT, "docs/v3/AUDIT.md"));
 		expect(auditLedgerPath({
 			BT_AUDIT_LEDGER: "docs/v3/OTHER.md",
 		})).toBe(join(REPO_ROOT, "docs/v3/OTHER.md"));
