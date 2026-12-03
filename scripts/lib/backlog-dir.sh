@@ -16,11 +16,14 @@
 # BT_AUDIT_LEDGER (which audit.sh, checks.sh, search.ts, text-records.ts, runs.ts and both debt scripts already
 # honour) is exported as <dir>/AUDIT.md unless the caller set it.
 
-# _bt_git_out <dir> <git args…> — git's trimmed stdout in <dir>, or nothing (status 1) when it fails.
+# _bt_git_out <dir> <git args…> — git's trimmed stdout in <dir>, or nothing (status 1) when it fails. The repository
+# is always the one <dir> is in: git exports GIT_DIR to its hooks in a linked worktree (every one under
+# .claude/worktrees/), and GIT_INDEX_FILE to a commit's, and with them inherited every folder, the backlog checkout
+# included, would read as the product's repository (B916, #916), so they are dropped, with GIT_WORK_TREE.
 _bt_git_out() {
   local d="$1"
   shift
-  git -C "$d" "$@" 2>/dev/null
+  env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE git -C "$d" "$@" 2>/dev/null
 }
 
 # _bt_origin <dir> — <dir>'s origin URL as host/owner/repo, lower case (backlog-dir.ts normalizeRemote's rule: the
