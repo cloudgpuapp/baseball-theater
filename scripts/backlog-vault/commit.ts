@@ -45,7 +45,7 @@ import {
 	isAbsolute, join, relative,
 } from "node:path";
 import { parseArgs } from "node:util";
-import { resolveBacklog } from "./backlog-dir.ts";
+import { NO_BACKLOG_MESSAGE, resolveBacklog } from "./backlog-dir.ts";
 import { withDirLock } from "./claims.ts";
 import { isRunDirectly } from "./run-directly.ts";
 
@@ -155,9 +155,13 @@ export function commitBacklog(opts: CommitOptions): CommitResult
 	const env = opts.env ?? process.env;
 	const productRoot = opts.productRoot ?? join(import.meta.dirname, "../..");
 	const layout = resolveBacklog(productRoot, env);
+	if (layout.layout === "none")
+	{
+		throw new BacklogCommitError(`no backlog checkout to commit to: ${NO_BACKLOG_MESSAGE}`);
+	}
 	if (layout.layout !== "separate")
 	{
-		throw new BacklogCommitError("the records are in the product tree (today's layout): they are committed with the code, not by backlog:commit");
+		throw new BacklogCommitError("the records are in the product tree (today's layout, before S294's cut): they are committed with the code, not by backlog:commit");
 	}
 	if (layout.gitDir === undefined)
 	{

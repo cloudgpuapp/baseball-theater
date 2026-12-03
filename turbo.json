@@ -151,8 +151,8 @@
 		// by name (law L16) and the root's, the workspace list; the units' Vitest configs test-load.test.ts
 		// imports; the workflows (laws P11, L12, ci-law, release-order, build-label-workflow,
 		// staging-deployment); the docs under docs/v3/ and changelog.d/ (the laws registry, the ADR's
-		// settings, the backlog notes, the ledger and its frozen AUDIT.md, which check-at-commit, merge-safety,
-		// worktree-for and product-tree.test.ts read or archive); the skills, agents and CLAUDE.md (law L18, the
+		// settings, frame note 00's rules, FEATURES.md and INTENT.md, ARCHITECTURE.md for tool-isolation; the
+		// records left this tree at S294's cut, and law L20 reads that none came back); the skills, agents and CLAUDE.md (law L18, the
 		// pnpm commands the rules name); all of
 		// scripts/, since the pnpm-commands test lists it and reads each shell script there but the graders
 		// (one, the graders' runner, can't be named here: law L12), so only the whole folder puts a script
@@ -164,7 +164,8 @@
 		// finds each enforced law's check in (tools/eslint-rules/, .size-limit.json, .jscpd.json,
 		// codegen.test.ts); and functions/src/** (test-load.test.ts reads every file there). The barrier
 		// tests read the tracked paths under web/src/, packages/domain/, e2e/, fixtures/ and .husky/ from a
-		// pinned list (scripts/laws/fixtures/), not the live tree, so those folders stay out of this list.
+		// pinned list (scripts/laws/fixtures/), not the live tree, so those folders stay out of this list; the
+		// checkout and merge hooks worktree-for.test.ts runs (S294) are named one by one.
 		// The backlog tool's modules they import reach their hash through the workspace dependency on
 		// @bt/backlog-vault (rule 5).
 		"@bt/laws#test": {
@@ -172,6 +173,8 @@
 			"inputs": [
 				"$TURBO_DEFAULT$",
 				"$TURBO_ROOT$/package.json",
+				"$TURBO_ROOT$/.husky/post-checkout",
+				"$TURBO_ROOT$/.husky/post-merge",
 				"$TURBO_ROOT$/pnpm-workspace.yaml",
 				"$TURBO_ROOT$/packages/domain/package.json",
 				"$TURBO_ROOT$/packages/mlb-api/package.json",
@@ -214,12 +217,17 @@
 		// them; the files they declare are the shell scripts beside the unit that they copy into those
 		// repositories and run (audit.sh and lib/, the debt and review-gate scripts, the release and CI-change
 		// scripts, the entry point verify.sh and the lock), the Python plan-review.test.ts
-		// runs, and the root package.json, whose one-script change claims.test.ts replays (S224 AC 5).
+		// runs, the root package.json, whose one-script change claims.test.ts replays (S224 AC 5), the root
+		// .gitignore, whose .backlog lines every layout fixture copies (S293), and the checkout and merge hooks
+		// hooks-backlog.test.ts runs (S294 AC 6).
 		"@bt/backlog-vault#test": {
 			"dependsOn": ["^typecheck"],
 			"inputs": [
 				"$TURBO_DEFAULT$",
 				"$TURBO_ROOT$/package.json",
+				"$TURBO_ROOT$/.gitignore",
+				"$TURBO_ROOT$/.husky/post-checkout",
+				"$TURBO_ROOT$/.husky/post-merge",
 				"$TURBO_ROOT$/scripts/audit.sh",
 				"$TURBO_ROOT$/scripts/lib/**",
 				"$TURBO_ROOT$/scripts/claude-review/**",
@@ -237,17 +245,6 @@
 		// Repo-wide root tasks (rule 3): each reads files of every unit at once and runs no ESLint, tsc
 		// or Vitest. No edge joins them to a unit's task. Each names the root package.json, which holds
 		// its command.
-		"//#backlog:check": {
-			"inputs": [
-				"$TURBO_ROOT$/docs/**",
-				"$TURBO_ROOT$/changelog.d/**",
-				"$TURBO_ROOT$/scripts/**",
-				"$TURBO_ROOT$/CLAUDE.md",
-				"$TURBO_ROOT$/package.json",
-				"$TURBO_ROOT$/.github/**"
-			],
-			"outputs": []
-		},
 		"//#dup:check": {
 			"inputs": [
 				"$TURBO_ROOT$/package.json",

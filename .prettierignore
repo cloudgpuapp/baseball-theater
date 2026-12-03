@@ -21,12 +21,6 @@ openapi/bt-api.v1.baseline.json
 **/*.cjs
 !eslint.config.js
 
-# Story text records (S164): each body is byte-exact, so its stated SHA-256 holds.
-docs/v3/audit/**/*-migration.md
-docs/v3/audit/**/*-create.md
-docs/v3/audit/**/*-edit.md
-docs/v3/audit/**/*-snapshot.md
-
 # The backlog repository's checkout (S293): its own repository, formatted by its own writers
 .backlog/
 # A symlink named .backlog: `.backlog/` above matches only a directory

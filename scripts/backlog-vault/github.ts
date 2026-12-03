@@ -27,9 +27,9 @@
  *                                 .backlog-cache/issues.json (only reads GitHub)
  *   item <ID> [goal]              an item's text, its newest text record laid over its cached issue
  *                                 ({@link itemText}); `goal` prints its /goal line (scripts/goal.sh)
- *   status <ID> <todo|doing|blocked|done|superseded>   the coordinator changes state on GitHub; in the separate
- *                                 layout (S293) `status S<N> done` refuses a story with no landed entry newer than
- *                                 its newest completion ({@link landedProblem}); a bug's and today's layout unchanged
+ *   status <ID> <todo|doing|blocked|done|superseded>   the coordinator changes state on GitHub; `status S<N> done`
+ *                                 refuses a story with no landed entry newer than its newest completion
+ *                                 ({@link landedProblem}; S293, every layout since S294); a bug's is unchanged
  *   label <ID> [--add <l>]… [--remove <l>]…   any label but story, bug and status:* (status sets those)
  *   milestone <ID> <title|none>
  *   apply                         scripts/audit.sh apply: send recorded creates and edits (AC 6)
@@ -58,7 +58,7 @@ import {
 } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-	ledgerPathFor, recordsInGit, resolveForLedger,
+	ledgerPathFor, NO_BACKLOG_MESSAGE, recordsInGit, resolveForLedger,
 } from "./backlog-dir.ts";
 import type { LedgerEntry } from "./ledger.ts";
 import { readLedger } from "./ledger.ts";
@@ -72,7 +72,13 @@ import {
 /** Runs `gh` with these arguments and returns its stdout (with `-i`, the status line and headers first); injected so tests never reach GitHub. */
 export type GhRunner = (args: string[]) => string;
 
-/** The real runner: `gh` itself. A failing exit still returns stdout, whose status line says what failed (a 404, a rate limit). */
+/**
+ * The real runner: `gh` itself. A failing exit still returns stdout, whose status line says what failed (a 404, a rate limit).
+ * `repos/{owner}/{repo}` is the current checkout's repository, as `gh` reads it from its remote, unless
+ * `BT_GITHUB_REPO` (`owner/name`) names one: the backlog repository's CI runs these tools against the product
+ * repository's issues, which stay there (owner, 2026-12-02: "Issues stay, records move (Recommended)"; S294 AC 4), so
+ * it names the product repository explicitly. It is passed to `gh` as its own `GH_REPO`.
+ */
 export const ghRunner: GhRunner = (args) =>
 {
 	try
@@ -81,6 +87,10 @@ export const ghRunner: GhRunner = (args) =>
 			encoding: "utf8",
 			maxBuffer: 256 * 1024 * 1024,
 			stdio: ["ignore", "pipe", "pipe"],
+			env: process.env.BT_GITHUB_REPO ? {
+				...process.env,
+				GH_REPO: process.env.BT_GITHUB_REPO,
+			} : process.env,
 		});
 	}
 	catch (error)
@@ -1383,10 +1393,10 @@ export function mergedPullRequest(io: GithubWriter, n: number): string
 }
 
 /**
- * Why `status S<N> done` must refuse in the separate layout (S293 AC 5), or undefined: the owner's done proof
- * (2026-12-02: "Yes, both (Recommended)") is a completion entry plus a landed entry naming the merged pull request, so
- * the story's newest landed entry must come after its newest completion entry, in ledger order. Only stories: a bug
- * (`B<N>`) has no completion entry, and today's layout keeps its rule until S294 changes the rules.
+ * Why `status S<N> done` must refuse (S293 AC 5; in every layout since S294 AC 6), or undefined: the owner's done
+ * proof (2026-12-02: "Yes, both (Recommended)") is a completion entry plus a landed entry naming the merged pull
+ * request, so the story's newest landed entry must come after its newest completion entry, in ledger order. Only
+ * stories: a bug (`B<N>`) has no completion or landed entry.
  */
 export function landedProblem(entries: LedgerEntry[], id: string): string | undefined
 {
@@ -1488,11 +1498,17 @@ export function main(argv: string[], run: GhRunner = ghRunner, root = repoRoot, 
 			{
 				throw new Error(`status <ID> <${STATUSES.join("|")}>`);
 			}
-			// S293 AC 5: in the separate layout a story is done only once it has landed; today's layout keeps its rule.
-			const layout = resolveForLedger(root, env);
-			if (status === "done" && layout.layout === "separate")
+			// S293 AC 5, in every layout since S294 AC 6: a story is done only once it has landed. A bug needs no landed
+			// entry (landedProblem), so it never reads the ledger here, and with no ledger to read (no backlog checkout
+			// and no BT_AUDIT_LEDGER) a story can't prove it.
+			if (status === "done" && /^S\d+$/i.test(id ?? ""))
 			{
-				const why = landedProblem(readLedger(resolve(root, ledgerPathFor(root, env))), id!);
+				const ledger = resolve(root, ledgerPathFor(root, env));
+				if (!existsSync(ledger))
+				{
+					throw new Error(`${id!.toUpperCase()} can't be marked done with no ledger to read its landed entry from (${ledger}): ${NO_BACKLOG_MESSAGE}`);
+				}
+				const why = landedProblem(readLedger(ledger), id!);
 				if (why !== undefined)
 				{
 					throw new Error(why);

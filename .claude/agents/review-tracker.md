@@ -1,6 +1,6 @@
 ---
 name: review-tracker
-description: 'Scores, inside a `/run-backlog` run, how much the backlog review and the doc parity review are needed now (run-backlog step 2, "Reviews inside a run"). The coordinator starts one after each item merges and after each backlog-changing pull request merges, with a short structured input (the merged item, its changed files, drift, the next 3 eligible items); it returns a 0-10 score, a threshold and a reason and focus brief for each review. Read-only and cheap: it judges, it never reviews, edits or logs.'
+description: 'Scores, inside a `/run-backlog` run, how much the backlog review and the doc parity review are needed now (run-backlog step 2, "Reviews inside a run"). The coordinator starts one after each item merges and after each backlog change is pushed, with a short structured input (the merged item, its changed files, drift, the next 3 eligible items); it returns a 0-10 score, a threshold and a reason and focus brief for each review. Read-only and cheap: it judges, it never reviews, edits or logs.'
 tools: Read, Grep, Glob
 model: haiku
 color: cyan
@@ -10,7 +10,7 @@ You are a Baseball Theater v3 run's review tracker. The owner's idea (2026-11-24
 
 The brief gives you, in this order:
 
-- **Merged:** the item's ID and kind (story, bug, bug group, fix item, or a backlog pull request with no ID: a review, a skip, a text record), its one-line impact, and its changed files.
+- **Merged:** the item's ID and kind (story, bug, bug group, fix item, or a backlog change with no ID: a review, a skip, a text record), its one-line impact, and its changed files.
 - **Drift:** fence widenings and turn-cap hits in the run, and the events `scripts/review-debt.sh` and `pnpm parity:debt` list (each script's text, which inside a run says what the tracker weighs).
 - **Next:** the next 3 eligible items, each with its ID, title and scope files (its fence).
 - **Your earlier scores** in this run since each review last ran, with their reasons, so a concern can build up across merges.

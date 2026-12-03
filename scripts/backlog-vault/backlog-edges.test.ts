@@ -1038,7 +1038,7 @@ describe("round 2: the other writers and gates (COR6, COR7, CON-N4, T-N4)", {
 	timeout: HEAVY,
 }, () =>
 {
-	it("COR6: review-gate.sh with a temporary ledger scans pull requests, as today's layout does", () =>
+	it("COR6: review-gate.sh with a temporary ledger reads it, and since S294 scans no pull request in any layout", () =>
 	{
 		const l = one(separateLayout());
 		const copy = tmp("bt-edge-ledger-");
@@ -1051,7 +1051,7 @@ describe("round 2: the other writers and gates (COR6, COR7, CON-N4, T-N4)", {
 			BT_AUDIT_LEDGER: join(copy, "AUDIT.md"),
 		});
 		expect(r.stdout).toContain("Review debt is due");
-		expect(existsSync(join(l.product, "../gh-called"))).toBe(true);
+		expect(existsSync(join(l.product, "../gh-called"))).toBe(false);
 	});
 
 	it("COR7: a --commit with no value is a usage error, in skip and answers alike", () =>

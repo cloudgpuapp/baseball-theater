@@ -17,7 +17,7 @@ import {
 import type { Claim, RunEvent } from "./claims.ts";
 import {
 	branchesNaming, ClaimsError, compareClaim, hotKeys, isBarrierPath, lockDir, makeClaim, mergeFindings, orderQuestions, outsideClaim,
-	parseFindings, parseQuestions, readClaims, reviewEditsToInFlight, reviewerFlags, rootScriptChange, uncoveredBlocked, withClaimsLock, writeClaim,
+	isOwnRecord, parseFindings, parseQuestions, readClaims, reviewEditsToInFlight, reviewerFlags, rootScriptChange, uncoveredBlocked, withClaimsLock, writeClaim,
 	INSTALL_HOOKS,
 } from "./claims.ts";
 import type { CachedIssue } from "./github.ts";
@@ -476,6 +476,15 @@ describe("reviewEditsToInFlight", () =>
 			.toEqual(["docs/v3/audit/2026-11-21/20261121T000000Z-S9-edit.md"]);
 		const changed = ["docs/v3/backlog/stories/doing/S5.md", "docs/v3/backlog/stories/todo/S6.md", "docs/v3/backlog/bugs/todo/B87.md", "docs/v3/audit/x.md"];
 		expect(reviewEditsToInFlight(changed, ["S5", "B87"])).toEqual(["docs/v3/backlog/stories/doing/S5.md", "docs/v3/backlog/bugs/todo/B87.md"]);
+	});
+
+	it("S294: reads the backlog checkout's paths too (audit/…, no docs/v3/), and isOwnRecord counts them as the item's own", () =>
+	{
+		expect(reviewEditsToInFlight(["audit/2026-12-03/20261203T000000Z-S9-edit.md", "audit/2026-12-03/20261203T000000Z-S8-create.md", "frame/01 Current baseline.md"], ["S9"]))
+			.toEqual(["audit/2026-12-03/20261203T000000Z-S9-edit.md"]);
+		expect(isOwnRecord("S9", "audit/2026-12-03/20261203T000000Z-S9-completed.md")).toBe(true);
+		expect(isOwnRecord("S9", "docs/v3/audit/2026-11-21/20261121T000000Z-S9-completed.md")).toBe(true);
+		expect(isOwnRecord("S9", "audit/2026-12-03/20261203T000000Z-S8-completed.md")).toBe(false);
 	});
 });
 

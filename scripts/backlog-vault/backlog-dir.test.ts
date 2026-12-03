@@ -588,10 +588,13 @@ describe("outside any git checkout, and the defaults", () =>
 			git: bare,
 			separate: false,
 		});
-		// commit.ts with no options reads this checkout, whose records are in today's layout (or none): it refuses.
+		// commit.ts for a folder with no records anywhere refuses, naming the clone step. It is pointed at `bare`, never at
+		// this checkout, whose main checkout may hold a real .backlog since S294's cut.
 		expect(() => commitBacklog({
 			paths: [],
-		})).toThrow(/committed with the code/);
+			productRoot: bare,
+			env: {},
+		})).toThrow(/no backlog checkout to commit to: .*pnpm backlog:clone/);
 	});
 
 	it("the CLI's clone", () =>

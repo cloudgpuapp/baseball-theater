@@ -2,35 +2,37 @@
  * The backlog tool's checks run on the product tree itself (S225, AC 2: a test that reads files outside
  * scripts/ to check a property of the product tree is a law test; owner, 2026-11-28: "Yes, their own unit
  * (Recommended)"). Each test moved here unchanged from the backlog tool's file named above its block,
- * under the same describe title, so its name is the one it had: the real backlog notes, the frozen
- * AUDIT.md (law L13), FEATURES.md and INTENT.md, the recorded text records, the real build graph and the
- * pnpm commands the rules name. The tool's own tests keep their fixtures and temporary repositories, so a
- * change to the docs or the ledger reruns these and replays those. S225's pre-PR review changed two bodies
+ * under the same describe title, so its name is the one it had: the real backlog notes (frame note 00's
+ * rules), FEATURES.md and INTENT.md, the real build graph and the pnpm commands the rules name. The tool's own
+ * tests keep their fixtures and temporary repositories, so a change to the docs reruns these and replays those. S225's pre-PR review changed two bodies
  * and moved one more test in: the barrier tests expand directory entries against scopeRoot() (a pinned list
  * for the folders this task doesn't declare, so the live tree there is no longer checked), and
  * precommit.test.ts's check of the real repository's index joined runPrecommit's block.
+ *
+ * S294 moved the backlog's records (the text records, the ledger fragments, the frozen AUDIT.md, frame notes 01–06)
+ * to the private repository jakelauer/baseball-theater-backlog, and the laws on them (L8, L9, L13) to its CI (owner,
+ * 2026-12-02, asked whether L8, L9 and L13 may move to the backlog repository's CI, L13 be reworded and a new law
+ * forbid records in the product tree: "Approve all three (Recommended)"). So the tests here that read the real
+ * records changed: the barrier tests read the five stories' recorded scope_files from a fixture copied from those
+ * records (product CI has no backlog checkout, the repository being private), and the checks whose point was the real
+ * ledger's contents were removed, each with a note where it stood saying what checks it now.
  */
-import { createHash } from "node:crypto";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import {
-	copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync,
+	copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
-	afterAll, afterEach, beforeEach, describe, expect, it,
+	afterAll, describe, expect, it,
 } from "vitest";
 import { assembleBacklog, buildFromNotes } from "../backlog-vault/assemble.ts";
 import { dryRun } from "../backlog-vault/build-graph.ts";
 import { claimBarrierFlags, normalizeEntries } from "../backlog-vault/claims.ts";
-import { FIXTURE, notesFor } from "../backlog-vault/fixture.ts";
-import { LEDGER_MARKER, parseLedger } from "../backlog-vault/ledger.ts";
 import { readNotes } from "../backlog-vault/notes-dir.ts";
 import { parseBacklog } from "../backlog-vault/parse.ts";
-import {
-	BUILT_DOCS, FROZEN_AUDIT, NOTES_DIR, RETIRED_BACKLOG, runPrecommit,
-} from "../backlog-vault/precommit.ts";
+import { BUILT_DOCS, RETIRED_BACKLOG } from "../backlog-vault/precommit.ts";
 import { featureNames, pillarNames } from "../backlog-vault/source.ts";
 import { renderNotes } from "../backlog-vault/vault.ts";
 import {
@@ -40,8 +42,14 @@ import {
 /** The repository root (this file is scripts/laws/product-tree.test.ts). */
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const ROOT = REPO_ROOT;
-/** The backlog tool's claims CLI, beside the modules the barrier tests call. */
-const CLI = join(REPO_ROOT, "scripts/backlog-vault/claims.ts");
+/**
+ * The scope_files five stories' text records hold, as the barrier tests read them before S294 (`text-records.ts newest
+ * S151`, and `text-records.ts body` on four named records), copied from the backlog repository into a fixture: the
+ * records left the product tree, and records are never edited, so the copy can't go stale.
+ */
+const RECORDED_SCOPES = join(REPO_ROOT, "scripts/laws/fixtures/s224-recorded-scope-files.json");
+const recordedScope = (id: string): string[] =>
+	(JSON.parse(readFileSync(RECORDED_SCOPES, "utf8")) as { stories: Record<string, { scope_files: string[] }> }).stories[id]?.scope_files ?? [];
 
 const temps: string[] = [];
 const temp = (prefix: string) =>
@@ -118,14 +126,8 @@ describe("barrier paths", () =>
 {
 	it("S224 AC 5: S151's recorded scope_files are not a barrier", () =>
 	{
-		// Its newest text record's fields block, decided against this repository's tracked files as scopeRoot() holds them (directory entries expand).
-		const repo = join(dirname(CLI), "../..");
-		const text = spawnSync(process.execPath, [join(dirname(CLI), "text-records.ts"), "newest", "S151"], {
-			cwd: repo,
-			encoding: "utf8",
-		}).stdout;
-		const block = /^scope_files:\n((?:\s+- .*\n)+)/m.exec(text)?.[1] ?? "";
-		const files = normalizeEntries(scopeRoot(), [...block.matchAll(/- "?([^"\n]+)"?/g)].map((m) => m[1] ?? ""));
+		// Its newest text record's fields block (as of S294's copy), decided against this repository's tracked files as scopeRoot() holds them (directory entries expand).
+		const files = normalizeEntries(scopeRoot(), recordedScope("S151"));
 		// It ran alone for these two, files only web builds with.
 		expect(files).toEqual(expect.arrayContaining(["web/vite.config.ts", "web/tsconfig*.json", "web/src/", "packages/domain/"]));
 		expect(claimBarrierFlags(scopeRoot(), files).some(Boolean)).toBe(false);
@@ -133,22 +135,17 @@ describe("barrier paths", () =>
 
 	it("S224 AC 5: other stories' recorded scope_files keep the barriers they should", () =>
 	{
-		// Each story's text record as it was read for this test (records are never edited, so a later edit can't move it).
-		const repo = join(dirname(CLI), "../..");
-		const cases: [string, string, boolean][] = [
-			["S222", "docs/v3/audit/2026-11-28/20261128T183055Z-S222-edit.md", true],
-			["S223", "docs/v3/audit/2026-11-30/20261130T025524Z-S223-edit.md", true],
-			["S204", "docs/v3/audit/2026-11-30/20261130T005420Z-S204-edit.md", false],
-			["S269", "docs/v3/audit/2026-11-29/20261129T233927Z-S269-edit.md", false],
+		// Each story's text record as it was read for this test (records are never edited, so a later edit can't move it); the
+		// fixture names each record's path in the backlog repository.
+		const cases: [string, boolean][] = [
+			["S222", true],
+			["S223", true],
+			["S204", false],
+			["S269", false],
 		];
-		for (const [id, record, barrier] of cases)
+		for (const [id, barrier] of cases)
 		{
-			const text = spawnSync(process.execPath, [join(dirname(CLI), "text-records.ts"), "body", record], {
-				cwd: repo,
-				encoding: "utf8",
-			}).stdout;
-			const block = /^scope_files:\n((?:\s+- .*\n)+)/m.exec(text)?.[1] ?? "";
-			const files = normalizeEntries(scopeRoot(), [...block.matchAll(/- "?([^"\n]+)"?/g)].map((m) => m[1] ?? ""));
+			const files = normalizeEntries(scopeRoot(), recordedScope(id));
 			expect(files.length, id).toBeGreaterThan(3);
 			expect(claimBarrierFlags(scopeRoot(), files).some(Boolean), id).toBe(barrier);
 		}
@@ -165,95 +162,16 @@ describe("barrier paths", () =>
 	});
 });
 
-// From ledger.test.ts.
-describe("parseLedger", () =>
-{
-	it("reads the real docs/v3/AUDIT.md: every dated heading after the marker is an entry", () =>
-	{
-		const audit = readFileSync(fileURLToPath(new URL("../../docs/v3/AUDIT.md", import.meta.url)), "utf8");
-		const after = audit.slice(audit.indexOf(LEDGER_MARKER));
-		expect(parseLedger(audit)).toHaveLength(after.match(/^## \d{4}-\d{2}-\d{2} — /gm)?.length ?? -1);
-	});
-});
+// From ledger.test.ts, and S156's pin of the base commit's parser: both read the real frozen AUDIT.md, which S294 moved
+// to the backlog repository, so they were removed here (owner, 2026-12-02, asked whether L8, L9 and L13 may move to the
+// backlog repository's CI: "Approve all three (Recommended)"). That CI's `cli.ts check` now parses the frozen ledger and
+// every fragment and holds AUDIT.md to FROZEN_AUDIT_SHA256 (law L13), and its append-only step refuses any change to it.
 
-/**
- * What the base commit's parser (S156's base, `8051c3b4`, before fragments) gives for the frozen
- * AUDIT.md: the SHA-256 of `JSON.stringify(parseLedger(AUDIT.md))`, computed once with that parser
- * on the frozen file. Pinned rather than read with `git show`, which fails in CI's depth-1 checkout.
- * Today's parser must give exactly the same entries (S156 AC 5); S156's grader recomputes the pin
- * with the base parser, from history, so it can't drift from it.
- */
-const BASE_PARSER_SHA256 = "8b53568ec81d4bcef6865845bbe0b03b99be8c3df82baa12330a3e483aa1eab4";
-
-describe("parseLedger reads the frozen AUDIT.md exactly as the base commit's parser did (S156)", () =>
-{
-	it("gives the entries the base parser gave", () =>
-	{
-		const now = parseLedger(readFileSync(join(REPO_ROOT, "docs/v3/AUDIT.md"), "utf8"));
-		expect(now.length).toBeGreaterThan(100);
-		expect(createHash("sha256").update(JSON.stringify(now)).digest("hex")).toBe(BASE_PARSER_SHA256);
-	});
-});
-
-// From precommit.test.ts: a temporary repository holding the fixture backlog, as that file's tests use.
+// From precommit.test.ts. Its test that the commit hook refuses a changed or deleted frozen AUDIT.md was removed by
+// S294 with the check itself: the product tree holds no AUDIT.md (law L20), so the hook no longer checks one (S294 AC 6;
+// owner, 2026-12-02: "Approve all three (Recommended)"), and the backlog repository's CI keeps it append-only (law L13).
 describe("runPrecommit", () =>
 {
-	let repo = "";
-	const git = (...args: string[]): string => execFileSync("git", args, {
-		cwd: repo,
-		encoding: "utf8",
-	});
-	beforeEach(() =>
-	{
-		repo = mkdtempSync(join(tmpdir(), "backlog-precommit-"));
-		git("init", "-q");
-		git("config", "user.email", "test@example.com");
-		git("config", "user.name", "Test");
-		git("config", "core.hooksPath", "/dev/null");
-		for (const [path, content] of notesFor(FIXTURE))
-		{
-			mkdirSync(dirname(join(repo, NOTES_DIR, path)), {
-				recursive: true,
-			});
-			writeFileSync(join(repo, NOTES_DIR, path), content);
-		}
-		git("add", "-A");
-		git("commit", "-qm", "base");
-	});
-	afterEach(() =>
-	{
-		rmSync(repo, {
-			recursive: true,
-			force: true,
-		});
-	});
-
-	it("refuses any staged content for the frozen AUDIT.md but its frozen bytes, and its deletion (law L13)", () =>
-	{
-		const frozen = readFileSync(join(REPO_ROOT, FROZEN_AUDIT));
-		mkdirSync(join(repo, "docs/v3"), {
-			recursive: true,
-		});
-		writeFileSync(join(repo, FROZEN_AUDIT), frozen);
-		git("add", FROZEN_AUDIT);
-		// Staging exactly the frozen bytes passes: a merge from stage that resolves AUDIT.md to them.
-		expect(runPrecommit(repo).ok).toBe(true);
-		git("commit", "-qm", "frozen ledger");
-
-		writeFileSync(join(repo, FROZEN_AUDIT), Buffer.concat([frozen, Buffer.from("\n## 2026-11-21 — S9 completed\n")]));
-		git("add", FROZEN_AUDIT);
-		expect(runPrecommit(repo)).toMatchObject({
-			ok: false,
-			message: expect.stringContaining("is frozen history (S156, law L13)"),
-		});
-
-		git("rm", "-q", "-f", FROZEN_AUDIT);
-		expect(runPrecommit(repo)).toMatchObject({
-			ok: false,
-			message: expect.stringContaining("may not be deleted or moved"),
-		});
-	});
-
 	// From precommit.test.ts (S225's pre-PR review): it reads the real repository's index, so it is a law test;
 	// CI's docs job, which runs only these, then refuses a built doc force-added past the commit hook.
 	it("the real repository tracks none of the built docs or the retired BACKLOG.md (works in a shallow clone)", () =>

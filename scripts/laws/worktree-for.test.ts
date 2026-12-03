@@ -13,8 +13,12 @@ import { fileURLToPath } from "node:url";
 import {
 	afterEach, beforeEach, describe, expect, it,
 } from "vitest";
+import {
+	runIn, separateLayout, writeIn,
+} from "../backlog-vault/backlog-layout-fixture.ts";
 
 const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), "../worktree-for.sh");
+const ROOT = join(dirname(SCRIPT), "..");
 
 let repo = "";
 
@@ -93,36 +97,59 @@ describe("worktree-for.sh --no-install", () =>
 
 describe("with no issue cache (S164 AC 3)", () =>
 {
-	it("worktree-for.sh and pnpm backlog:build (what the post-checkout and post-merge hooks run) exit 0 with no cache, saying to sync", () =>
+	it("worktree-for.sh exits 0 with no cache, making the worktree with no network", () =>
 	{
-		const noCache = {
-			...process.env,
-			BT_BACKLOG_CACHE: join(repo, "no-cache"),
-		};
 		const made = spawnSync("bash", ["scripts/worktree-for.sh", "--no-install", "S5", "HEAD"], {
 			cwd: repo,
 			encoding: "utf8",
-			env: noCache,
+			env: {
+				...process.env,
+				BT_BACKLOG_CACHE: join(repo, "no-cache"),
+			},
 		});
 		expect(made.status, made.stderr).toBe(0);
-		// It made the worktree, with no network and no cache.
 		expect(existsSync(join(repo, ".claude/worktrees/S5/.git"))).toBe(true);
-		// The backlog as this checkout has it (git archive, not history: CI's checkout is shallow), built with no cache.
-		const ROOT = join(dirname(SCRIPT), "..");
-		const archive = spawnSync("git", ["archive", "HEAD", "docs/v3", "changelog.d"], {
-			cwd: ROOT,
-			maxBuffer: 256 * 1024 * 1024,
-		});
-		spawnSync("tar", ["-x", "-C", repo], {
-			input: archive.stdout,
-		});
-		const build = spawnSync(process.execPath, [join(ROOT, "scripts/backlog-vault/cli.ts"), "build", "--dir", join(repo, "docs/v3/backlog"),
-			"--audit", join(repo, "docs/v3/AUDIT.md"), "--index", join(repo, "docs/v3/audit.jsonl"), "--quiet"], {
-			encoding: "utf8",
-			env: noCache,
-		});
-		expect(build.status, build.stderr).toBe(0);
-		expect(build.stderr).toContain("run pnpm backlog:sync");
-		expect(readFileSync(join(repo, "docs/v3/INDEX.md"), "utf8")).toContain("No issue cache: run `pnpm backlog:sync`");
+	});
+
+	/**
+	 * What the post-checkout and post-merge hooks run, as they are since S294: the records live in the private backlog
+	 * repository (owner, 2026-12-02: "I think we should do the 2 repos thing. The backlog repo could be just direct
+	 * commits."; asked whether L8, L9 and L13 may move to its CI: "Approve all three (Recommended)"), so a hook builds
+	 * INDEX.md only when a backlog checkout is found, and otherwise says how to clone one, never failing the checkout.
+	 * Before S294 this test built the product tree's own records (`git archive HEAD docs/v3`), which it no longer holds
+	 * (law L20); it now runs the real hooks in the separate layout's fixture (backlog-layout-fixture.ts), once without the
+	 * backlog checkout and once with it and no issue cache.
+	 */
+	it.each([".husky/post-checkout", ".husky/post-merge"])("%s exits 0 with no cache: with no backlog checkout it says to clone one, with one it builds, saying to sync", (hook) =>
+	{
+		const l = separateLayout();
+		try
+		{
+			writeIn(l.product, hook, readFileSync(join(ROOT, hook), "utf8"));
+			writeIn(l.product, "package.json", JSON.stringify({
+				type: "module",
+				scripts: {
+					"backlog:build": "node scripts/backlog-vault/cli.ts build",
+				},
+			}));
+			const noCache = {
+				BT_BACKLOG_CACHE: join(l.product, "../no-cache"),
+			};
+			const without = runIn(l, "sh", [hook], {
+				...noCache,
+				BT_BACKLOG_DIR: undefined,
+			});
+			expect(without.status, without.stderr).toBe(0);
+			expect(without.stderr).toContain("run pnpm backlog:clone");
+			expect(existsSync(join(l.product, "docs/v3/INDEX.md"))).toBe(false);
+			const withBacklog = runIn(l, "sh", [hook], noCache);
+			expect(withBacklog.status, withBacklog.stderr).toBe(0);
+			expect(withBacklog.stderr).toContain("run pnpm backlog:sync");
+			expect(readFileSync(join(l.product, "docs/v3/INDEX.md"), "utf8")).toContain("No issue cache: run `pnpm backlog:sync`");
+		}
+		finally
+		{
+			l.cleanup();
+		}
 	});
 });

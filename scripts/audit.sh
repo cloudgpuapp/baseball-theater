@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Write an entry to the verification ledger: one new file per entry, a ledger fragment,
-# docs/v3/audit/<YYYY-MM-DD>/<stamp>-<ID>-<kind>.md (S156). docs/v3/AUDIT.md is frozen.
+# audit/<YYYY-MM-DD>/<stamp>-<ID>-<kind>.md in the backlog checkout (S156; the backlog repository since S294's cut,
+# docs/v3/audit/ in a tree from before it). Its AUDIT.md is frozen.
 #
 # Story entries record exactly what a story's grader checked and the commit the
 # story shipped in. Review entries record every backlog review pass; parity
@@ -48,9 +49,9 @@
 #
 # Story text (S164): GitHub owns each item's state; the repository records only its text, one-way.
 # create, edit and migration write a text record (scripts/backlog-vault/text-records.ts renders it)
-# without touching GitHub; `apply`, run on an up-to-date stage once the records' ledger pull request
-# merged, sends them (github.ts); in the separate layout (S293, below) it runs on an up-to-date
-# backlog checkout instead. `story` writes a snapshot (the newest text and `done`) before it runs
+# without touching GitHub; `apply`, run on an up-to-date backlog checkout (pnpm backlog:pull) once the writer has
+# pushed them, sends them (github.ts); in a tree from before S294's cut it ran on an up-to-date stage once the
+# records' ledger pull request merged. `story` writes a snapshot (the newest text and `done`) before it runs
 # the grader. No record path takes a status, label or milestone.
 #
 # An answers entry records the owner's answers to a review's questions and what
@@ -86,13 +87,15 @@
 #
 # Unlike a grader this DOES write to the working tree — that is its whole job.
 # It never fabricates results: every check line in a story entry comes from a
-# real grader run captured here. A story is not done until its ledger fragment is
-# committed alongside the code.
+# real grader run captured here. A story is not done until its completion entry is pushed to the backlog
+# repository after the code commit, and its landed entry names the merged pull request (owner, 2026-12-02: "Yes,
+# both (Recommended)").
 #
 # Prints a commit-message summary block to stdout on completion.
 #
-# Where the records go (S293; scripts/lib/backlog-dir.sh): in today's layout docs/v3/AUDIT.md and docs/v3/audit/ in
-# the product tree, exactly as before, and the entry ships in the product commit with the code. In the separate
+# Where the records go (S293; scripts/lib/backlog-dir.sh): since S294's cut the backlog checkout's (the separate
+# layout below); in a tree from before it ("today's layout" in S293's words) docs/v3/AUDIT.md and docs/v3/audit/ in
+# the product tree, and the entry shipped in the product commit with the code. In the separate
 # layout the backlog checkout's AUDIT.md and audit/, and every writer ends by committing its entry there with
 # `pnpm backlog:commit` (scripts/backlog-vault/commit.ts), which pushes to the backlog repository's origin/main.
 # There, before writing, a writer refuses when the backlog tools differ from origin/stage's (commit.ts guard), and:
@@ -151,7 +154,7 @@ else
 fi
 
 usage() {
-  sed -n '2,63p' "$0" | sed 's/^# \{0,1\}//' >&2
+  sed -n '2,64p' "$0" | sed 's/^# \{0,1\}//' >&2
   exit 2
 }
 

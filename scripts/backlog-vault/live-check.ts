@@ -207,10 +207,11 @@ function bodyVerdict(id: string, issue: CachedIssue, chain: TextRecord[], input:
 			sink.note(`${where}: the cache is older than GitHub (its ${what} is already ${newest.file}): pnpm backlog:sync`);
 			return;
 		}
-		// apply never sends a record its Applied comment names again, so the restore is by hand.
+		// apply never sends a record its Applied comment names again, so the restore is by hand. The record sits under
+		// the backlog checkout's audit/ since S294's cut (BT_BACKLOG_DIR, or the main checkout's .backlog).
 		const restore = bug
-			? `restore its fields block by hand on GitHub (node scripts/backlog-vault/text-records.ts body docs/v3/audit/${newest.file})`
-			: `restore it by hand: node scripts/backlog-vault/text-records.ts body docs/v3/audit/${newest.file} | gh api -X PATCH repos/{owner}/{repo}/issues/${issue.number} -F body=@-`;
+			? `restore its fields block by hand on GitHub (node scripts/backlog-vault/text-records.ts body <backlog checkout>/audit/${newest.file})`
+			: `restore it by hand: node scripts/backlog-vault/text-records.ts body <backlog checkout>/audit/${newest.file} | gh api -X PATCH repos/{owner}/{repo}/issues/${issue.number} -F body=@-`;
 		sink.fail(`${where}: unlogged edit: its ${what} went back to ${chain[k]!.file} after ${back.file} was applied; if the owner wants it, adopt it with scripts/audit.sh edit ${id} --adopt --reason "<the owner's words>", else ${restore}`, true);
 		return;
 	}

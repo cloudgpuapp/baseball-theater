@@ -1226,7 +1226,6 @@ describe("the seed's reach outside the notes (S163 AC 2)", () =>
 
 	it("auditLedgerPath honours BT_AUDIT_LEDGER, as the debt scripts do", () =>
 	{
-		expect(auditLedgerPath({})).toBe(join(REPO_ROOT, "docs/v3/AUDIT.md"));
 		expect(auditLedgerPath({
 			BT_AUDIT_LEDGER: "docs/v3/OTHER.md",
 		})).toBe(join(REPO_ROOT, "docs/v3/OTHER.md"));
