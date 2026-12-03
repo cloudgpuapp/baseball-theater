@@ -84,13 +84,25 @@ export interface BacklogPaths
 	warnings: string[];
 }
 
-/** Runs git in `cwd`, returning its trimmed stdout, or undefined when it fails. */
+/**
+ * Runs git in `cwd`, returning its trimmed stdout, or undefined when it fails. The repository is always the one `cwd`
+ * is in: git exports GIT_DIR to its hooks in a linked worktree (every one under .claude/worktrees/), and
+ * GIT_INDEX_FILE to a commit's, and with them inherited every folder, the backlog checkout included, would read as
+ * the product's repository (B916, #916), so they are dropped, with GIT_WORK_TREE.
+ */
 function gitOut(cwd: string, args: string[]): string | undefined
 {
+	const env = {
+		...process.env,
+	};
+	delete env.GIT_DIR;
+	delete env.GIT_WORK_TREE;
+	delete env.GIT_INDEX_FILE;
 	try
 	{
 		return execFileSync("git", args, {
 			cwd,
+			env,
 			encoding: "utf8",
 			stdio: ["ignore", "pipe", "ignore"],
 		}).trim();
