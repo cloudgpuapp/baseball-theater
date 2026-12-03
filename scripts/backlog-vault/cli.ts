@@ -525,8 +525,8 @@ function itemNotes(notes: Map<string, string>): string[]
  * Law L9's tree-reproducible part over the text records (S164 AC 2), read from the ledger's fragments
  * alone (never the cache or GitHub): the chain, hashes and fields blocks (text-records.ts), and, for
  * text recorded since the migration (a `create` or `edit` tip; migrated text already passed these
- * checks as a note at the migration's base), rule 19's Source and L8's design-match criterion. A
- * snapshot recording `done` needs the story's changelog fragment and its `**Baseline:**` line; in the separate layout
+ * checks as a note at the migration's base), rule 19's Source and L8's design-match criterion. A story's
+ * newest snapshot, when it records `done`, needs the story's changelog fragment and its `**Baseline:**` line; in the separate layout
  * the changelog only where this product tree holds the story's shipped commit ({@link changelogHere}).
  */
 async function recordedTextProblems(notes: Map<string, string>): Promise<string[]>
@@ -555,7 +555,10 @@ async function recordedTextProblems(notes: Map<string, string>): Promise<string[
 		}
 	});
 	problems.push(...sourceProblems(stories, await readSourceDocs()), ...designMatchProblems(stories));
-	const snapshots = records.filter((r) => r.kind === "snapshot" && r.status === "done");
+	// Each story's newest snapshot only (records come in stamp order, so the last one wins), as checks.sh
+	// story_snapshot_file picks it: a fix round's `audit.sh story` leaves the older one behind (B917).
+	const newest = new Map(records.filter((r) => r.kind === "snapshot").map((r) => [r.id, r] as const));
+	const snapshots = [...newest.values()].filter((r) => r.status === "done");
 	problems.push(...recordProblems(snapshots.map((r) => ({
 		id: r.id,
 		status: "done",
