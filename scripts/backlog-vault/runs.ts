@@ -27,13 +27,13 @@
  *
  *   node scripts/backlog-vault/runs.ts concurrency [--audit <ledger>] [--run-dir <runs folder>]
  *       prints 2 or 3 from the run entries; 2, naming the run on stderr, while an ended run's journal
- *       (`runs/ended/` in the runs folder, the resolver's by default: backlog-dir.ts runState) has no entry in the tree
+ *       (`runs/ended/` in the runs folder, the resolver's by default: backlog-dir.ts runState) has no entry in the ledger
  *       (oldest to newest by run ID, which is the run's start time, so a run re-recorded later keeps its place;
  *       a run recorded twice is read once, its newest entry standing)
  *   node scripts/backlog-vault/runs.ts id --journal <run.json>          prints the journal's run ID
  *   node scripts/backlog-vault/runs.ts check-end --journal <run.json> --run-dir <runs folder> [--audit <ledger>]
  *       [--abandoned] [--rerecord]   exit 1, saying why, when `audit.sh run` can't record the run truly:
- *       (a) an ended run has no entry in this tree (its entry is missing from the bar and from `concurrency`;
+ *       (a) an ended run has no entry in the ledger (its entry is missing from the bar and from `concurrency`;
  *       not checked for --abandoned, whose entry never counts; for --rerecord, only runs that started earlier);
  *       (b) this run already has an entry; (c) an item is still in flight (not checked for --abandoned); (d) a story
  *       merged in the run and its end-of-run backlog and parity reviews haven't both started after the last one and
@@ -186,7 +186,7 @@ export function endReviewProblems(journal: RunJournal, ledger: LedgerEntry[]): s
 		}
 		else if (!loggedAfter(ledger, review, start.at))
 		{
-			problems.push(`the end-of-run ${name} started (${start.at}) but its verdict entry is not in this tree (a skip or answers entry doesn't count): merge its pull request first`);
+			problems.push(`the end-of-run ${name} started (${start.at}) but its verdict entry is not in the backlog's ledger (a skip or answers entry doesn't count): push it with pnpm backlog:commit first`);
 		}
 	}
 	return problems;
@@ -1566,12 +1566,12 @@ export function main(argv: string[], io: RunsIo = realIo): number
 		case "concurrency":
 		{
 			const entries = runs();
-			// A run that ended without its entry in this tree (its pull request unopened, open or closed
-			// unmerged) may be the newest: never move to 3 without it.
+			// A run that ended without its entry in the backlog's ledger (its entry commit unpushed or set aside, or never
+			// written) may be the newest: never move to 3 without it.
 			const missing = unrecordedEnded(values["run-dir"] ?? runsFolder(), new Set(entries.map((e) => e.run)));
 			if (missing.length > 0)
 			{
-				console.error(`runs.ts concurrency: 2, since ended run ${missing.join(", ")} has no entry in this tree`);
+				console.error(`runs.ts concurrency: 2, since ended run ${missing.join(", ")} has no entry in the ledger`);
 				console.log(2);
 				return 0;
 			}
@@ -1589,14 +1589,14 @@ export function main(argv: string[], io: RunsIo = realIo): number
 			const problems: string[] = [];
 			if (recorded.has(journal.id))
 			{
-				problems.push(values.rerecord ? `run ${journal.id} already has an entry in this tree` : `run ${journal.id} already has an entry in this tree; if its journal is still open, finish moving it with node scripts/backlog-vault/claims.ts run end ${journal.id} --root <main checkout>${abandoned ? " --abandoned" : ""}`);
+				problems.push(values.rerecord ? `run ${journal.id} already has an entry in the ledger` : `run ${journal.id} already has an entry in the ledger; if its journal is still open, finish moving it with node scripts/backlog-vault/claims.ts run end ${journal.id} --root <main checkout>${abandoned ? " --abandoned" : ""}`);
 			}
 			if (!abandoned)
 			{
 				// A re-recorded run is judged only against runs that started before it, so only those must be in.
 				for (const id of unrecordedEnded(values["run-dir"] ?? runsFolder(), recorded).filter((x) => !values.rerecord || x < journal.id))
 				{
-					problems.push(`run ${id} ended but its entry is not in this tree: merge its backlog/run-${id} pull request and branch from the updated origin/stage; or, if its run-${id} worktree still holds the entry uncommitted, commit it there and open its pull request; or, once gh pr view shows that pull request CLOSED (not MERGED), re-record it in a fresh backlog/run-${id} worktree with scripts/audit.sh run --journal <runs folder>/ended/${id}.json (several such runs re-record oldest first, in one such worktree and one pull request)`);
+					problems.push(`run ${id} ended but its entry is not in the backlog's ledger: if its entry commit is waiting in the backlog checkout unpushed (or set aside on a set-aside/<sha> branch by a failed fast check), push it with pnpm backlog:commit; otherwise re-record it with scripts/audit.sh run --journal <runs folder>/ended/${id}.json (several such runs re-record oldest first)`);
 				}
 			}
 			const inFlight = summarizeRun(journal, {}, {

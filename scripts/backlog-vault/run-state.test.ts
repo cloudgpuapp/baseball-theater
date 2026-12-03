@@ -1,22 +1,22 @@
 /**
  * S295: a /run-backlog run's state and the owner's questions live in the backlog repository (runs/<run id>/,
- * runs/between/, runs/ended/, pending/needs-input.md), every reader finds them through the resolver
- * (backlog-dir.ts runState, backlog-dir.sh backlog_run_state), a run commits on every event and pushes at its
- * checkpoints, and its end prunes its reports. Every test runs the real tools, copied into a separate-layout fixture
- * (a product repository and a backlog checkout cloned from a local bare origin: backlog-layout-fixture.ts), so no
- * network and no real backlog is touched.
+ * runs/between/, runs/ended/, pending/needs-input.md) and every reader finds them through the resolver (backlog-dir.ts
+ * runState, backlog-dir.sh backlog_run_state). Every test runs the real tools, copied into a separate-layout fixture
+ * (run-state-fixture.ts), so no network and no real backlog is touched. The commits and pushes are in
+ * run-state-commits.test.ts, the debt scripts and the review fixes in run-state-debt.test.ts and
+ * run-state-review.test.ts.
  */
 
 import {
-	appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync,
+	existsSync, mkdirSync, rmSync, writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
 import {
-	afterEach, describe, expect, it,
+	afterEach, describe, expect, it, vi,
 } from "vitest";
 import type { Layout } from "./backlog-layout-fixture.ts";
 import {
-	commitIn, gitIn, inlineLayout, runIn, SCRIPTS, separateLayout, shellIn, tmp, writeIn,
+	gitIn, inlineLayout, runIn, shellIn, tmp, writeIn,
 } from "./backlog-layout-fixture.ts";
 import {
 	main as backlogDirMain, newJournalPath, oldStateWarnings, openJournalIn, printRunState, runState, runStateIn,
@@ -24,13 +24,9 @@ import {
 import {
 	commitRunState, pushRunState, withRunsLock,
 } from "./claims.ts";
-import { writeCache } from "./github.ts";
-
-/**
- * Each test runs many git, node and shell processes (checklist item 42): measured 2026-12-03 at 2–9 s each alone, the
- * debt scripts' the longest; 60 s leaves room for a loaded machine.
- */
-const HEAVY = 60_000;
+import {
+	claims, dueByCount, freshLayout, HEAVY, start,
+} from "./run-state-fixture.ts";
 
 let layouts: Layout[] = [];
 afterEach(() =>
@@ -38,50 +34,12 @@ afterEach(() =>
 	layouts.forEach((l) => l.cleanup());
 	layouts = [];
 });
-
-/**
- * A separate-layout fixture whose issue cache holds open stories S1–S6, so claims.ts admits them, with the reviewer
- * path list claims.ts asks for each claim (scripts/claude-review/plan-review.py, which the fixture doesn't copy).
- */
+/** A fixture this file cleans up after each test. */
 function fresh(): Layout
 {
-	const l = separateLayout();
+	const l = freshLayout();
 	layouts.push(l);
-	writeIn(l.product, "scripts/claude-review/plan-review.py", readFileSync(join(SCRIPTS, "claude-review/plan-review.py"), "utf8"));
-	writeCache(l.env.BT_BACKLOG_CACHE!, {
-		repo: "o/r",
-		trusted: ["o"],
-		syncedAt: "x",
-		issues: [1, 2, 3, 4, 5, 6].map((k) => ({
-			number: k,
-			title: `S${k}: story`,
-			state: "open",
-			state_reason: null,
-			labels: [{
-				name: "story",
-			}, {
-				name: "status:todo",
-			}],
-			user: {
-				login: "o",
-			},
-			body: "### Backlog fields\n\n```yaml\npriority: 1\n```\n",
-		})),
-	});
 	return l;
-}
-
-/** claims.ts in the fixture's product checkout, with `--root` it. */
-const claims = (l: Layout, ...args: string[]) => runIn(l, "node", ["scripts/backlog-vault/claims.ts", ...args, "--root", l.product]);
-/** The backlog checkout's commit count, and its origin's. */
-const localCount = (l: Layout) => Number(gitIn(l.backlog!, "rev-list", "--count", "HEAD"));
-const remoteCount = (l: Layout) => Number(gitIn(l.remote!, "rev-list", "--count", "main"));
-/** Starts a run; returns its ID. */
-function start(l: Layout): string
-{
-	const r = claims(l, "run", "start", "--n", "4", "--c", "2");
-	expect(r.status, r.stderr).toBe(0);
-	return /run (R\d{8}T\d{6}Z) started/.exec(r.stdout)![1]!;
 }
 
 describe("S295: run state in the backlog repository", {
@@ -191,140 +149,6 @@ describe("S295: run state in the backlog repository", {
 		expect(edit("S2").stderr).not.toContain("in flight");
 	});
 
-	/** Both reviews logged, then six stories done since: due by count outside a run. */
-	function dueByCount(l: Layout): void
-	{
-		for (const kind of ["review", "parity"])
-		{
-			const r = runIn(l, "bash", ["scripts/audit.sh", kind, "--verdict", "continue", "--trigger", "t", "--findings", "query: next 3 → none"]);
-			expect(r.status, r.stderr).toBe(0);
-		}
-		for (const k of [1, 2, 3, 4, 5, 6])
-		{
-			writeIn(l.backlog!, `audit/2099-01-01/20990101T00000${k}Z-S${k}-completed.md`, `## 2099-01-01 — S${k} completed\n\n| Captured (UTC) | \`2099-01-01T00:00:0${k}Z\` |\n`);
-		}
-		commitIn(l.backlog!, "six stories done");
-	}
-	const debtJson = (l: Layout, script: string) =>
-	{
-		const r = runIn(l, "bash", [`scripts/${script}`, "--json", "--in-flight", ""]);
-		expect(r.status, r.stderr).toBe(0);
-		return JSON.parse(r.stdout) as { due: boolean;
-			events: { kind: string }[] };
-	};
-
-	for (const script of ["review-debt.sh", "parity-debt.sh"])
-	{
-		const title = script === "review-debt.sh"
-			? "S295 AC 2: review-debt.sh --json reports the run's tracker for an open run in the backlog's runs folder"
-			: "S295 AC 2: parity-debt.sh reports the run's tracker for an open run in the backlog's runs folder";
-		it(title, () =>
-		{
-			const l = fresh();
-			dueByCount(l);
-			const outside = debtJson(l, script);
-			expect(outside.due).toBe(true);
-			expect(outside.events.map((e) => e.kind)).toContain("count");
-			const id = start(l);
-			// Inside the run the tracker decides: nothing scored, so not due, whatever the count says.
-			expect(debtJson(l, script).due).toBe(false);
-			const text = runIn(l, "bash", [`scripts/${script}`, "--in-flight", ""]);
-			expect(text.status, text.stdout).toBe(0);
-			expect(text.stdout).toContain(`inside run ${id}`);
-			expect(text.stdout).toContain("has scored nothing");
-		});
-	}
-
-	it("S295 AC 3: a run event commits locally and pushes nothing", () =>
-	{
-		const l = fresh();
-		const id = start(l);
-		// run start is a checkpoint: everything is pushed.
-		expect(remoteCount(l)).toBe(localCount(l));
-		const pushed = remoteCount(l);
-		expect(claims(l, "run", "event", "item-start", "S1").status).toBe(0);
-		expect(localCount(l)).toBe(pushed + 1);
-		expect(remoteCount(l)).toBe(pushed);
-		expect(gitIn(l.backlog!, "show", "--name-only", "--format=", "HEAD")).toBe(`runs/${id}/run.json`);
-		expect(gitIn(l.backlog!, "status", "--porcelain")).toBe("");
-	});
-
-	it("S295 AC 3: a checkpoint pushes every commit waiting", () =>
-	{
-		const l = fresh();
-		const id = start(l);
-		const pushed = remoteCount(l);
-		expect(claims(l, "claim", "S1", "--file", "a.ts").status).toBe(0);
-		expect(claims(l, "run", "event", "item-start", "S1").status).toBe(0);
-		// A worker's report, written beside the journal, is swept into the next commit.
-		writeIn(l.backlog!, `runs/${id}/reports/S1-report.md`, "the report\n");
-		const prOpen = claims(l, "run", "event", "pr-open", "S1", "--pr", "7");
-		expect(prOpen.status, prOpen.stderr).toBe(0);
-		expect(remoteCount(l)).toBe(pushed);
-		expect(localCount(l)).toBe(pushed + 3);
-		writeIn(l.backlog!, "pending/needs-input.md", "## A question\n");
-		const merged = claims(l, "run", "event", "merged", "S1");
-		expect(merged.status, merged.stderr).toBe(0);
-		expect(gitIn(l.remote!, "rev-parse", "main")).toBe(gitIn(l.backlog!, "rev-parse", "HEAD"));
-		expect(gitIn(l.remote!, "show", `main:runs/${id}/reports/S1-report.md`)).toBe("the report");
-		expect(gitIn(l.remote!, "show", "main:pending/needs-input.md")).toBe("## A question");
-	});
-
-	it("S295 AC 3: concurrent findings.md and rules-pending.md appends from two clones merge", () =>
-	{
-		const l = fresh();
-		// The attribute S294 set in the backlog repository's .gitattributes.
-		writeIn(l.backlog!, ".gitattributes", "runs/*/findings.md merge=union\nruns/*/rules-pending.md merge=union\n");
-		const id = start(l);
-		writeIn(l.backlog!, `runs/${id}/findings.md`, "# Findings\n");
-		writeIn(l.backlog!, `runs/${id}/rules-pending.md`, "# Rules pending\n");
-		commitIn(l.backlog!, "the run's files");
-		gitIn(l.backlog!, "push", "-q", "origin", "main");
-		const other = join(tmp("bt-other-"), "c");
-		gitIn(l.product, "clone", "-q", l.remote!, other);
-		for (const f of ["findings.md", "rules-pending.md"])
-		{
-			appendFileSync(join(l.backlog!, "runs", id, f), "- S1 | 8 | a.ts | from the first clone\n");
-			appendFileSync(join(other, "runs", id, f), "- S2 | 8 | b.ts | from the second clone\n");
-		}
-		const commitFrom = (dir: string) => runIn(l, "node", ["scripts/backlog-vault/commit.ts", "--message", "findings", "--", join(dir, "runs", id)], {
-			BT_BACKLOG_DIR: dir,
-		});
-		const first = commitFrom(l.backlog!);
-		expect(first.status, first.stderr).toBe(0);
-		const second = commitFrom(other);
-		expect(second.status, second.stderr).toBe(0);
-		expect(second.stdout).toContain("pushed to origin/main");
-		for (const f of ["findings.md", "rules-pending.md"])
-		{
-			const merged = gitIn(l.remote!, "show", `main:runs/${id}/${f}`);
-			expect(merged).toContain("from the first clone");
-			expect(merged).toContain("from the second clone");
-		}
-	});
-
-	it("S295 AC 4: audit.sh run deletes reports/ in the run entry's commit; the commit before still holds them", () =>
-	{
-		const l = fresh();
-		const id = start(l);
-		writeIn(l.backlog!, `runs/${id}/reports/S1-report.md`, "the report\n");
-		expect(claims(l, "run", "event", "item-start", "S1").status).toBe(0);
-		const r = runIn(l, "bash", ["scripts/audit.sh", "run", "--abandoned"]);
-		expect(r.status, `${r.stdout}${r.stderr}`).toBe(0);
-		const changed = gitIn(l.backlog!, "show", "--name-status", "--no-renames", "--format=", "HEAD").split("\n");
-		expect(changed).toContain(`D\truns/${id}/reports/S1-report.md`);
-		expect(changed).toContain(`D\truns/${id}/run.json`);
-		expect(changed).toContain(`A\truns/ended/${id}.json`);
-		expect(changed.some((c) => new RegExp(`^A\\taudit/.*-${id}-run\\.md$`).test(c))).toBe(true);
-		expect(gitIn(l.backlog!, "show", `HEAD~1:runs/${id}/reports/S1-report.md`)).toBe("the report");
-		expect(gitIn(l.remote!, "rev-parse", "main")).toBe(gitIn(l.backlog!, "rev-parse", "HEAD"));
-		expect(existsSync(join(l.backlog!, "runs", id, "reports"))).toBe(false);
-		expect(JSON.parse(readFileSync(join(l.backlog!, "runs/ended", `${id}.json`), "utf8"))).toMatchObject({
-			id,
-			abandoned: true,
-		});
-	});
-
 	it("S295 AC 5: the product checkout's old .run/ and .pending/ are no longer read, and a tool warns once naming the new place", () =>
 	{
 		const l = fresh();
@@ -360,6 +184,31 @@ describe("S295: run state in the backlog repository", {
 		const debt = runIn(l, "bash", ["scripts/review-debt.sh", "--in-flight", ""]);
 		expect(debt.stdout).not.toContain("inside run R20261101T000000Z");
 		expect(once(debt.stderr, join(l.product, ".run")), debt.stderr).toBe(1);
+	});
+
+	it("S295 review: more than one open run is warned about once, naming both", () =>
+	{
+		const dir = tmp("bt-two-runs-");
+		const runs = join(dir, "runs");
+		writeIn(runs, "R20261201T000000Z/run.json", "{}");
+		writeIn(runs, "R20261202T000000Z/run.json", "{}");
+		const errors: string[] = [];
+		const spy = vi.spyOn(console, "error").mockImplementation((m: string) => errors.push(m));
+		try
+		{
+			expect(openJournalIn(runs)).toBe(join(runs, "R20261202T000000Z", "run.json"));
+			openJournalIn(runs);
+		}
+		finally
+		{
+			spy.mockRestore();
+			rmSync(dir, {
+				recursive: true,
+				force: true,
+			});
+		}
+		expect(errors).toHaveLength(1);
+		expect(errors[0]).toContain("R20261201T000000Z, R20261202T000000Z");
 	});
 
 	it("S295 AC 2: the run state's pieces in process: both shapes, an unreadable journal, the warnings and the run-state command", () =>

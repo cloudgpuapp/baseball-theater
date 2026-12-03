@@ -58,9 +58,12 @@ if [ ! -f "$LEDGER" ]; then
 fi
 
 # Quiet while either checkout is dirty: a review's hand edits to the backlog checkout (frame/01, the review log) are
-# work in flight too.
+# work in flight too. A run's state (runs/, pending/) is left out: it changes between a run's commits all the time
+# (S295: committed on every run event), and a run in flight must not silence the gate.
 [ -n "$(git status --porcelain 2>/dev/null)" ] && exit 0
-[ "$BT_BACKLOG_LAYOUT" = separate ] && [ -n "$(git -C "$BT_BACKLOG_GIT" status --porcelain 2>/dev/null)" ] && exit 0
+# Asked from the backlog folder itself (BT_BACKLOG_ROOT, which may be a subfolder of its repository), so `.` and the
+# excludes name its own runs/ and pending/; through _bt_git_out, which drops a hook's GIT_DIR and friends.
+[ "$BT_BACKLOG_LAYOUT" = separate ] && [ -n "$(_bt_git_out "$BT_BACKLOG_ROOT" status --porcelain -- . ':(exclude)runs' ':(exclude)pending')" ] && exit 0
 
 todo=()
 waiting=()

@@ -40,12 +40,14 @@
  *
  * **Committed on every run event, pushed at its checkpoints** (S295 AC 3): when the state is in the backlog
  * repository, every write here (`claim`, `release`, each `run` command) commits the current folder, which sweeps in
- * the findings, rules and reports written beside it, through `pnpm backlog:commit --no-push` (commit.ts) under the
- * claims lock. A run pushes at its checkpoints: `run start` (and `--resume`), the {@link CHECKPOINT_KINDS} events
- * (a park, a merge, a review starting) and `run end`, each committing `pending/` too and then pushing every commit
+ * the findings, rules and reports written beside it, through `pnpm backlog:commit --no-push` (commit.ts) once the
+ * claims lock is released. A run pushes at its checkpoints: `run start` (and `--resume`), the {@link CHECKPOINT_KINDS} events
+ * (a park, a merge, a review starting, the run interrupted) and `run end`, each committing `pending/` too and then pushing every commit
  * waiting, after the claims lock is released (a push may wait on the network). Outside a run, `release` (the item
- * merged or parked) is the checkpoint. A container lost mid-run so loses at most the step in progress. A commit or
- * push that fails is printed, never fatal: the state is written either way, and `pnpm backlog:commit` finishes it.
+ * merged or parked) is the checkpoint. A container lost mid-run so loses only what happened since the last
+ * checkpoint's push. A commit or push that fails (or waits longer than {@link RUN_STATE_LOCK_WAIT_MS} for the commit
+ * lock) is printed, never fatal: the state is written either way, and the next event's commit, or
+ * `pnpm backlog:commit`, finishes it.
 
  * CLI (from the repository root; `--root <dir>` points elsewhere):
  *
@@ -119,7 +121,7 @@
 
 import { spawnSync } from "node:child_process";
 import {
-	existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync,
+	appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync,
 } from "node:fs";
 import {
 	basename, dirname, join, resolve,
@@ -1418,20 +1420,29 @@ export function withClaimsLock<T>(root: string, fn: () => T, waitMs = 10_000): T
 }
 
 /**
- * The run events at which a run pushes (S295 AC 3): an item parked, a pull request merged, a review starting. With
- * `run start`, `run start --resume` and `run end` they are the run's checkpoints, so a container lost mid-run loses at
- * most the step in progress.
+ * The run events at which a run pushes (S295 AC 3): an item parked, a pull request merged, a review starting, the run
+ * interrupted. With `run start`, `run start --resume` and `run end` they are the run's checkpoints: a container lost
+ * mid-run loses what happened since the last checkpoint's push (the commits made since then were local).
  */
-export const CHECKPOINT_KINDS = ["park", "merged", "review-start"];
+export const CHECKPOINT_KINDS = ["park", "merged", "review-start", "interrupted"];
+
+/**
+ * How long a run-state commit or push waits for the commit lock (S295): short, since a checkpoint runs commit.ts twice
+ * and a caller's own time limit (a Bash call's two minutes) must not kill it mid-rebase, leaving a dead holder's lock.
+ * Waiting longer gains nothing: the commit is never fatal, and the next event or checkpoint commits what is left.
+ */
+export const RUN_STATE_LOCK_WAIT_MS = 20_000;
 
 /**
  * Commits `paths` (folders name everything under them, deletions included; one missing from disk is left out) to the
  * backlog repository through `pnpm backlog:commit --no-push` (commit.ts), when `state` is committed; otherwise does
  * nothing (no backlog checkout: the state is the container's own). Call it after the claims lock is released: the
  * commit helper takes its own lock, which a writer pushing over the network may hold for a while, and the claims lock
- * must never wait on it. Every write here is a rename of a finished temporary file (the backlog's .gitignore keeps
- * those out), so whatever the commit finds is whole; a sequence another command is half through (a run ending) is
- * finished by that command's own commit. A failure is printed, never thrown: the state is written either way, and
+ * must never wait on it. The journal and claims are written as a rename of a finished temporary file (the backlog's
+ * .gitignore keeps the temporary files out, from S295's carry-over on), so those are whole when committed; but a folder
+ * commit also takes what agents write there with plain writes (findings.md, a report), which a commit can catch half
+ * written, and the next event's commit then takes the rest. A sequence another command is half through (a run ending)
+ * is finished by that command's own commit. A failure is printed, never thrown: the state is written either way, and
  * the message names the command that commits it.
  */
 export function commitRunState(state: RunState, paths: string[], message: string): void
@@ -1445,7 +1456,7 @@ export function commitRunState(state: RunState, paths: string[], message: string
 	{
 		return;
 	}
-	backlogCommit(["--message", message, "--no-push", "--", ...named], `committing the run state (${named.join(", ")})`);
+	backlogCommit(state, ["--message", message, "--no-push", "--", ...named], `committing the run state (${named.join(", ")})`);
 }
 
 /**
@@ -1456,15 +1467,25 @@ export function pushRunState(state: RunState): void
 {
 	if (state.committed)
 	{
-		backlogCommit([], "pushing the run state");
+		backlogCommit(state, [], "pushing the run state");
 	}
 }
 
-/** Runs this folder's commit.ts with `args`, printing its lines to stderr (stdout is the command's own answer). */
-function backlogCommit(args: string[], what: string): void
+/**
+ * Runs this folder's commit.ts with `args` and a {@link RUN_STATE_LOCK_WAIT_MS} wait for the commit lock, printing its
+ * lines to stderr (stdout is the command's own answer). The child gets `BT_BACKLOG_DIR` as the backlog checkout
+ * `state` was read from (absolute), so a relative one can't resolve to another folder from the child's directory.
+ */
+function backlogCommit(state: RunState, args: string[], what: string): void
 {
-	const r = spawnSync(process.execPath, [join(import.meta.dirname, "commit.ts"), ...args], {
+	// BT_RUN_STATE_LOCK_WAIT_MS is a test seam (milliseconds), so a test can see the wait is short without waiting 20 s.
+	const wait = /^[0-9]+$/.test(process.env.BT_RUN_STATE_LOCK_WAIT_MS ?? "") ? process.env.BT_RUN_STATE_LOCK_WAIT_MS! : String(RUN_STATE_LOCK_WAIT_MS);
+	const r = spawnSync(process.execPath, [join(import.meta.dirname, "commit.ts"), "--lock-wait", wait, ...args], {
 		encoding: "utf8",
+		env: {
+			...process.env,
+			BT_BACKLOG_DIR: dirname(state.runs),
+		},
 	});
 	const out = `${r.stdout ?? ""}${r.stderr ?? ""}`.trim();
 	if (r.status !== 0)
@@ -1518,6 +1539,64 @@ function settleClaims(state: RunState): string | undefined
 	}
 	const between = join(state.runs, BETWEEN_RUNS);
 	return moveClaims(join(between, "claims"), state.claims) ? between : undefined;
+}
+
+/**
+ * The files under `path` (in the backlog checkout) git doesn't hold as committed: changed, new or deleted, read from
+ * the repository's state (`git status --porcelain`), with any GIT_DIR, GIT_WORK_TREE or GIT_INDEX_FILE a hook set
+ * dropped so the question goes to the backlog checkout. A folder that doesn't exist holds none.
+ */
+function uncommittedIn(path: string): string[]
+{
+	if (!existsSync(path))
+	{
+		return [];
+	}
+	const env = {
+		...process.env,
+	};
+	delete env.GIT_DIR;
+	delete env.GIT_WORK_TREE;
+	delete env.GIT_INDEX_FILE;
+	const r = spawnSync("git", ["-C", path, "status", "--porcelain", "--untracked-files=all", "--", "."], {
+		encoding: "utf8",
+		env,
+	});
+	if (r.status !== 0)
+	{
+		throw new RunError(`could not ask git whether ${path} is committed: ${(r.stderr ?? "").trim()}`);
+	}
+	return r.stdout.split("\n").filter(Boolean).map((line) => line.slice(3));
+}
+
+/** The file name of the rule changes waiting for the next rules pull request (backlog-dir.ts RunState.rulesPending). */
+const RULES_PENDING = "rules-pending.md";
+
+/**
+ * Moves the rule changes waiting for the next rules pull request (`rules-pending.md`) from `from` to `to` (S295): they
+ * belong across runs, so `run start` takes them into the run's folder and `run end` puts them back in runs/between/.
+ * Text already at `to` (written there while the other copy existed) is kept, `from`'s appended after it.
+ */
+function moveRulesPending(from: string, to: string): void
+{
+	if (!existsSync(from))
+	{
+		return;
+	}
+	mkdirSync(dirname(to), {
+		recursive: true,
+	});
+	if (existsSync(to))
+	{
+		// A target without a final newline would run its last line into the first appended one.
+		const held = readFileSync(to, "utf8");
+		appendFileSync(to, `${held === "" || held.endsWith("\n") ? "" : "\n"}${readFileSync(from, "utf8")}`);
+		rmSync(from);
+	}
+	else
+	{
+		renameSync(from, to);
+	}
 }
 
 /** A commit a command stages under the claims lock and makes after releasing it ({@link commitRunState}). */
@@ -1798,6 +1877,9 @@ function runCommand(root: string, sub: string, rest: string[], staged: StagedCom
 		if (before.committed)
 		{
 			moveClaims(join(between, "claims"), join(dirname(path), "claims"));
+			// The rule changes waiting for the next rules pull request outlive a run (run-backlog step 0 keeps them): the run
+			// takes them in, and its end puts them back.
+			moveRulesPending(join(between, RULES_PENDING), join(dirname(path), RULES_PENDING));
 		}
 		commit(before, `${journal.id}: start`, [dirname(path), between, before.pending]);
 		console.log(`run ${journal.id} started (n ${n}, c ${c})`);
@@ -1857,6 +1939,17 @@ function runCommand(root: string, sub: string, rest: string[], staged: StagedCom
 			throw new RunError(open ? `run ${open.id} is open, not ${runId ?? "(none named)"}` : "no run is open (no run.json in the runs folder)");
 		}
 		const state = runState(root);
+		// Nothing moves while a report is uncommitted: the commit before the end (main, outside the lock) can fail (the
+		// commit lock busy past RUN_STATE_LOCK_WAIT_MS, or left by a dead process), and pruning then would lose a report
+		// written after the run's last event from every commit (S295 review; owner, 2026-12-02: "Commit, prune at end
+		// (Recommended)").
+		const unsaved = state.committed ? uncommittedIn(state.reports) : [];
+		if (unsaved.length > 0)
+		{
+			throw new RunError(`run ${open.id} not ended: ${unsaved.length} report${unsaved.length === 1 ? " is" : "s are"} not committed yet (${unsaved.slice(0, 3).join(", ")}`
+				+ `${unsaved.length > 3 ? ", …" : ""}), and the end deletes reports/; nothing was moved. Once the backlog commit lock is free (a dead holder's lock removed, `
+				+ "as pnpm backlog:commit's message says), run scripts/audit.sh run again");
+		}
 		const journalPath = state.journal!;
 		const ended = state.ended;
 		const between = join(state.runs, BETWEEN_RUNS);
@@ -1865,6 +1958,7 @@ function runCommand(root: string, sub: string, rest: string[], staged: StagedCom
 			// A claim still held (an abandoned run's) goes back to the between-runs folder, before the journal moves, so an
 			// end interrupted between the two leaves the run open, and settleClaims takes the claim back in.
 			moveClaims(state.claims, join(between, "claims"));
+			moveRulesPending(state.rulesPending, join(between, RULES_PENDING));
 		}
 		mkdirSync(ended, {
 			recursive: true,
@@ -2104,6 +2198,17 @@ function main(argv: string[]): number
 			try
 			{
 				const staged: StagedCommit[] = [];
+				if (id === "end")
+				{
+					// Everything the run wrote is committed before its end deletes reports/ (S295 AC 4; owner, 2026-12-02: "Commit,
+					// prune at end (Recommended)"), so the end's commit (with the run entry, under audit.sh run) is the deletion and
+					// its parent holds every report, one written after the last event included. Outside the lock, as every commit.
+					const pre = runState(root);
+					if (pre.journal !== undefined)
+					{
+						commitRunState(pre, [pre.folder, pre.pending], `run ${pre.runId ?? ""}: before its end`);
+					}
+				}
 				const outcome = withClaimsLock(root, () => runCommand(root, id, positionals.slice(2), staged, values));
 				// The commits, then at a checkpoint the push of every commit waiting, outside the lock (both may wait).
 				commitStaged(staged);

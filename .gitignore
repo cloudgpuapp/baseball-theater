@@ -52,7 +52,8 @@ e2e/playwright-report/
 .designreview/
 
 # The owner's questions before S295, which moved them to the backlog repository's pending/needs-input.md; a checkout
-# that still holds this folder keeps it out of commits (the tools warn that it is no longer read)
+# that still holds this folder keeps it out of commits (with a backlog checkout the tools warn that it has moved; with
+# none they still read it here)
 .pending/
 
 # Obsidian window/pane layout for the docs/v3 vault: changes every time the vault is opened

@@ -302,9 +302,10 @@ describe("C2: the commit helper never leaves a commit in the shared checkout's w
 	});
 
 	/**
-	 * A `git` on PATH (for commit.ts's own git calls only, through its env) that runs the real git, and around a `pull`
-	 * runs `around` with the real git's path in $REAL: "before" stands in for a git that keeps its autostash with no
-	 * unmerged file, "after" for another process pushing to the shared stash while the pull ran.
+	 * A `git` on PATH (for commit.ts's own git calls only, through its env) that runs the real git, and around the pull's
+	 * `rebase --autostash` (a fetch, then that rebase, since S295) runs `around` with the real git's path in $REAL:
+	 * "before" stands in for a git that keeps its autostash with no unmerged file, "after" for another process pushing
+	 * to the shared stash while the pull ran.
 	 */
 	function gitShim(l: Layout, when: "before" | "after", around: string, after = ""): Record<string, string>
 	{
@@ -315,7 +316,7 @@ describe("C2: the commit helper never leaves a commit in the shared checkout's w
 		writeIn(bin, "git", `#!/usr/bin/env bash
 REAL=${JSON.stringify(real)}
 case " $* " in
-  *" pull "*)
+  *" rebase --autostash "*)
     ${when === "before" ? `{ ${around}; } >/dev/null 2>&1; "$REAL" "$@"; rc=$?` : `"$REAL" "$@"; rc=$?; [ $rc -eq 0 ] && { ${around}; } >/dev/null 2>&1`}
     ${after === "" ? "" : `[ $rc -eq 0 ] && { ${after}; } >/dev/null 2>&1`}
     exit $rc ;;

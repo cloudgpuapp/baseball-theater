@@ -5,7 +5,7 @@
  * scripts/audit.sh writer ends by calling this, and never in today's layout, where records still ship in the product
  * commit with the code.
  *
- *   pnpm backlog:commit --message "<m>" [--no-push] -- <path>…   commit the named paths, then rebase, check and push
+ *   pnpm backlog:commit --message "<m>" [--no-push] [--lock-wait <ms>] -- <path>…   commit the named paths, then rebase, check and push
  *   pnpm backlog:commit                                          push every commit waiting (after --no-push ones)
  *   node scripts/backlog-vault/commit.ts guard                   the tool version guard alone (audit.sh, before writing)
  *
@@ -17,9 +17,10 @@
  *    and commits them. A named path already gone from the working tree and the index, its deletion staged (as
  *    `git revert --no-commit` leaves a reverted record, #918), has nothing left to add and is committed as it is; one
  *    that no commit, index entry or file ever held is refused, naming it.
- * 3. Runs `git pull --rebase --autostash` from origin's `main` (so an uncommitted edit elsewhere in the shared checkout,
- *    a frame note half-written by hand, doesn't block every writer), then the fast check (`cli.ts check
- *    --backlog-only`, AC 9) with the product checkout's own cli.ts.
+ * 3. Fetches origin's `main`, then runs `git rebase --autostash` onto it (so an uncommitted edit elsewhere in the
+ *    shared checkout, a frame note half-written by hand, doesn't block every writer) holding the run state's claims
+ *    lock (S295; claims.ts withRunsLock), so no claims.ts write lands between the stash and its apply; then the fast
+ *    check (`cli.ts check --backlog-only`, AC 9) with the product checkout's own cli.ts.
  * 4. Pushes to origin's `main`, retrying a rejected push (someone pushed first) up to {@link PUSH_ATTEMPTS} times with
  *    a doubling backoff, each retry rebasing and checking again.
  *
@@ -51,8 +52,16 @@ import {
 } from "node:path";
 import { parseArgs } from "node:util";
 import { NO_BACKLOG_MESSAGE, resolveBacklog } from "./backlog-dir.ts";
-import { withDirLock } from "./claims.ts";
+import { withDirLock, withRunsLock } from "./claims.ts";
 import { isRunDirectly } from "./run-directly.ts";
+
+/** How long a writer waits for the commit lock by default: an audit.sh writer can wait out another's push. */
+export const COMMIT_LOCK_WAIT_MS = 120_000;
+/**
+ * How long the rebase waits for the run state's claims lock (S295): claims.ts holds it only for a quick write, so a
+ * longer wait means a stuck holder, which the refusal names.
+ */
+export const RUNS_LOCK_WAIT_MS = 30_000;
 
 /** How many times a rejected push is tried in all. */
 export const PUSH_ATTEMPTS = 5;
@@ -124,6 +133,10 @@ export interface CommitOptions
 	env?: Record<string, string | undefined>;
 	/** Where a note that must not wait for the outcome goes at once (an edit moved to the stash); default stderr. */
 	warn?: (m: string) => void;
+	/** How long to wait for the commit lock ({@link COMMIT_LOCK_WAIT_MS} by default; claims.ts's run-state commits wait less). */
+	lockWaitMs?: number;
+	/** How long the rebase waits for the run state's claims lock ({@link RUNS_LOCK_WAIT_MS} by default; tests shorten it). */
+	runsLockWaitMs?: number;
 }
 
 /** Local commits origin's main doesn't have (all of them when it has no such ref yet). */
@@ -197,9 +210,13 @@ export function commitBacklog(opts: CommitOptions): CommitResult
 			{
 				throw new BacklogCommitError(`git add failed in ${dir}: ${add.stderr}`);
 			}
-			if (git(dir, env, ["diff", "--cached", "--quiet", "--", ...rel]).status !== 0)
+			// The commit's pathspec keeps only paths the index or HEAD knows: a folder on disk holding nothing git tracks (an
+			// emptied runs/between/claims/, say) adds without complaint but makes `git commit -- <it>` refuse ("pathspec did
+			// not match"), and it has nothing to commit anyway. Decided from the repository's state, never git's message.
+			const known = rel.filter((p) => git(dir, env, ["ls-files", "--", p]).stdout !== "" || git(dir, env, ["ls-tree", "-r", "--name-only", "HEAD", "--", p]).stdout !== "");
+			if (known.length > 0 && git(dir, env, ["diff", "--cached", "--quiet", "--", ...known]).status !== 0)
 			{
-				const c = git(dir, env, ["commit", "--quiet", "-m", opts.message ?? `records: ${rel.join(", ")}`, "--", ...rel]);
+				const c = git(dir, env, ["commit", "--quiet", "-m", opts.message ?? `records: ${rel.join(", ")}`, "--", ...known]);
 				if (c.status !== 0)
 				{
 					throw new BacklogCommitError(`git commit failed in ${dir}: ${c.stderr}`);
@@ -222,11 +239,12 @@ export function commitBacklog(opts: CommitOptions): CommitResult
 		}
 		return {
 			committed,
-			...pushWithRetries(dir, productRoot, layout.ledger!, env, messages, ours, opts.warn ?? ((m) => console.error(m))),
+			...pushWithRetries(dir, productRoot, layout.ledger!, env, messages, ours, opts.warn ?? ((m) => console.error(m)), layout.runs,
+				opts.runsLockWaitMs ?? RUNS_LOCK_WAIT_MS),
 			messages,
 		};
 	}, {
-		waitMs: 120_000,
+		waitMs: opts.lockWaitMs ?? COMMIT_LOCK_WAIT_MS,
 		tool: "pnpm backlog:commit",
 		failWhenHolderDead: true,
 	});
@@ -282,7 +300,7 @@ function setAside(dir: string, env: Record<string, string | undefined>, why: str
  * newest local commit, which a conflict or a failed check sets aside (the module header).
  */
 function pushWithRetries(dir: string, productRoot: string, ledger: string, env: Record<string, string | undefined>, messages: string[], ours: boolean,
-	warn: (m: string) => void): { pushed: boolean;
+	warn: (m: string) => void, runs: string, runsLockWaitMs: number): { pushed: boolean;
 	unpushed: number }
 {
 	const backoff = Number(env.BT_BACKLOG_PUSH_BACKOFF_MS ?? 1000);
@@ -290,81 +308,100 @@ function pushWithRetries(dir: string, productRoot: string, ledger: string, env: 
 	{
 		// This call's commit is always the newest local one: the tip before each rebase, whatever sha the last one gave it.
 		const tip = git(dir, env, ["rev-parse", "HEAD"]).stdout;
-		const stashBefore = git(dir, env, ["rev-parse", "--verify", "--quiet", "refs/stash"]).stdout;
-		const pull = git(dir, env, ["pull", "--rebase", "--autostash", "--quiet", "origin", "main"]);
-		if (pull.status !== 0)
+		// Fetched outside the claims lock (it may wait on the network), rebased under it (S295): the autostash below stashes
+		// every tracked file with an edit, and a run's state (run.json, findings.md, claims, pending/needs-input.md) is
+		// written by claims.ts and by agents outside this helper's lock; a write landing between the stash and its apply
+		// would make the apply fail and leave that write only in the stash. Under the claims lock claims.ts writes
+		// nothing. No deadlock: this helper takes the commit lock, then the claims lock; claims.ts takes the claims lock
+		// and releases it before it runs this helper (commitRunState, pushRunState), so it never holds the claims lock
+		// while waiting for the commit lock. An agent's plain write to findings.md or a report takes no lock: such a file
+		// is the coordinator's own in practice (it appends findings between steps), so the rebase rarely meets one, and
+		// if it does the warning below names the stash entry holding it.
+		const fetched = git(dir, env, ["fetch", "--quiet", "origin", "main"]);
+		if (fetched.status !== 0)
 		{
-			if (unreachable(pull))
+			if (unreachable(fetched))
 			{
 				return offline(dir, env, messages);
 			}
-			const conflicted = git(dir, env, ["diff", "--name-only", "--diff-filter=U"]).stdout.split("\n").filter(Boolean);
-			const stopped = git(dir, env, ["rev-parse", "--verify", "--quiet", "REBASE_HEAD"]).stdout;
-			git(dir, env, ["rebase", "--abort"]);
-			if (conflicted.length === 0)
-			{
-				throw new BacklogCommitError(`git pull --rebase failed in ${dir}: ${pull.stderr}`);
-			}
-			if (stopped === "")
-			{
-				// Unmerged files with no rebase of ours stopped on them: the checkout was left mid-merge (an earlier stash
-				// pop, say). The commit is made and waits; the push needs the files resolved first.
-				throw new BacklogCommitError(`the backlog checkout has unmerged files, ${conflicted.join(", ")}, so nothing was pushed: resolve them (git -C ${dir} reset --merge; `
-					+ `if they came from a stash pop, the edit may be in git -C ${dir} stash list), then run pnpm backlog:commit, which pushes the commit waiting`);
-			}
-			if (ours && stopped === tip)
-			{
-				const aside = setAside(dir, env, `rebasing onto origin/main conflicts in ${conflicted.join(", ")}`);
-				throw new BacklogCommitError(`rebasing onto origin/main conflicts in ${conflicted.join(", ")}: the rebase was aborted, and your commit was set aside `
-					+ `as ${aside.branch}, leaving the checkout as it was before it; run pnpm backlog:pull, redo the edit on the fresh file and commit again (${aside.back})`);
-			}
-			const short = stopped.slice(0, 7);
-			const subject = git(dir, env, ["log", "-1", "--format=%s", stopped]).stdout;
-			throw new BacklogCommitError(`rebasing onto origin/main conflicts in ${conflicted.join(", ")}: the rebase was aborted; an earlier unpushed commit, ${short} `
-				+ `("${subject}"), conflicts, so nothing was pushed${ours ? " and your commit waits behind it" : ""}: keep it and take it out of the line with `
-				+ `git -C ${dir} branch set-aside/${short} ${stopped} && git -C ${dir} rebase --onto ${stopped}^ ${stopped}, redo its edit on the fresh file, then run pnpm backlog:commit, `
-				+ "which pushes what waits");
+			throw new BacklogCommitError(`git fetch origin main failed in ${dir}: ${fetched.stderr}`);
 		}
-		// Whether the autostash could not be put back is read from the checkout's state, never from git's message, whose
-		// wording changed between versions (2.43: "Applying autostash resulted in conflicts."; 2.56: "Your local changes
-		// are stashed, however applying them resulted in conflicts."). The stash is shared by every process using this
-		// checkout, so it decides nothing destructive:
-		// - unmerged files after a pull that succeeded can only be the autostash's (git refuses to pull over unmerged
-		//   files), so they, and only they, lead to the reset below;
-		// - a stash entry made during the pull whose first parent is this attempt's tip looks like a kept autostash, but
-		//   on a pull that rebased nothing another process's `git stash push` looks the same, so it only warns, naming
-		//   the entry; nothing is reset.
-		const unmergedAfterPull = git(dir, env, ["diff", "--name-only", "--diff-filter=U"]).stdout.split("\n").filter(Boolean);
-		const stashAfter = git(dir, env, ["rev-parse", "--verify", "--quiet", "refs/stash"]).stdout;
-		const autostashKept = stashAfter !== "" && stashAfter !== stashBefore && git(dir, env, ["rev-parse", "--verify", "--quiet", "refs/stash^1"]).stdout === tip;
-		const entry = unmergedAfterPull.length > 0 || autostashKept ? autostashEntry(dir, env, tip) : undefined;
-		const stashed = entry === undefined ? [] : git(dir, env, ["stash", "show", "--name-only", entry]).stdout.split("\n").filter(Boolean);
-		const where = entry === undefined ? `its stash (git -C ${dir} stash list)` : `its stash, ${entry} (git -C ${dir} stash show -p ${entry})`;
-		const files = stashed.length > 0 ? ` (${stashed.join(", ")})` : "";
-		if (unmergedAfterPull.length > 0)
+		withRunsLock(runs, () =>
 		{
-			// The stash's edits conflicted with what came in: git left files unmerged (with markers every reader would read,
-			// or, for a file the other side deleted, not in HEAD at all) and the stash's other edits applied and staged.
-			// `reset --merge` puts every file back to HEAD, so the autostash, which git keeps, is the only copy of those
-			// edits. Assumed safe here: an unmerged file proves the autostash was applied over this tree, and it had just
-			// taken every dirty tracked change; writers only add new files, which stay untracked.
-			const reset = git(dir, env, ["reset", "--quiet", "--merge"]);
-			if (reset.status !== 0)
+			const stashBefore = git(dir, env, ["rev-parse", "--verify", "--quiet", "refs/stash"]).stdout;
+			const pull = git(dir, env, ["rebase", "--autostash", "--quiet", "origin/main"]);
+			if (pull.status !== 0)
 			{
-				const unmerged = git(dir, env, ["diff", "--name-only", "--diff-filter=U"]).stdout.split("\n").filter(Boolean);
-				throw new BacklogCommitError(`the backlog checkout is left with unmerged files, ${unmerged.join(", ")}, after putting back stashed edits (${reset.stderr.split("\n")[0]}): `
-					+ `resolve them (git -C ${dir} reset --merge), the edits being in git -C ${dir} stash list, then run pnpm backlog:commit, which pushes the commit waiting`);
+				const conflicted = git(dir, env, ["diff", "--name-only", "--diff-filter=U"]).stdout.split("\n").filter(Boolean);
+				const stopped = git(dir, env, ["rev-parse", "--verify", "--quiet", "REBASE_HEAD"]).stdout;
+				git(dir, env, ["rebase", "--abort"]);
+				if (conflicted.length === 0)
+				{
+					throw new BacklogCommitError(`git rebase --autostash onto origin/main (under the run state's claims lock) failed in ${dir}: ${pull.stderr}`);
+				}
+				if (stopped === "")
+				{
+					// Unmerged files with no rebase of ours stopped on them: the checkout was left mid-merge (an earlier stash
+					// pop, say). The commit is made and waits; the push needs the files resolved first.
+					throw new BacklogCommitError(`the backlog checkout has unmerged files, ${conflicted.join(", ")}, so nothing was pushed: resolve them (git -C ${dir} reset --merge; `
+						+ `if they came from a stash pop, the edit may be in git -C ${dir} stash list), then run pnpm backlog:commit, which pushes the commit waiting`);
+				}
+				if (ours && stopped === tip)
+				{
+					const aside = setAside(dir, env, `rebasing onto origin/main conflicts in ${conflicted.join(", ")}`);
+					throw new BacklogCommitError(`rebasing onto origin/main conflicts in ${conflicted.join(", ")}: the rebase was aborted, and your commit was set aside `
+						+ `as ${aside.branch}, leaving the checkout as it was before it; run pnpm backlog:pull, redo the edit on the fresh file and commit again (${aside.back})`);
+				}
+				const short = stopped.slice(0, 7);
+				const subject = git(dir, env, ["log", "-1", "--format=%s", stopped]).stdout;
+				throw new BacklogCommitError(`rebasing onto origin/main conflicts in ${conflicted.join(", ")}: the rebase was aborted; an earlier unpushed commit, ${short} `
+					+ `("${subject}"), conflicts, so nothing was pushed${ours ? " and your commit waits behind it" : ""}: keep it and take it out of the line with `
+					+ `git -C ${dir} branch set-aside/${short} ${stopped} && git -C ${dir} rebase --onto ${stopped}^ ${stopped}, redo its edit on the fresh file, then run pnpm backlog:commit, `
+					+ "which pushes what waits");
 			}
-			// Printed at once (not with the outcome's messages, so it is said once), since the call may still fail later.
-			warn(`backlog: uncommitted edits in ${dir}${files} could not be put back after the rebase, so those files hold `
-				+ `the committed text (or are gone, where the other side deleted them); the edits are now only in ${where}`);
-		}
-		else if (autostashKept)
-		{
-			// Never reset here: the entry may be another process's, and what the working tree holds may be its edits.
-			warn(`backlog: uncommitted edits in ${dir}${files} may not have been put back after the rebase: they are safe in ${where}, and the working tree may `
-				+ "hold part of them; nothing was reset");
-		}
+			// Whether the autostash could not be put back is read from the checkout's state, never from git's message, whose
+			// wording changed between versions (2.43: "Applying autostash resulted in conflicts."; 2.56: "Your local changes
+			// are stashed, however applying them resulted in conflicts."). The stash is shared by every process using this
+			// checkout, so it decides nothing destructive:
+			// - unmerged files after a pull that succeeded can only be the autostash's (git refuses to pull over unmerged
+			//   files), so they, and only they, lead to the reset below;
+			// - a stash entry made during the pull whose first parent is this attempt's tip looks like a kept autostash, but
+			//   on a pull that rebased nothing another process's `git stash push` looks the same, so it only warns, naming
+			//   the entry; nothing is reset.
+			const unmergedAfterPull = git(dir, env, ["diff", "--name-only", "--diff-filter=U"]).stdout.split("\n").filter(Boolean);
+			const stashAfter = git(dir, env, ["rev-parse", "--verify", "--quiet", "refs/stash"]).stdout;
+			const autostashKept = stashAfter !== "" && stashAfter !== stashBefore && git(dir, env, ["rev-parse", "--verify", "--quiet", "refs/stash^1"]).stdout === tip;
+			const entry = unmergedAfterPull.length > 0 || autostashKept ? autostashEntry(dir, env, tip) : undefined;
+			const stashed = entry === undefined ? [] : git(dir, env, ["stash", "show", "--name-only", entry]).stdout.split("\n").filter(Boolean);
+			const where = entry === undefined ? `its stash (git -C ${dir} stash list)` : `its stash, ${entry} (git -C ${dir} stash show -p ${entry})`;
+			const files = stashed.length > 0 ? ` (${stashed.join(", ")})` : "";
+			if (unmergedAfterPull.length > 0)
+			{
+				// The stash's edits conflicted with what came in: git left files unmerged (with markers every reader would read,
+				// or, for a file the other side deleted, not in HEAD at all) and the stash's other edits applied and staged.
+				// `reset --merge` puts every file back to HEAD, so the autostash, which git keeps, is the only copy of those
+				// edits. Assumed safe here: an unmerged file proves the autostash was applied over this tree, and it had just
+				// taken every dirty tracked change. Since S295 writers also edit tracked files (a run's journal, findings.md,
+				// claims), but claims.ts makes none of those edits while the rebase holds the claims lock, so what the reset
+				// puts back to HEAD was in the stash, not written after it.
+				const reset = git(dir, env, ["reset", "--quiet", "--merge"]);
+				if (reset.status !== 0)
+				{
+					const unmerged = git(dir, env, ["diff", "--name-only", "--diff-filter=U"]).stdout.split("\n").filter(Boolean);
+					throw new BacklogCommitError(`the backlog checkout is left with unmerged files, ${unmerged.join(", ")}, after putting back stashed edits (${reset.stderr.split("\n")[0]}): `
+						+ `resolve them (git -C ${dir} reset --merge), the edits being in git -C ${dir} stash list, then run pnpm backlog:commit, which pushes the commit waiting`);
+				}
+				// Printed at once (not with the outcome's messages, so it is said once), since the call may still fail later.
+				warn(`backlog: uncommitted edits in ${dir}${files} could not be put back after the rebase, so those files hold `
+					+ `the committed text (or are gone, where the other side deleted them); the edits are now only in ${where}`);
+			}
+			else if (autostashKept)
+			{
+				// Never reset here: the entry may be another process's, and what the working tree holds may be its edits.
+				warn(`backlog: uncommitted edits in ${dir}${files} may not have been put back after the rebase: they are safe in ${where}, and the working tree may `
+					+ "hold part of them; nothing was reset");
+			}
+		}, runsLockWaitMs);
 		const failed = fastCheck(productRoot, ledger, env);
 		if (failed !== undefined)
 		{
@@ -499,14 +536,27 @@ export function main(argv: string[], productRoot: string, env: Record<string, st
 				type: "boolean",
 				default: false,
 			},
+			"lock-wait": {
+				type: "string",
+			},
 		},
 	});
+	// `--lock-wait <ms>`: claims.ts's run-state commits wait less than a writer for the commit lock (S295).
+	// Digits only: Number("") is 0, so an empty value would mean no wait at all.
+	const wait = values["lock-wait"] === undefined ? undefined : Number(values["lock-wait"]);
+	if (wait !== undefined && !/^[0-9]+$/.test(values["lock-wait"]!))
+	{
+		throw new BacklogCommitError(`--lock-wait takes milliseconds, a whole number, not '${values["lock-wait"]}'`);
+	}
 	return commitBacklog({
 		...(values.message === undefined ? {} : {
 			message: values.message,
 		}),
 		paths: positionals,
 		noPush: values["no-push"],
+		...(wait === undefined ? {} : {
+			lockWaitMs: wait,
+		}),
 		productRoot,
 		env,
 	}).messages;

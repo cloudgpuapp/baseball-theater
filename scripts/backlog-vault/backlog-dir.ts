@@ -445,7 +445,8 @@ export interface RunState
 
 /**
  * The open run's journal under the runs folder `runs`: the flat `<runs>/run.json` (no backlog checkout), else the newest
- * `<runs>/R<stamp>/run.json` (only one is ever open; IDs sort by start time). Undefined when none is open.
+ * `<runs>/R<stamp>/run.json` (only one is ever open; IDs sort by start time; more than one is warned about on stderr,
+ * once a process, naming them). Undefined when none is open.
  */
 export function openJournalIn(runs: string): string | undefined
 {
@@ -462,9 +463,20 @@ export function openJournalIn(runs: string): string | undefined
 	{
 		return undefined;
 	}
-	const open = names.filter((n) => /^R\d{8}T\d{6}Z$/.test(n) && existsSync(join(runs, n, "run.json"))).sort().at(-1);
+	const all = names.filter((n) => /^R\d{8}T\d{6}Z$/.test(n) && existsSync(join(runs, n, "run.json"))).sort();
+	const open = all.at(-1);
+	// Only one run is ever open; two journals mean an end that never finished, which a reader must not pass over silently.
+	if (all.length > 1 && !warnedOpen.has(runs))
+	{
+		warnedOpen.add(runs);
+		console.error(`run state: more than one run is open in ${runs} (${all.join(", ")}): reading the newest, ${open}; `
+			+ "record or end the others (scripts/audit.sh run --abandoned, or claims.ts run end) once it is closed");
+	}
 	return open === undefined ? undefined : join(runs, open, "run.json");
 }
+
+/** The runs folders {@link openJournalIn} has warned about, so a process says it once. */
+const warnedOpen = new Set<string>();
 
 /** The run state for a runs folder and a pending folder ({@link RunState}); `committed` says which shape `runs` has. */
 export function runStateIn(runs: string, pending: string, committed: boolean): RunState

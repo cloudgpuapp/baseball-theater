@@ -15,9 +15,9 @@ source "$(dirname "$0")/lib/checks.sh"
 
 check 1 "AC 1: S295's snapshot holds the Owner answer (run reports) line quoting 'Commit, prune at end (Recommended)'"
 check 2 "AC 2: none of runs.ts, claims.ts, in-flight.ts, verify-shadow.ts, search.ts, cli.ts, github.ts, audit.sh, review-debt.sh, parity-debt.sh, story-notes.sh or review-gate.sh names .run/ or .pending/ itself; the resolver gives the run state; its 'S295 AC 2' tests pass (the debt scripts report an open run's tracker from <backlog>/runs/)"
-check 3 "AC 3: claims.ts commits through pnpm backlog:commit --no-push and pushes at the checkpoints (run start, park, merged, review-start, run end); its 'S295 AC 3' tests pass (an event's local commit, a checkpoint's push, two clones' findings.md and rules-pending.md appends merging); commit.ts stages deletions (#918) and its test passes"
+check 3 "AC 3: claims.ts commits through pnpm backlog:commit --no-push and pushes at the checkpoints (run start, park, merged, review-start, interrupted, run end); its 'S295 AC 3' tests pass (an event's local commit, a checkpoint's push, two clones' findings.md and rules-pending.md appends merging); commit.ts stages deletions (#918) and its test passes"
 check 4 "AC 4: audit.sh run deletes the run's reports/ in the run entry's commit and moves run.json to runs/ended/; its 'S295 AC 4' test passes"
-check 5 "AC 5: a tool that finds the product checkout's old .run/ or .pending/ warns once naming the new place (its 'S295 AC 5' test passes); the backlog checkout's history adds runs/ended/R20261125T180846Z.json, runs/ended/R20261128T131047Z.json and pending/needs-input.md, and never holds savant-video-options.md or legal-savant-video.md"
+check 5 "AC 5: a tool that finds the product checkout's old .run/ or .pending/ warns once naming the new place (its 'S295 AC 5' test passes); one commit in the backlog checkout's history adds runs/ended/R20261125T180846Z.json, runs/ended/R20261128T131047Z.json and pending/needs-input.md; the backlog ignores runs/claims.lock/ and runs/**/.*.tmp; its history never holds savant-video-options.md or legal-savant-video.md"
 check 6 "AC 6: no rule file (CLAUDE.md, docs/v3/LOOP.md, frame note 00, .claude/skills/, .claude/agents/) names .run/ or .pending/; CLAUDE.md, LOOP.md, frame note 00 and the run-backlog skill name runs/<run id>/ and pending/needs-input.md and say a run commits on every run event and pushes at its checkpoints"
 check 7 "AC 7: the changed tools' comments say where run state is now (backlog-dir.ts, claims.ts, runs.ts, in-flight.ts, commit.ts, audit.sh, review-debt.sh, parity-debt.sh, story-notes.sh)"
 check 8 "AC 8: no file outside the fence, no shipped grader changed; S295's snapshot records done"
@@ -33,7 +33,10 @@ FRAME00="docs/v3/backlog/frame/00 Baseball Theater v3 — Checkable backlog.md"
 story_own_changed_files S295 "$BASE" . >"$TMP/changed"
 
 # --- The story's own tests, run once (the 60-second budget) ---
-TESTS=(run-state.test.ts commit.test.ts)
+# The story's own files, named by path: a bare name is a substring filter (commit.test.ts also matched
+# precommit.test.ts, and the whole of commit.test.ts ran, 63-81 s under load; S295 review). The B918 proof lives in
+# run-state-commits.test.ts. Four files so Vitest runs them side by side (one file's tests run one after another).
+TESTS=(./run-state.test.ts ./run-state-commits.test.ts ./run-state-debt.test.ts ./run-state-review.test.ts)
 have=()
 for t in "${TESTS[@]}"; do [ -f "$VAULT/$t" ] && have+=("$t"); done
 if [ "${#have[@]}" -gt 0 ]; then
@@ -132,9 +135,21 @@ if [ "${BT_BACKLOG_LAYOUT:-}" != separate ]; then
 	bad 5 "no backlog checkout found (BT_BACKLOG_DIR or the main checkout's .backlog), so the carry-over can't be read"
 else
 	BG="$BT_BACKLOG_GIT"
+	# The carry-over is ONE commit: each path's first adding commit is the same one.
+	carry=""
 	for p in runs/ended/R20261125T180846Z.json runs/ended/R20261128T131047Z.json pending/needs-input.md; do
-		added="$(git -C "$BG" log --format=%h --diff-filter=A -- "$p" 2>/dev/null | tail -1)"
-		[ -n "$added" ] || bad 5 "no commit in the backlog checkout's history adds $p (the carry-over commit)"
+		added="$(git -C "$BG" log --format=%H --diff-filter=A -- "$p" 2>/dev/null | tail -1)"
+		if [ -z "$added" ]; then
+			bad 5 "no commit in the backlog checkout's history adds $p (the carry-over commit)"
+		elif [ -z "$carry" ]; then
+			carry="$added"
+		elif [ "$added" != "$carry" ]; then
+			bad 5 "$p was added by ${added:0:8}, not by the carry-over commit ${carry:0:8} that added the others (AC 5: one commit)"
+		fi
+	done
+	# The claims lock and the atomic writes' temporary files stay out of every commit.
+	for p in runs/claims.lock/pid runs/R20261203T000000Z/claims/.S1.json.123.tmp; do
+		git -C "$BG" check-ignore -q "$p" 2>/dev/null || bad 5 "the backlog checkout does not ignore $p (runs/claims.lock/ and runs/**/.*.tmp in its .gitignore)"
 	done
 	# The third-party key in these reports goes in no repository, private or not.
 	secret="$(git -C "$BG" log --all --format= --name-only 2>/dev/null | grep -E '(^|/)(savant-video-options|legal-savant-video)\.md$' | head -3 || true)"
@@ -167,7 +182,7 @@ has_all 7 scripts/parity-debt.sh "backlog_run_state"
 has_all 7 scripts/lib/story-notes.sh "journal"
 
 # --- Check 8: AC 8: the fence ---
-outside="$(grep -vE '^(scripts/|CLAUDE\.md$|docs/v3/LOOP\.md$|docs/v3/backlog/|\.claude/skills/|\.claude/agents/|\.gitignore$|changelog\.d/S295\.md$)' "$TMP/changed" | grep -v '^$' || true)"
+outside="$(grep -vE '^(scripts/|CLAUDE\.md$|docs/v3/LOOP\.md$|docs/v3/backlog/|\.claude/skills/|\.claude/agents/|\.gitignore$|changelog\.d/(S295|B918)\.md$)' "$TMP/changed" | grep -v '^$' || true)"
 [ -z "$outside" ] || bad 8 "files outside the fence: $(tr '\n' ' ' <<<"$outside")"
 graders="$(grep -E '^scripts/verify-[A-Z][0-9]+\.sh$' "$TMP/changed" | grep -vxF scripts/verify-S295.sh || true)"
 [ -z "$graders" ] || bad 8 "shipped graders changed: $(tr '\n' ' ' <<<"$graders")"

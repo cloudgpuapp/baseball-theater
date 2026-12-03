@@ -39,7 +39,7 @@
 # (owner, 2026-12-02: "Commit, prune at end (Recommended)"): in the backlog repository both are committed with the
 # run entry, in one commit, whose parent still holds the reports (S295 AC 4). It refuses (exit 1, nothing written; `runs.ts check-end`) a run already recorded, a run with
 # an item still in flight, and, so no run is judged without the one before it, any run while an ended
-# run's entry is missing from this tree. Before it writes, check-end also reads stage's CI runs since the
+# run's entry is missing from the ledger. Before it writes, check-end also reads stage's CI runs since the
 # run started through `gh api` (S281) and may wait about 30 minutes for them to settle, so the caller
 # gives it a time limit above that (run-backlog step 6). --abandoned records a run the owner chose not to finish: its
 # entry never counts, so it skips the in-flight and missing-entry checks. --journal re-records an ended
@@ -1023,7 +1023,17 @@ if [ "$MODE" = "run" ]; then
   # "Commit, prune at end (Recommended)"). With no backlog checkout nothing is committed, as before.
   ENDED_PATHS=()
   if ! ended="$(node scripts/backlog-vault/claims.ts run end "$RUN_ID" --root "$main_checkout" --no-commit ${ABANDONED[@]+"${ABANDONED[@]}"})"; then
-    echo "audit: wrote ${FRAG}, but could not end the run: run node scripts/backlog-vault/claims.ts run end ${RUN_ID} --root ${main_checkout}${ABANDONED[@]+ ${ABANDONED[*]}}, then pnpm backlog:commit --message \"run ${RUN_ID}\" -- ${FRAG} ${BT_RUN_RUNS}" >&2
+    if [ -f "$JOURNAL" ]; then
+      # Nothing was moved (run end refuses before it moves anything, e.g. while a report is uncommitted): the entry is
+      # removed, uncommitted, so running audit.sh run again writes it afresh with the end, in one commit (AC 4).
+      rm -f "$FRAG"
+      echo "audit: run ${RUN_ID} was not ended (claims.ts's message above says why), so its entry was not kept; once that is fixed, run scripts/audit.sh run${ABANDONED[@]+ ${ABANDONED[*]}} again," \
+        "which ends it with node scripts/backlog-vault/claims.ts run end ${RUN_ID} --root ${main_checkout} --no-commit${ABANDONED[@]+ ${ABANDONED[*]}} and commits both together" >&2
+      exit 2
+    fi
+    # The follow-up keeps AC 4's single commit: run end --no-commit prints the paths it changed, committed with the entry.
+    echo "audit: wrote ${FRAG}, but could not end the run: run node scripts/backlog-vault/claims.ts run end ${RUN_ID} --root ${main_checkout} --no-commit${ABANDONED[@]+ ${ABANDONED[*]}}," \
+      "then pnpm backlog:commit --message \"run ${RUN_ID}\" -- ${FRAG} <each path it prints> (the run's folder ${BT_RUN_FOLDER}, ${BT_RUN_ENDED}/${RUN_ID}.json and, when they exist, ${BT_RUN_RUNS}/between and the pending folder)" >&2
     exit 2
   fi
   while IFS= read -r p; do [ -n "$p" ] && ENDED_PATHS+=("$p"); done <<<"$ended"
