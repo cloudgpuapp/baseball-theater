@@ -464,7 +464,8 @@ describe("audit.sh run refuses what it can't record truly", () =>
 		writeFileSync(join(repo, ".run/claims.lock/pid"), `${process.pid}\n`);
 		const r = audit(bin, repo, ["run", "--abandoned"]);
 		expect(r.status, `${r.stdout}${r.stderr}`).toBe(2);
-		expect(r.stderr).toMatch(new RegExp(`claims\\.ts run end ${RUN} --root \\S+ --abandoned`));
+		// S295: --no-commit too, so the follow-up keeps the run entry and the end in one commit.
+		expect(r.stderr).toMatch(new RegExp(`claims\\.ts run end ${RUN} --root \\S+ --no-commit --abandoned`));
 	}, 30_000);
 
 	it("audit.sh run refuses an abandoned run already recorded, naming run end --abandoned", () =>

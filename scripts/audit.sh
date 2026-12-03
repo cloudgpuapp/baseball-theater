@@ -22,26 +22,28 @@
 #   scripts/audit.sh create B140 --issue 140 --body-file f          # an accepted bug's fields block
 #   scripts/audit.sh edit S158 --body-file f --reason "…"           # a story's new text, chained
 #   scripts/audit.sh edit S158 --adopt --reason "<owner's words>"   # S165: record the owner's GitHub edit, post its Applied comment
-#   (create|edit … --review: a review's record; refused, exit 1, for an item claimed in .run/claims/)
+#   (create|edit … --review: a review's record; refused, exit 1, for an item claimed in the run folder's claims/)
 #   scripts/audit.sh migration S12 --issue 40 --base <sha> --body-file f [--rewrite-file d]
 #   scripts/audit.sh apply                                          # send merged records to GitHub
 #   scripts/audit.sh landed S293 --pr 912   # S293: the story's shipped commit reached stage through that PR
-#   scripts/audit.sh run [--abandoned]   # S158: the run journal (.run/run.json) as a run entry
-#   scripts/audit.sh run --journal <main checkout>/.run/ended/<id>.json   # re-record an ended run
+#   scripts/audit.sh run [--abandoned]   # S158: the open run's journal (runs/<run id>/run.json) as a run entry
+#   scripts/audit.sh run --journal <backlog>/runs/ended/<id>.json   # re-record an ended run
 #
-# A run entry (S158) records a /run-backlog run: runs.ts summarizes the main checkout's .run/run.json
-# (found through git's common dir, so it works the same from a worktree), its findings per pull request
+# A run entry (S158) records a /run-backlog run: runs.ts summarizes the open run's journal, found through the resolver
+# (scripts/lib/backlog-dir.sh backlog_run_state: the backlog checkout's runs/<run id>/run.json since S295, so it works
+# the same from a worktree), its findings per pull request
 # from the journal's `findings` events (each item's pre-PR review findings; owner, 2026-11-26: "Count
 # pre-PR findings (Recommended)"; read from the journal, not GitHub), and the entry is read back through ledger.ts to set the next run's concurrency
-# (`runs.ts concurrency`). The journal then moves to .run/ended/<run id>.json (`claims.ts run end`,
-# under the claims lock), kept so review-debt.sh still sees its turn-cap hits until the entry reaches
-# stage. It refuses (exit 1, nothing written; `runs.ts check-end`) a run already recorded, a run with
+# (`runs.ts concurrency`). The journal then moves to runs/ended/<run id>.json (`claims.ts run end`,
+# under the claims lock), kept so review-debt.sh still sees its turn-cap hits, and the run's reports/ are deleted
+# (owner, 2026-12-02: "Commit, prune at end (Recommended)"): in the backlog repository both are committed with the
+# run entry, in one commit, whose parent still holds the reports (S295 AC 4). It refuses (exit 1, nothing written; `runs.ts check-end`) a run already recorded, a run with
 # an item still in flight, and, so no run is judged without the one before it, any run while an ended
-# run's entry is missing from this tree. Before it writes, check-end also reads stage's CI runs since the
+# run's entry is missing from the ledger. Before it writes, check-end also reads stage's CI runs since the
 # run started through `gh api` (S281) and may wait about 30 minutes for them to settle, so the caller
 # gives it a time limit above that (run-backlog step 6). --abandoned records a run the owner chose not to finish: its
 # entry never counts, so it skips the in-flight and missing-entry checks. --journal re-records an ended
-# run whose entry pull request was closed unmerged, from its journal, which stays in .run/ended/; it
+# run whose entry was never recorded, from its journal, which stays in runs/ended/; it
 # refuses only while a run that started earlier lacks its entry, and is judged only against those (an
 # abandoned run's journal is marked so there, and stays abandoned when re-recorded). A backlog
 # review's --debt-json <file> (its saved `review-debt.sh --json`) lists the turn-cap hits it read, the
@@ -154,7 +156,7 @@ else
 fi
 
 usage() {
-  sed -n '2,64p' "$0" | sed 's/^# \{0,1\}//' >&2
+  sed -n '2,66p' "$0" | sed 's/^# \{0,1\}//' >&2
   exit 2
 }
 
@@ -409,11 +411,11 @@ if [ "$MODE" = "create" ] || [ "$MODE" = "edit" ] || [ "$MODE" = "migration" ]; 
     esac
   done
   # S165: a review running beside in-flight items never records text for one of them; its finding goes
-  # to the overseer instead. The claims live in the main checkout's .run/claims/ (claims.ts).
+  # to the overseer instead. The claims live in the current run folder's claims/ (claims.ts; backlog_run_state).
   if [ -n "$BY_REVIEW" ]; then
-    main_checkout="$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")"
-    if [ -f "${main_checkout}/.run/claims/${ID}.json" ]; then
-      echo "audit: ${ID} is in flight (claimed in ${main_checkout}/.run/claims/): a review never records its text; pass the finding to the overseer" >&2
+    backlog_run_state || { echo "audit: could not read the run state" >&2; exit 2; }
+    if [ -f "${BT_RUN_CLAIMS}/${ID}.json" ]; then
+      echo "audit: ${ID} is in flight (claimed in ${BT_RUN_CLAIMS}/): a review never records its text; pass the finding to the overseer" >&2
       exit 1
     fi
   fi
@@ -985,18 +987,20 @@ if [ "$MODE" = "run" ]; then
     esac
   done
   main_checkout="$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")"
+  backlog_run_state || { echo "audit: could not read the run state" >&2; exit 2; }
   if [ -n "$REJOURNAL" ]; then
     JOURNAL="$REJOURNAL"
     MODE_FLAGS=(--rerecord)
   else
-    JOURNAL="${main_checkout}/.run/run.json"
+    JOURNAL="$BT_RUN_JOURNAL"
     MODE_FLAGS=()
   fi
+  [ -n "$JOURNAL" ] || { echo "audit: no run is open (no run.json in ${BT_RUN_RUNS})" >&2; exit 2; }
   [ -f "$JOURNAL" ] || { echo "audit: no run is open (${JOURNAL} is missing)" >&2; exit 2; }
   RUNS=(node scripts/backlog-vault/runs.ts --audit "$LEDGER")
   RUN_ID="$("${RUNS[@]}" id --journal "$JOURNAL")" || exit 2
   # What would make the entry untrue refuses before anything is written (runs.ts check-end prints each reason).
-  "${RUNS[@]}" check-end --journal "$JOURNAL" --run-dir "${main_checkout}/.run" ${ABANDONED[@]+"${ABANDONED[@]}"} ${MODE_FLAGS[@]+"${MODE_FLAGS[@]}"}
+  "${RUNS[@]}" check-end --journal "$JOURNAL" --run-dir "$BT_RUN_RUNS" ${ABANDONED[@]+"${ABANDONED[@]}"} ${MODE_FLAGS[@]+"${MODE_FLAGS[@]}"}
   case $? in
     0) ;;
     1) echo "audit: run ${RUN_ID} not recorded" >&2; exit 1 ;;
@@ -1009,14 +1013,32 @@ if [ "$MODE" = "run" ]; then
   "${RUNS[@]}" fragment --journal "$JOURNAL" --date "$TODAY" --stamp "$STAMP" \
     --head "\`${HEAD_SHA}\` (tree ${TREE})" ${ABANDONED[@]+"${ABANDONED[@]}"} >"$FRAG_TMP" || exit 2
   finish_fragment || exit 2
-  backlog_commit "run ${RUN_ID}" "$FRAG" || exit 2
   if [ -n "$REJOURNAL" ]; then
+    backlog_commit "run ${RUN_ID}" "$FRAG" || exit 2
     echo "audit run: re-recorded run ${RUN_ID}'s entry in ${FRAG} from ${JOURNAL}"
     exit 0
   fi
-  node scripts/backlog-vault/claims.ts run end "$RUN_ID" --root "$main_checkout" ${ABANDONED[@]+"${ABANDONED[@]}"} >/dev/null ||
-    { echo "audit: wrote ${FRAG}, but could not move the journal: run node scripts/backlog-vault/claims.ts run end ${RUN_ID} --root ${main_checkout}${ABANDONED[@]+ ${ABANDONED[*]}}" >&2; exit 2; }
-  echo "audit run: wrote run ${RUN_ID}'s entry to ${FRAG}; its journal is now ${main_checkout}/.run/ended/${RUN_ID}.json"
+  # The run ends before the entry is committed: `run end --no-commit` moves the journal to runs/ended/, deletes the
+  # run's reports/ and prints what it changed, so the entry and the end are one commit (S295 AC 4; owner, 2026-12-02:
+  # "Commit, prune at end (Recommended)"). With no backlog checkout nothing is committed, as before.
+  ENDED_PATHS=()
+  if ! ended="$(node scripts/backlog-vault/claims.ts run end "$RUN_ID" --root "$main_checkout" --no-commit ${ABANDONED[@]+"${ABANDONED[@]}"})"; then
+    if [ -f "$JOURNAL" ]; then
+      # Nothing was moved (run end refuses before it moves anything, e.g. while a report is uncommitted): the entry is
+      # removed, uncommitted, so running audit.sh run again writes it afresh with the end, in one commit (AC 4).
+      rm -f "$FRAG"
+      echo "audit: run ${RUN_ID} was not ended (claims.ts's message above says why), so its entry was not kept; once that is fixed, run scripts/audit.sh run${ABANDONED[@]+ ${ABANDONED[*]}} again," \
+        "which ends it with node scripts/backlog-vault/claims.ts run end ${RUN_ID} --root ${main_checkout} --no-commit${ABANDONED[@]+ ${ABANDONED[*]}} and commits both together" >&2
+      exit 2
+    fi
+    # The follow-up keeps AC 4's single commit: run end --no-commit prints the paths it changed, committed with the entry.
+    echo "audit: wrote ${FRAG}, but could not end the run: run node scripts/backlog-vault/claims.ts run end ${RUN_ID} --root ${main_checkout} --no-commit${ABANDONED[@]+ ${ABANDONED[*]}}," \
+      "then pnpm backlog:commit --message \"run ${RUN_ID}\" -- ${FRAG} <each path it prints> (the run's folder ${BT_RUN_FOLDER}, ${BT_RUN_ENDED}/${RUN_ID}.json and, when they exist, ${BT_RUN_RUNS}/between and the pending folder)" >&2
+    exit 2
+  fi
+  while IFS= read -r p; do [ -n "$p" ] && ENDED_PATHS+=("$p"); done <<<"$ended"
+  backlog_commit "run ${RUN_ID}" "$FRAG" ${ENDED_PATHS[@]+"${ENDED_PATHS[@]}"} || exit 2
+  echo "audit run: wrote run ${RUN_ID}'s entry to ${FRAG}; its journal is now ${BT_RUN_ENDED}/${RUN_ID}.json"
   exit 0
 fi
 

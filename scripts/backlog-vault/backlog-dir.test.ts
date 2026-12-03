@@ -170,6 +170,9 @@ describe("the resolver", () =>
 		expect(r.layout).toBe("none");
 		expect(r.ledger).toBeUndefined();
 		expect(r.warnings).toEqual([]);
+		// Run state isn't a record: with no backlog checkout it stays the container's own (S295).
+		expect(r.runs).toBe(join(p, ".run"));
+		expect(r.pending).toBe(join(p, ".pending"));
 		expect(() => pullBacklog(p, {})).toThrow(/pnpm backlog:clone/);
 	});
 

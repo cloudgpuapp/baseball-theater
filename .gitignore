@@ -51,7 +51,9 @@ e2e/playwright-report/
 # Design-match pairs laid out for the owner (pnpm design:review); delete a story's folder after the verdict
 .designreview/
 
-# What waits on the owner (designs in review and their questions), written on request; local notes, never committed
+# The owner's questions before S295, which moved them to the backlog repository's pending/needs-input.md; a checkout
+# that still holds this folder keeps it out of commits (with a backlog checkout the tools warn that it has moved; with
+# none they still read it here)
 .pending/
 
 # Obsidian window/pane layout for the docs/v3 vault: changes every time the vault is opened
@@ -64,7 +66,8 @@ docs/v3/backlog/Backlog.base
 # Vitest shard reports, merged by CI's functions-coverage job (S152)
 .vitest-reports/
 
-# A parallel /run-backlog's overseer state: in-flight claims and gathered findings (S156, scripts/backlog-vault/claims.ts)
+# A /run-backlog run's state before S295, which moved it to the backlog repository's runs/<run id>/ (claims.ts); with
+# no backlog checkout the tools still keep it here, uncommitted, and with one they warn that it is no longer read
 .run/
 # Other checkouts of this repository, one per backlog item (S156, #110: scripts/worktree-for.sh), and
 # each one's ports and Compose project name (already covered by `.env.*`; named so the reason is here)

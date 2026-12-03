@@ -649,7 +649,7 @@ async function printReviewBlocked()
 	console.log(reviewBlocked(await ledgerEntries(), reviewKind()) ? "blocked" : "clear");
 }
 
-/** Prints the items in flight (in-flight.ts): `--in-flight` when given, else the run's claim files under the repo's .run/claims/. */
+/** Prints the items in flight (in-flight.ts): `--in-flight` when given, else the current run folder's claim files (backlog-dir.ts runState). */
 async function printInFlight()
 {
 	console.log(inFlightIds(process.cwd(), values["in-flight"]).join(", "));

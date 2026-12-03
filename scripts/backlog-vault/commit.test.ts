@@ -439,7 +439,7 @@ describe("S293 AC 8: the helper's other paths", {
 		expect(gitIn(l.backlog!, "log", "-1", "--format=%s")).toBe(`records: ${abs.slice(l.backlog!.length + 1)}`);
 		expect(r.pushed).toBe(true);
 		expect(commit(l, [abs]).committed).toBeUndefined();
-		expect(() => commit(l, ["no/such/file.md"])).toThrow(/git add failed/);
+		expect(() => commit(l, ["no/such/file.md"])).toThrow(/no file, index entry or commit in .* holds no\/such\/file\.md/);
 		// Every push loses the race: five rejections, then it stops with the count.
 		const other = otherClone(l);
 		let k = 0;

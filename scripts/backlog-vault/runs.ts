@@ -1,7 +1,8 @@
 /**
  * Run records (S158): what a `/run-backlog` run did, whether it counts, whether it ran clean, and what
- * that means for the next run's concurrency (`C`). The run's journal is `.run/run.json` (claims.ts
- * `run start|event`, {@link RunJournal}); `scripts/audit.sh run` turns it into a ledger entry through
+ * that means for the next run's concurrency (`C`). The run's journal is `runs/<run id>/run.json` in the backlog
+ * checkout (S295; where backlog-dir.ts runState says; claims.ts `run start|event`, {@link RunJournal}); `scripts/audit.sh
+ * run` turns it into a ledger entry through
  * this file, and the next run reads those entries back (ledger.ts, the one parser) to choose `C`.
  *
  * Owner, 2026-11-20, asked whether to write up a definition of a run: "Yes"; asked what follows an unclean run at 3:
@@ -24,15 +25,15 @@
  * Everything but the CLI and what it reaches through {@link RunsIo} (`gh`, `git`, the clock: {@link readStageCi}) is pure
  * (runs.test.ts). CLI (from the repository root):
  *
- *   node scripts/backlog-vault/runs.ts concurrency [--audit <ledger>] [--run-dir <main checkout>/.run]
+ *   node scripts/backlog-vault/runs.ts concurrency [--audit <ledger>] [--run-dir <runs folder>]
  *       prints 2 or 3 from the run entries; 2, naming the run on stderr, while an ended run's journal
- *       (`.run/ended/`, the main checkout's by default, found through git's common dir) has no entry in the tree
+ *       (`runs/ended/` in the runs folder, the resolver's by default: backlog-dir.ts runState) has no entry in the ledger
  *       (oldest to newest by run ID, which is the run's start time, so a run re-recorded later keeps its place;
  *       a run recorded twice is read once, its newest entry standing)
  *   node scripts/backlog-vault/runs.ts id --journal <run.json>          prints the journal's run ID
- *   node scripts/backlog-vault/runs.ts check-end --journal <run.json> --run-dir <main checkout>/.run [--audit <ledger>]
+ *   node scripts/backlog-vault/runs.ts check-end --journal <run.json> --run-dir <runs folder> [--audit <ledger>]
  *       [--abandoned] [--rerecord]   exit 1, saying why, when `audit.sh run` can't record the run truly:
- *       (a) an ended run has no entry in this tree (its entry is missing from the bar and from `concurrency`;
+ *       (a) an ended run has no entry in the ledger (its entry is missing from the bar and from `concurrency`;
  *       not checked for --abandoned, whose entry never counts; for --rerecord, only runs that started earlier);
  *       (b) this run already has an entry; (c) an item is still in flight (not checked for --abandoned); (d) a story
  *       merged in the run and its end-of-run backlog and parity reviews haven't both started after the last one and
@@ -60,8 +61,9 @@
  *       `audit.sh run` and logs its answer as claims.ts `run event clean-verdict`. Its `stageCi` is one read of `stage`'s
  *       CI runs since the run started (S281, `gh api`, REST, no waiting; owner, 2026-11-30: "Yes, check CI (Recommended)"):
  *       the red runs, those in progress and the number read, or, offline or refused, that stage CI was not read and why
- *   node scripts/backlog-vault/runs.ts turn-caps [--audit <ledger>] [--run-dir <main checkout>/.run]
- *       one line per item with a turn-cap hit no backlog review lists: `<ID>\t<turn-cap event JSON>`
+ *   node scripts/backlog-vault/runs.ts turn-caps [--audit <ledger>] [--run-dir <runs folder>]
+ *       one line per item with a turn-cap hit no backlog review lists: `<ID>\t<turn-cap event JSON>`, from the run
+ *       entries, the open run's journal and those in `runs/ended/` (backlog-dir.ts openJournalIn reads either shape)
  *   node scripts/backlog-vault/runs.ts debt-hits --debt-json <file>     the hits a review's seed held, as its row's text
  *   node scripts/backlog-vault/runs.ts review-state --review backlog|parity --journal <run.json> [--changed <what>…]
  *       inside a run, whether that review is due by the review tracker's newest score or the hard ceiling
@@ -81,16 +83,14 @@ import {
 	existsSync, readdirSync, readFileSync,
 } from "node:fs";
 import { execFileSync } from "node:child_process";
-import {
-	dirname, join, resolve,
-} from "node:path";
+import { join, resolve } from "node:path";
 import { isRunDirectly } from "./run-directly.ts";
 import { parseArgs } from "node:util";
 import type {
 	RunEvent, RunJournal, TrackedReview,
 } from "./claims.ts";
 import {
-	RUN_ITEM_KINDS, STAGE_CI_KINDS, TRACKED_REVIEWS, withClaimsLock, writeRunJournal,
+	RUN_ITEM_KINDS, STAGE_CI_KINDS, TRACKED_REVIEWS, withRunsLock, writeJournalFile,
 } from "./claims.ts";
 import type { GhRunner, Sleep } from "./github.ts";
 import {
@@ -98,7 +98,9 @@ import {
 } from "./github.ts";
 import type { LedgerEntry, TurnCapHit } from "./ledger.ts";
 import { formatHits, readLedger } from "./ledger.ts";
-import { ledgerPathFor } from "./backlog-dir.ts";
+import {
+	ledgerPathFor, openJournalIn, runState,
+} from "./backlog-dir.ts";
 import { shadowRow, type ShadowResult } from "./shadow-result.ts";
 
 /** S156's Phase 2 exit criteria: a counted run started at least this many items. (Its drain under 3 hours went with the fixed bar, S224: evidence now.) */
@@ -184,7 +186,7 @@ export function endReviewProblems(journal: RunJournal, ledger: LedgerEntry[]): s
 		}
 		else if (!loggedAfter(ledger, review, start.at))
 		{
-			problems.push(`the end-of-run ${name} started (${start.at}) but its verdict entry is not in this tree (a skip or answers entry doesn't count): merge its pull request first`);
+			problems.push(`the end-of-run ${name} started (${start.at}) but its verdict entry is not in the backlog's ledger (a skip or answers entry doesn't count): push it with pnpm backlog:commit first`);
 		}
 	}
 	return problems;
@@ -1108,13 +1110,14 @@ export function stageCiEvents(journal: RunJournal, read: StageCiRead, at: string
  * tripwires and result record ({@link stageCiEvents}), each write under the claims lock on a freshly read journal, so an
  * event logged meanwhile is kept. Prints each tripwire it logged; warns on stderr when the history was not read or not settled.
  */
-function checkStageCi(journalPath: string, lockRoot: string, startedAt: string, io: RunsIo): void
+function checkStageCi(journalPath: string, runs: string, startedAt: string, io: RunsIo): void
 {
-	const append = (add: (j: RunJournal) => RunEvent[]) => withClaimsLock(lockRoot, () =>
+	// The claims lock is the runs folder's (`runs`), whichever run's journal this is.
+	const append = (add: (j: RunJournal) => RunEvent[]) => withRunsLock(runs, () =>
 	{
 		const j = JSON.parse(readFileSync(journalPath, "utf8")) as RunJournal;
 		j.events.push(...add(j));
-		writeRunJournal(lockRoot, j, journalPath);
+		writeJournalFile(journalPath, j);
 	});
 	const at = new Date(io.now()).toISOString();
 	append(() => [{
@@ -1478,27 +1481,17 @@ function journalHits(path: string): TurnCapHit[]
 	}
 }
 
-/** The run IDs of the ended journals in `<runDir>/ended/` that `recorded` lacks, oldest first. */
-function unrecordedEnded(runDir: string, recorded: Set<string | undefined>): string[]
+/** The run IDs of the ended journals in `<runs>/ended/` that `recorded` lacks, oldest first. */
+function unrecordedEnded(runs: string, recorded: Set<string | undefined>): string[]
 {
-	const ended = join(runDir, "ended");
+	const ended = join(runs, "ended");
 	return existsSync(ended) ? readdirSync(ended).filter((f) => f.endsWith(".json")).map((f) => f.slice(0, -".json".length)).filter((id) => !recorded.has(id)).sort() : [];
 }
 
-/** The main checkout's `.run/`, through git's common dir (as review-debt.sh finds it); undefined outside a repository. */
-function mainRunDir(): string | undefined
+/** The runs folder for the product checkout at the working directory (backlog-dir.ts runState: the backlog's, or the container's own). */
+function runsFolder(): string
 {
-	try
-	{
-		return join(dirname(execFileSync("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], {
-			encoding: "utf8",
-			stdio: ["ignore", "pipe", "ignore"],
-		}).trim()), ".run");
-	}
-	catch
-	{
-		return undefined;
-	}
+	return runState(process.cwd()).runs;
 }
 
 /** The hits a `review-debt.sh --json` report holds, from its `turn-cap` events. */
@@ -1573,13 +1566,12 @@ export function main(argv: string[], io: RunsIo = realIo): number
 		case "concurrency":
 		{
 			const entries = runs();
-			// A run that ended without its entry in this tree (its pull request unopened, open or closed
-			// unmerged) may be the newest: never move to 3 without it.
-			const runDir = values["run-dir"] ?? mainRunDir();
-			const missing = runDir === undefined ? [] : unrecordedEnded(runDir, new Set(entries.map((e) => e.run)));
+			// A run that ended without its entry in the backlog's ledger (its entry commit unpushed or set aside, or never
+			// written) may be the newest: never move to 3 without it.
+			const missing = unrecordedEnded(values["run-dir"] ?? runsFolder(), new Set(entries.map((e) => e.run)));
 			if (missing.length > 0)
 			{
-				console.error(`runs.ts concurrency: 2, since ended run ${missing.join(", ")} has no entry in this tree`);
+				console.error(`runs.ts concurrency: 2, since ended run ${missing.join(", ")} has no entry in the ledger`);
 				console.log(2);
 				return 0;
 			}
@@ -1597,14 +1589,14 @@ export function main(argv: string[], io: RunsIo = realIo): number
 			const problems: string[] = [];
 			if (recorded.has(journal.id))
 			{
-				problems.push(values.rerecord ? `run ${journal.id} already has an entry in this tree` : `run ${journal.id} already has an entry in this tree; if its journal is still open, finish moving it with node scripts/backlog-vault/claims.ts run end ${journal.id} --root <main checkout>${abandoned ? " --abandoned" : ""}`);
+				problems.push(values.rerecord ? `run ${journal.id} already has an entry in the ledger` : `run ${journal.id} already has an entry in the ledger; if its journal is still open, finish moving it with node scripts/backlog-vault/claims.ts run end ${journal.id} --root <main checkout>${abandoned ? " --abandoned" : ""}`);
 			}
 			if (!abandoned)
 			{
 				// A re-recorded run is judged only against runs that started before it, so only those must be in.
-				for (const id of unrecordedEnded(values["run-dir"] ?? ".run", recorded).filter((x) => !values.rerecord || x < journal.id))
+				for (const id of unrecordedEnded(values["run-dir"] ?? runsFolder(), recorded).filter((x) => !values.rerecord || x < journal.id))
 				{
-					problems.push(`run ${id} ended but its entry is not in this tree: merge its backlog/run-${id} pull request and branch from the updated origin/stage; or, if its run-${id} worktree still holds the entry uncommitted, commit it there and open its pull request; or, once gh pr view shows that pull request CLOSED (not MERGED), re-record it in a fresh backlog/run-${id} worktree with scripts/audit.sh run --journal <main checkout>/.run/ended/${id}.json (several such runs re-record oldest first, in one such worktree and one pull request)`);
+					problems.push(`run ${id} ended but its entry is not in the backlog's ledger: if its entry commit is waiting in the backlog checkout unpushed (or set aside on a set-aside/<sha> branch by a failed fast check), push it with pnpm backlog:commit; otherwise re-record it with scripts/audit.sh run --journal <runs folder>/ended/${id}.json (several such runs re-record oldest first)`);
 				}
 			}
 			const inFlight = summarizeRun(journal, {}, {
@@ -1627,7 +1619,7 @@ export function main(argv: string[], io: RunsIo = realIo): number
 			{
 				if (problems.length === 0)
 				{
-					checkStageCi(values.journal ?? "", dirname(resolve(values["run-dir"] ?? ".run")), journal.startedAt, io);
+					checkStageCi(values.journal ?? "", resolve(values["run-dir"] ?? runsFolder()), journal.startedAt, io);
 				}
 				else
 				{
@@ -1698,7 +1690,11 @@ export function main(argv: string[], io: RunsIo = realIo): number
 			const read = ledger.filter((e) => e.kind === "run").flatMap((e) => e.turnCaps ?? []);
 			if (values["run-dir"])
 			{
-				read.push(...journalHits(join(values["run-dir"], "run.json")));
+				const open = openJournalIn(values["run-dir"]);
+				if (open !== undefined)
+				{
+					read.push(...journalHits(open));
+				}
 				const ended = join(values["run-dir"], "ended");
 				if (existsSync(ended))
 				{

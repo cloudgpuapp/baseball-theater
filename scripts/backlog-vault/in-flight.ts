@@ -4,16 +4,17 @@
  * many there are beside the `done` count, since a review that falls due starts beside them rather
  * than waiting for them (owner, 2026-11-20: "Run them in parallel (Recommended)").
  *
- * Read from `--in-flight S1,S2` when the overseer passes it, else from the claim files the run
- * keeps in the git-ignored `.run/claims/<ID>.json` (claims.ts writes them; only their names are
- * read here, so this never depends on what a claim holds).
+ * Read from `--in-flight S1,S2` when the overseer passes it, else from the claim files in the current
+ * run folder's `claims/<ID>.json` (S295: backlog-dir.ts runState, the backlog checkout's `runs/<run id>/`,
+ * or `runs/between/` outside any run; claims.ts writes them; only their names are read here, so this never
+ * depends on what a claim holds).
  *
  *   node scripts/backlog-vault/in-flight.ts check <IDs>   exit 0 when <IDs> is empty or comma-separated
  *       item IDs exactly (`S9,F1`: no spaces, upper case), else exit 2 naming what isn't one
  */
 
 import { readdirSync } from "node:fs";
-import { join } from "node:path";
+import { runState } from "./backlog-dir.ts";
 import { isRunDirectly } from "./run-directly.ts";
 
 /**
@@ -25,7 +26,8 @@ export const ITEM_ID = /^[SBFV][0-9]+$/;
 
 /**
  * The in-flight IDs, in order, each once: from `flag` (comma- or space-separated) when it is given,
- * even empty (an explicit "none"), else from `<root>/.run/claims/*.json`, or none when that is missing.
+ * even empty (an explicit "none"), else from the claim files runState finds for the product checkout
+ * `root` (any of its worktrees), or none when that folder is missing.
  */
 export function inFlightIds(root: string, flag?: string): string[]
 {
@@ -39,7 +41,7 @@ function claimedIds(root: string): string[]
 	let names: string[];
 	try
 	{
-		names = readdirSync(join(root, ".run", "claims"));
+		names = readdirSync(runState(root).claims);
 	}
 	catch
 	{

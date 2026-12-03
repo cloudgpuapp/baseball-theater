@@ -58,9 +58,12 @@ if [ ! -f "$LEDGER" ]; then
 fi
 
 # Quiet while either checkout is dirty: a review's hand edits to the backlog checkout (frame/01, the review log) are
-# work in flight too.
+# work in flight too. A run's state (runs/, pending/) is left out: it changes between a run's commits all the time
+# (S295: committed on every run event), and a run in flight must not silence the gate.
 [ -n "$(git status --porcelain 2>/dev/null)" ] && exit 0
-[ "$BT_BACKLOG_LAYOUT" = separate ] && [ -n "$(git -C "$BT_BACKLOG_GIT" status --porcelain 2>/dev/null)" ] && exit 0
+# Asked from the backlog folder itself (BT_BACKLOG_ROOT, which may be a subfolder of its repository), so `.` and the
+# excludes name its own runs/ and pending/; through _bt_git_out, which drops a hook's GIT_DIR and friends.
+[ "$BT_BACKLOG_LAYOUT" = separate ] && [ -n "$(_bt_git_out "$BT_BACKLOG_ROOT" status --porcelain -- . ':(exclude)runs' ':(exclude)pending')" ] && exit 0
 
 todo=()
 waiting=()
@@ -90,7 +93,7 @@ if [ "${#todo[@]}" -eq 0 ]; then
 fi
 
 body="$(printf '%s\n\n' "${todo[@]}")"
-instructions="Review debt is due. Run these reviews now, in this order (CLAUDE.md Agent / loop rules). In a parallel /run-backlog (in-flight items claimed in .run/claims/), each starts at once in its own worktree beside the in-flight items and never pauses them: it edits no in-flight item's note, logs its entry with --in-flight <IDs>, and no new story starts until it is logged (bugs may). Otherwise run it before starting the next story:
+instructions="Review debt is due. Run these reviews now, in this order (CLAUDE.md Agent / loop rules). In a parallel /run-backlog (in-flight items claimed in the run's folder in the backlog repository, runs/<run id>/claims/), each starts at once in its own worktree beside the in-flight items and never pauses them: it edits no in-flight item's note, logs its entry with --in-flight <IDs>, and no new story starts until it is logged (bugs may). Otherwise run it before starting the next story:
 
 ${body}
 Each review's records and ledger entry are committed and pushed to the backlog repository by scripts/audit.sh (pnpm backlog:commit), and a FEATURES or INTENT edit opens a product pull request that merges before the record citing it is pushed. Run the backlog or design intake review before the doc parity review, and re-run scripts/review-debt.sh and scripts/parity-debt.sh after each one, since one review can make the other due. A doc parity review whose FEATURES or INTENT edit is in an open product pull request has run: don't run it again; wait for that pull request to merge, then push its entry. If a verdict is \`blocked\`, stop and ask the owner its questions.${wait_note:+

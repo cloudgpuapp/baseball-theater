@@ -708,23 +708,13 @@ function readLedgerTexts(): LedgerText[]
 }
 
 /**
- * The items in flight for a seed run from `root`, which may be a review's own worktree: the claims live
- * in the main checkout's `.run/claims/` (the run writes them there), so they are read from the
- * directory above git's common dir (the skills' `$MAIN`), or from `root` itself outside git. An
- * explicit `flag` wins, even empty (in-flight.ts).
+ * The items in flight for a seed run from `root`, which may be a review's own worktree: the claims live in the current
+ * run folder backlog-dir.ts runState finds for the product checkout (the backlog checkout's `runs/<run id>/claims/`,
+ * found through the main checkout from any worktree), read by in-flight.ts. An explicit `flag` wins, even empty.
  */
 export function seedInFlight(root: string, flag?: string): string[]
 {
-	let main = root;
-	try
-	{
-		main = dirname(resolve(root, run("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], root).trim()));
-	}
-	catch
-	{
-		// Not a git checkout: the claims, if any, are under root.
-	}
-	return inFlightIds(main, flag);
+	return inFlightIds(root, flag);
 }
 
 /** The real dependencies: the repo's debt scripts, git, gh and ledger. */

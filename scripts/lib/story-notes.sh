@@ -208,9 +208,10 @@ ceiling_changes_since_both()
   comm -12 <(ceiling_changes "$1" | sort -u) <(ceiling_changes "$2" | sort -u)
 }
 
-# in_run_state <backlog|parity> <ledger base> <main checkout> — inside an open /run-backlog run (the main checkout's
-# .run/run.json exists), prints the review tracker's state for that review (runs.ts review-state) and returns 1
-# when it is due, 0 when not; returns 3, printing nothing, outside a run; 2 when the journal can't be read.
+# in_run_state <backlog|parity> <ledger base> <journal> — inside an open /run-backlog run (<journal>, the open run's
+# journal the caller read through backlog_run_state, BT_RUN_JOURNAL, names a file), prints the review tracker's state
+# for that review (runs.ts review-state) and returns 1 when it is due, 0 when not; returns 3, printing nothing, outside
+# a run (an empty <journal>); 2 when the journal can't be read.
 # The ceiling's rule changes count from one baseline (run-backlog step 2): the `origin/stage` commit the review's
 # newest `review-start` recorded (runs.ts review-base), or, before its first start in the run, its newest ledger
 # entry (<ledger base>). A start base that HEAD doesn't contain (this checkout is behind it) means no change since
@@ -219,8 +220,8 @@ ceiling_changes_since_both()
 # between its start and its log still does. Reads the caller's $LEDGER.
 in_run_state()
 {
-  local journal="$3/.run/run.json" changed=() line start="" logged=0 from
-  [ -f "$journal" ] || return 3
+  local journal="$3" changed=() line start="" logged=0 from
+  [ -n "$journal" ] && [ -f "$journal" ] || return 3
   IFS=$'\t' read -r start logged < <(node scripts/backlog-vault/runs.ts review-base --review "$1" --journal "$journal" --audit "$LEDGER" || echo "ERR") || true
   [ "$start" = "ERR" ] && return 2
   from="$2"
