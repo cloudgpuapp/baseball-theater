@@ -1,61 +1,45 @@
 /**
  * `pnpm backlog:check` is reproducible at any commit (S164 AC 2): it reads the tree and the ledger's
- * fragments only, never the issue cache or GitHub. A throwaway repository gets two commits: the
- * backlog as it is in this checkout's HEAD, then a later one that records a migration while a note is
- * still there (which the check refuses). Run in a worktree at the older commit, with a cache that
- * holds a later `done` story and `gh` broken, the check gives the verdict it gives there with no cache.
- * The tree comes from `git archive HEAD`, not from older history, since CI's checkout is shallow.
+ * fragments only, never the issue cache or GitHub. A throwaway backlog repository gets two commits: a
+ * story's records, then a later one that records a migration while a note is still there (which the
+ * check refuses). Run in a worktree at the older commit, with a cache that holds a later `done` story
+ * and `gh` broken, the check gives the verdict it gives there with no cache.
+ *
+ * Since S294 the records live in the private backlog repository, jakelauer/baseball-theater-backlog, whose own CI runs
+ * this check (owner, 2026-12-02, asked whether L8, L9 and L13 may move to the backlog repository's CI: "Approve all
+ * three (Recommended)"), so the throwaway pair is the separate layout's fixture (backlog-layout-fixture.ts): a product
+ * checkout holding the tools and frame note 00's rules, and a backlog checkout found through BT_BACKLOG_DIR. Before
+ * S294 the older commit was this checkout's own records (`git archive HEAD docs/v3`), which the product tree no
+ * longer holds (law L20); what the test proves, a verdict that depends only on the commit checked, is unchanged.
  */
-import { spawnSync } from "node:child_process";
 import {
-	chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync,
+	chmodSync, mkdirSync, readFileSync, writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
 	afterAll, beforeAll, describe, expect, it,
 } from "vitest";
+import {
+	commitIn, gitIn, type Layout, runIn, separateLayout, storyBody, writeIn,
+} from "../backlog-vault/backlog-layout-fixture.ts";
+import { featureNames } from "../backlog-vault/source.ts";
 import { renderFields, renderRecord } from "../backlog-vault/text-records.ts";
 
-const HERE = dirname(fileURLToPath(import.meta.url));
-const ROOT = join(HERE, "../..");
+let l: Layout;
 let dir = "";
-let repo = "";
 
-const env = {
-	...process.env,
-	GIT_AUTHOR_NAME: "T",
-	GIT_AUTHOR_EMAIL: "t@e",
-	GIT_COMMITTER_NAME: "T",
-	GIT_COMMITTER_EMAIL: "t@e",
-};
-function git(args: string[], cwd = repo): string
-{
-	const r = spawnSync("git", args, {
-		cwd,
-		encoding: "utf8",
-		env,
-		maxBuffer: 64 * 1024 * 1024,
-	});
-	if (r.status !== 0)
-	{
-		throw new Error(`git ${args.join(" ")}: ${r.stderr}`);
-	}
-	return r.stdout;
-}
-
-/** `pnpm backlog:check` on a checkout at `wt`, with the given environment additions. */
+/**
+ * `pnpm backlog:check` on the backlog checkout at `wt`, with the given environment additions: the fixture product
+ * checkout's copy of cli.ts, which finds the records through BT_BACKLOG_DIR and the docs (FEATURES.md, INTENT.md,
+ * frame note 00) in its own tree, as the backlog repository's CI runs it.
+ */
 function check(wt: string, extra: Record<string, string>): { status: number | null;
 	out: string }
 {
-	const r = spawnSync(process.execPath, [join(HERE, "../backlog-vault/cli.ts"), "check", "--dir", join(wt, "docs/v3/backlog"), "--audit", join(wt, "docs/v3/AUDIT.md"),
-		"--index", join(dir, "audit.jsonl"), "--quiet"], {
-		encoding: "utf8",
-		env: {
-			...env,
-			...extra,
-		},
+	const r = runIn(l, process.execPath, ["scripts/backlog-vault/cli.ts", "check", "--quiet"], {
+		BT_BACKLOG_DIR: wt,
+		...extra,
 	});
 	return {
 		status: r.status,
@@ -65,25 +49,27 @@ function check(wt: string, extra: Record<string, string>): { status: number | nu
 
 beforeAll(() =>
 {
-	dir = mkdtempSync(join(tmpdir(), "s164-check-at-commit-"));
-	repo = join(dir, "repo");
-	mkdirSync(repo);
-	git(["init", "-q"]);
-	const archive = spawnSync("git", ["archive", "HEAD", "docs/v3", "changelog.d"], {
-		cwd: ROOT,
-		maxBuffer: 256 * 1024 * 1024,
+	const features = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../../docs/v3/FEATURES.md"), "utf8");
+	const feature = [...featureNames(features).live][0]!;
+	// The older commit: one story's create record, in the fixture's backlog checkout beside its frozen ledger.
+	l = separateLayout({
+		"audit/2026-01-01/20260101T000000Z-S7-create.md": renderRecord({
+			kind: "create",
+			id: "S7",
+			date: "2026-01-01",
+			stamp: "2026-01-01T00:00:00Z",
+			head: "h",
+			title: "t",
+			reason: "r",
+			body: storyBody("seven").replace("Feature: Standings", `Feature: ${feature}`),
+		}),
 	});
-	spawnSync("tar", ["-x", "-C", repo], {
-		input: archive.stdout,
-	});
-	git(["add", "-A"]);
-	git(["commit", "-q", "-m", "older: the notes"]);
+	dir = dirname(l.product);
+	// The real FEATURES.md, so the story's **Source:** cites a live feature as a real story's does (rule 19).
+	writeIn(l.product, "docs/v3/FEATURES.md", features);
+	commitIn(l.product, "the real FEATURES.md");
 	// A migration record for an item of its own, and a bug note left beside it: refused whether or not HEAD is migrated.
-	const frag = join(repo, "docs/v3/audit/2030-01-01/20300101T000000Z-B99999-migration.md");
-	mkdirSync(dirname(frag), {
-		recursive: true,
-	});
-	writeFileSync(frag, renderRecord({
+	writeIn(l.backlog!, "audit/2030-01-01/20300101T000000Z-B99999-migration.md", renderRecord({
 		kind: "migration",
 		id: "B99999",
 		date: "2030-01-01",
@@ -95,26 +81,19 @@ beforeAll(() =>
 		issue: 99999,
 		base: "abc",
 	}));
-	mkdirSync(join(repo, "docs/v3/backlog/bugs/todo"), {
-		recursive: true,
-	});
-	writeFileSync(join(repo, "docs/v3/backlog/bugs/todo/B99999.md"), "---\nid: B99999\nissue: 99999\ntitle: a bug\npriority: 1\nstatus: todo\n---\n\nhttps://example.test/issues/99999\n");
-	git(["add", "-A"]);
-	git(["commit", "-q", "-m", "later: a migration record with the notes still there"]);
+	writeIn(l.backlog!, "bugs/todo/B99999.md", "---\nid: B99999\nissue: 99999\ntitle: a bug\npriority: 1\nstatus: todo\n---\n\nhttps://example.test/issues/99999\n");
+	commitIn(l.backlog!, "later: a migration record with the notes still there");
 });
-afterAll(() => rmSync(dir, {
-	recursive: true,
-	force: true,
-}));
+afterAll(() => l.cleanup());
 
 describe("backlog:check at a commit (AC 2)", () =>
 {
 	it("gives the older commit's own verdict while the cache holds a later done story and gh is broken", () =>
 	{
-		const older = git(["rev-parse", "HEAD~1"]).trim();
+		const older = gitIn(l.backlog!, "rev-parse", "HEAD~1");
 		const wt = join(dir, "wt");
-		git(["worktree", "add", "-q", "--detach", wt, older]);
-		const cache = join(dir, "cache");
+		gitIn(l.backlog!, "worktree", "add", "-q", "--detach", wt, older);
+		const cache = join(dir, "later-cache");
 		mkdirSync(cache);
 		writeFileSync(join(cache, "issues.json"), JSON.stringify({
 			repo: "o/r",
@@ -148,13 +127,13 @@ describe("backlog:check at a commit (AC 2)", () =>
 		const without = check(wt, {
 			BT_BACKLOG_CACHE: join(dir, "none"),
 		});
-		expect(without.status).toBe(0);
+		expect(without.status, without.out).toBe(0);
 		expect(withCache).toEqual(without);
 	});
 
 	it("and the later commit gets its own verdict: a migration record with notes left is refused", () =>
 	{
-		const later = check(repo, {
+		const later = check(l.backlog!, {
 			BT_BACKLOG_CACHE: join(dir, "none"),
 		});
 		expect(later.status).toBe(1);

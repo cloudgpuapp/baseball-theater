@@ -8,7 +8,7 @@
  * **The precise gate**, for the change `pnpm verify` sees (every file that differs from the merge base with `stage`,
  * committed, uncommitted and untracked alike, verify-plan.ts changedFiles): the lint and type-check tasks a narrowed
  * `pnpm verify` runs for that change (verify-plan.ts plan's filters: the changed units, their dependents and the units
- * whose tasks declare a changed file), the root tasks (`backlog:check`, `dup:check`, `format:md`), and only the test
+ * whose tasks declare a changed file), the root tasks (`dup:check`, `format:md`; `backlog:check` left the graph at S294), and only the test
  * files the commit hook's selection picks (test-selection.ts selectTests), run by Vitest with no coverage. Its turbo
  * tasks read the local cache but never write it (`--cache=local:r`), so running it first never makes the full gate
  * replay what it would have run. What it leaves to the full gate and CI: coverage floors (law L6), builds and the size
@@ -27,7 +27,7 @@
  * worktree's own git directory, and saves its result to `<file>`; the full graph runs; `end <file> <full exit> <full
  * start ms>` reads the full run's failing tasks from its Turborepo run summary, flags a miss or a disagreement
  * (shadow-result.ts), appends the result to `bt-verify-shadow.jsonl` in the same git directory (never a file of the
- * tree, so the S222 stamp's manifests match), and, under `/run-backlog` (an open run in the main checkout's `.run/`),
+ * tree, so the S222 stamp's manifests match), and, under `/run-backlog` (a run open where backlog-dir.ts runState looks),
  * logs it as the item's `shadow` event (`claims.ts run event shadow <ID> --result <json>`). Both always exit 0 unless
  * called wrongly (exit 2): whatever fails once called rightly is said and passed over. It never calls `pnpm verify`
  * (a full one's `stamp_begin` would remove the gate's stamp): it runs Turborepo and Vitest itself, with
@@ -41,7 +41,10 @@ import {
 import {
 	appendFileSync, existsSync, readdirSync, readFileSync, statSync, writeFileSync,
 } from "node:fs";
-import { dirname, join } from "node:path";
+import {
+	dirname, join, resolve,
+} from "node:path";
+import { ledgerPathFor, runState } from "./backlog-dir.ts";
 import { type LedgerEntry, readLedger } from "./ledger.ts";
 import { isRunDirectly } from "./run-directly.ts";
 import {
@@ -56,7 +59,7 @@ import {
 import { itemOfBranch } from "./verify-stamp.ts";
 
 /** The root tasks every non-empty `pnpm verify` reaches (it always filters `//`), each replayed unless its inputs changed. */
-export const ROOT_TASKS = ["backlog:check", "dup:check", "format:md"];
+export const ROOT_TASKS = ["dup:check", "format:md"];
 /** Pull requests the trial observes before its result goes to the owner (S226 AC 5). */
 export const TRIAL_SIZE = 20;
 /** The shadow results, one JSON line each, in the worktree's own git directory. */
@@ -503,7 +506,7 @@ export function shadowEnd(root: string, outFile: string, fullExit: number, fullS
 	}
 	io.log(`pnpm verify: shadow gate recorded: ${shadowSummary(result)}`);
 	const main = dirname(git(root, ["rev-parse", "--path-format=absolute", "--git-common-dir"]));
-	if (result.item && existsSync(join(main, ".run", "run.json")))
+	if (result.item && runState(main, env).journal !== undefined)
 	{
 		const r = io.run("node", [join(import.meta.dirname, "claims.ts"), "run", "event", "shadow", result.item, "--root", main, "--result", JSON.stringify(result)], {
 			cwd: root,
@@ -638,8 +641,9 @@ export function main(argv: string[], io: ShadowIo = realIo, env: NodeJS.ProcessE
 		}
 		case "report":
 		{
+			// The resolver's ledger (S293): the backlog checkout's since S294's cut moved the records out of this tree.
 			const i = rest.indexOf("--ledger");
-			io.log(shadowReport(readLedger(i === -1 ? join(root, "docs", "v3", "AUDIT.md") : rest[i + 1] ?? "")));
+			io.log(shadowReport(readLedger(i === -1 ? resolve(root, ledgerPathFor(root)) : rest[i + 1] ?? "")));
 			return 0;
 		}
 	}

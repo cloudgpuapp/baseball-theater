@@ -41,7 +41,8 @@ interface GameTopBarProps
 }
 
 /**
- * The game view's whole header (S32 `game-topbar`), one row: ← back · that day's date · the room
+ * The game view's own header (S32 `game-topbar`; since S285 under the app's top bar at mobile and medium, A20
+ * answer (b)), one row: ← back · that day's date · the room
  * tabs · `AWY @ HOM` · the game status marker. The date sits beside back so back reads as returning
  * to that day's game list, and the matchup takes the date's old place at the right (B530; owner,
  * 2026-11-24: "The team @ team label and the date label in the top bar should swap, to show that the

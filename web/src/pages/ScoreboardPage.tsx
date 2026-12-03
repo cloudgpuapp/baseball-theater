@@ -161,8 +161,8 @@ function Games({ day, variant }: { day: ScheduleDayPayload;
 /**
  * The scoreboard (S31 frames; S66) for the URL's day, or, with none in the URL, the
  * server's default day (S111). Until that day is known the date bar's place and a skeleton of game cards
- * stand in (#431, B584), so the bar is there from the start. `setFooter` holds the shell's footer back
- * while the page loads (S142; `FooterMode`).
+ * stand in (#431, B584), so the bar is there from the start. `setFooter` holds the shell's Live strip back
+ * while the page loads (S142, S285; `FooterMode`).
  */
 export function ScoreboardPage({ variant, setFooter }: { variant: LayoutVariant;
 	setFooter?: SetFooterMode; })
@@ -172,7 +172,7 @@ export function ScoreboardPage({ variant, setFooter }: { variant: LayoutVariant;
 	// (S125). A second reader inside the day would remount on an error and refetch it in a loop.
 	const today = useScoreboardDefaultDate();
 	const shown = date ?? today;
-	// No day in the URL and the default not known yet: hold the footer back (S142).
+	// No day in the URL and the default not known yet: hold the Live strip back (S142, S285).
 	useFooterMode(setFooter, shown ? null : "none");
 	// No day in the URL: the default; it is MLB's today if the server can't say.
 	if (shown) return <ScoreboardDay date={shown} variant={variant} today={today} setFooter={setFooter} />;
@@ -206,9 +206,9 @@ function ScoreboardDay({
 		data: day, error, refetch, dataUpdatedAt,
 	} = useScheduleDay(date, live.inWindow);
 	// The same query `DayDigest` reads, so asking here adds no request; it only starts it with the day's.
-	// The footer no longer waits for it (#577): while it loads on a day with games, Best of's skeleton holds
+	// The page's end no longer waits for it (#577): while it loads on a day with games, Best of's skeleton holds
 	// its place under them (#578). A day with no games expects none. A listed day whose digest fails or
-	// comes back empty collapses that skeleton and the footer moves up: a rare shift, accepted (`DayDigest`).
+	// comes back empty collapses that skeleton and the Live strip moves up: a rare shift, accepted (`DayDigest`).
 	useDayDigest(date);
 	// Offline (S74): the shell's marker names this day's copy, "Scores as of …": a stored copy's own
 	// time, or when this page last got the day.
@@ -224,7 +224,7 @@ function ScoreboardDay({
 		data: day,
 		error,
 	});
-	// The footer opens with A13's Live strip exactly while the day's socket is open (S149 AC 7, S148's `LiveMarker`).
+	// The shell draws A13's Live strip exactly while the day's socket is open (S149 AC 7, S148's `LiveMarker`; no footer since S285).
 	useFooterMode(setFooter, screen === "error" || (screen !== "loading" && day) ? live.open ? "live" : "plain" : "none");
 	if (screen === "error")
 	{
@@ -240,7 +240,7 @@ function ScoreboardDay({
 			<>
 				<Games day={day} variant={variant} />
 				<DayDigest date={day.date} variant={variant} expected={day.games.length > 0} />
-				{/* The site footer is the shell's (S142); its Live strip follows `useLiveDay` through `useFooterMode` (S149). */}
+				{/* The Live strip after the page is the shell's (S142, S285); it follows `useLiveDay` through `useFooterMode` (S149). */}
 			</>
 		);
 	}

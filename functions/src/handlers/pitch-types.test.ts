@@ -533,8 +533,8 @@ describe.each(ADAPTERS)("GET /api/v1/games/:gamePk/pitch-types on %s (S230 AC 6)
 			expect(pitchTypes.status, id).toBe(404);
 			expect(await pitchTypes.json(), id).toEqual(await game.json());
 		}
-		// An id past Postgres's integer range is an unknown game too, answered before any read. (The game route itself
-		// fails on Postgres for such an id, so it is compared with the unknown game's answer instead.)
+		// An id past Postgres's integer range is an unknown game too, answered before any read (the game route answers it
+		// the same way since #849; api.test.ts holds that test).
 		const unknown = await handleApiRequest(new Request("http://localhost:8787/api/v1/games/999999/pitch-types"), world.context());
 		const past = await handleApiRequest(new Request("http://localhost:8787/api/v1/games/99999999999/pitch-types"), world.context());
 		expect(past.status).toBe(404);

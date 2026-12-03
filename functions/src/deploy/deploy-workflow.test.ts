@@ -71,8 +71,8 @@ function expectTokenOnlyOnGhSteps(list: string[], jobText: string): void
 	for (const step of list)
 	{
 		// #47's release lookup (scripts/build-release.sh) reads the pull request's milestone from GitHub too,
-		// and S146's record steps read or delete Actions artifacts.
-		const callsGitHub = /preview-pr-open\.sh|gh pr comment|scripts\/build-release\.sh|actions\/artifacts/.test(step);
+		// S146's record steps read or delete Actions artifacts, and B894's skip records a staging deployment.
+		const callsGitHub = /preview-pr-open\.sh|gh pr comment|scripts\/build-release\.sh|actions\/artifacts|repos\/\$GITHUB_REPOSITORY\/deployments/.test(step);
 		if (callsGitHub) expect(step, step).toMatch(/\n {14}env:\n {18}GH_TOKEN: \$\{\{ github\.token \}\}\n/);
 		else expect(step, step).not.toMatch(/GH_TOKEN/);
 	}
@@ -343,8 +343,8 @@ describe("deploy.yml build inputs (S146 AC 3)", () =>
 			"            ${{ !cancelled() && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/stage' &&",
 			"            needs.changes.result == 'success' && needs.changes.outputs.code == 'true' && needs.verify.result == 'success' }}",
 			"        needs: [changes, verify]\n"].join("\n"));
-		// The record fetch and build-release.sh merged's reads; no secrets, no environment, nothing installed or deployed.
-		expect(permissions(decide)).toEqual(["actions: read", "contents: read", "issues: read", "pull-requests: read"]);
+		// The record fetch, build-release.sh merged's reads and B894's no-change deployment; no secrets, no environment, nothing installed or deployed.
+		expect(permissions(decide)).toEqual(["actions: read", "contents: read", "deployments: write", "issues: read", "pull-requests: read"]);
 		expect(code(decide)).not.toMatch(/\n {8}environment:|secrets\.|wrangler deploy|pnpm install|pnpm\/action-setup/);
 		// One lock with staging, so a decision never falls inside another run's deploy.
 		for (const text of [head, header(staging)]) expect(text).toMatch(/\n {8}concurrency:\n {12}group: deploy-staging\n {12}cancel-in-progress: false\n/);
@@ -356,8 +356,10 @@ describe("deploy.yml build inputs (S146 AC 3)", () =>
 		const check = stepIndex(list, /id: inputs\n/);
 		const cover = stepIndex(list, /build-inputs\.ts cover /);
 		const store = stepIndex(list, /actions\/upload-artifact@v4/);
+		// B894's no-change deployment comes after the cover's store, as the last step (scripts/laws/staging-deployment.test.ts pins it).
+		const recorded = stepIndex(list, /repos\/\$GITHUB_REPOSITORY\/deployments/);
 		expect(list[node]).not.toMatch(/cache: pnpm/);
-		const order = [node < fetch, fetch < served, served < release, release < check, check < cover, cover < store, store === list.length - 1];
+		const order = [node < fetch, fetch < served, served < release, release < check, check < cover, cover === store - 1, store === recorded - 1, recorded === list.length - 1];
 		expect(order).toEqual(order.map(() => true));
 		expect(list[release]).toMatch(/\n {14}if: steps\.served\.outputs\.deploy == 'true'\n/);
 		expect(list[check]).toMatch(/\n {14}if: steps\.served\.outputs\.deploy == 'true'\n/);

@@ -8,8 +8,8 @@ import { LEGAL_TEXT, parseLegalText } from "./legal/legalText.js";
 /**
  * A paragraph's or list item's runs (S253): its words, and each link drawn as an `Anchor` in the words'
  * own colour, always underlined, the form of the support address inside Your data's words in Settings
- * (without its medium weight), so a link reads as one in running text. An outside address opens in a new tab with `rel="noopener noreferrer"`, as the footer's
- * Support & Community link does; a site path stays in the app through React Router's `Link`.
+ * (without its medium weight), so a link reads as one in running text. An outside address opens in a new tab with `rel="noopener noreferrer"`, as the menu's
+ * Support & Community link does (S285's More); a site path stays in the app through React Router's `Link`.
  */
 function Inline({ parts }: { parts: readonly LegalInline[] })
 {
@@ -25,13 +25,14 @@ function Inline({ parts }: { parts: readonly LegalInline[] })
 }
 
 /**
- * One of the footer's pages of words, laid out as the change log page is (S133's A9 frames; owner,
+ * One of the menu's pages of words (since S285 its More list and foot, which took over the site
+ * footer's links), laid out as the change log page is (S133's A9 frames; owner,
  * 2026-11-19, asked whether these pages get their own design: chose "Reuse change log layout
  * (Recommended)"): the page title in the Standings title style, then a column at most 640px wide,
  * each section's heading in the change log's release-heading style (SemiBold 20) and its words at
  * 14px, any link in them drawn by `Inline`. Static text, so there is no loading, empty or error
- * state, and the footer is the shell's plain one. The Attributions page (S253), linked from the
- * footer's credit line, is laid out here too, as About, Privacy and Terms are: the owner chose no
+ * state, and no Live strip follows it. The Attributions page (S253), linked from the menu's foot
+ * (S285), is laid out here too, as About, Privacy and Terms are: the owner chose no
  * design for it (2026-11-28: "S252 needs no design").
  */
 export function LegalPage({ page }: { page: LegalPageName })

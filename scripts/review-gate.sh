@@ -21,22 +21,29 @@
 # hook but marks a forced turn with `loop_count` above 0 instead of Claude Code's
 # `stop_hook_active: true`, and sets no loop limit on Claude Code hooks (B481), so the guard keys
 # on the state file alone, never on either flag.
-# A due review already recorded on an open pull request counts as handled (same owner words):
-# the review ran and its entry waits to merge, so asking again only re-runs it. Its entry is an
-# added `docs/v3/audit/<date>/<stamp>-<kind>-review.md` (or `-skip.md` / `-answers.md`) on a pull
-# request from this repository (never a fork's), and it covers only what was due at its branch's
-# base: an event since that base (`<debt script> --json --since <merge-base>`), or 6 more stories
-# done since it, is due again, so an old parked review's pull request never silences a new one.
-# A skip or answers entry never clears a due-by-count or turn-cap review (a skip never resets
-# the count). Read through `gh` (REST), at most once a minute (cached under the git dir); when
-# `gh` or a debt script's `--json` can't answer, the gate behaves as before and asks.
+# Every due review is asked for: the gate no longer scans open pull requests for a review entry waiting to merge
+# (S294). The records live in the backlog repository since S294's cut, committed to directly (owner, 2026-12-02:
+# "The backlog repo could be just direct commits."), so a review's entry is on the backlog's main as soon as
+# scripts/audit.sh writes it, and the debt scripts read it there at once. The one wait left is a doc parity review
+# whose FEATURES or INTENT edit is in an open product pull request: its entry is pushed once that merges, so until
+# then the review stays due, and the instructions say a review in that state has run.
+# With no ledger to read (no backlog checkout through BT_BACKLOG_DIR or the main checkout's .backlog, and no
+# BT_AUDIT_LEDGER naming one) the gate says how to clone one and asks for nothing.
 
 set -uo pipefail
 mode="${1:-stop}"
 [ -t 0 ] || cat >/dev/null # the hook payload; the guard needs none of it
 cd "$(dirname "$0")/.." || exit 0
 
-LEDGER="docs/v3/AUDIT.md"
+# The resolver's ledger (S293; scripts/lib/backlog-dir.sh): the backlog checkout's (BT_BACKLOG_DIR, or the main
+# checkout's .backlog), or docs/v3/AUDIT.md in a tree from before S294's cut.
+# shellcheck source=lib/backlog-dir.sh
+. scripts/lib/backlog-dir.sh
+backlog_resolve 2>/dev/null
+LEDGER="${BT_AUDIT_LEDGER:-docs/v3/AUDIT.md}"
+# A ledger outside the backlog checkout's top folder (a test's or a copy's) is read as that layout reads it
+# (backlog-dir.sh backlog_for_ledger).
+backlog_for_ledger "$LEDGER"
 
 # Blocked if the newest review or answers entry of the kind is a blocked review (ledger.ts
 # reviewBlocked, the ledger's one parser). A ledger that can't be read counts as blocked, so
@@ -45,109 +52,39 @@ blocked() {
   [ "$(node scripts/backlog-vault/cli.ts --audit "$LEDGER" review-blocked "$1" 2>/dev/null)" != "clear" ]
 }
 
+if [ ! -f "$LEDGER" ]; then
+  [ "$mode" = "prompt" ] && echo "backlog: no backlog checkout found, so review debt can't be read — run pnpm backlog:clone (or set BT_BACKLOG_DIR)"
+  exit 0
+fi
+
+# Quiet while either checkout is dirty: a review's hand edits to the backlog checkout (frame/01, the review log) are
+# work in flight too. A run's state (runs/, pending/) is left out: it changes between a run's commits all the time
+# (S295: committed on every run event), and a run in flight must not silence the gate.
 [ -n "$(git status --porcelain 2>/dev/null)" ] && exit 0
-
-# The review entries open same-repository pull requests add, one `<kind>-<entry> <head sha> <number>`
-# a line (`backlog-review 1a2b… 17`, `parity-skip …`), read only when a review is due; empty when
-# `gh` can't answer. Cached for 60 seconds (`find -mmin`, which BSD and GNU find both read the same
-# way), so a prompt and the Stop that ends its turn make one set of calls; an answer with any failed
-# `files` call is used but never cached.
-pending=""
-pending_read=""
-pending_entries() {
-  [ -n "$pending_read" ] && return 0
-  pending_read=1
-  local cache prs n sha files failed=""
-  cache="$(git rev-parse --git-dir)/bt-review-gate-prs"
-  if [ -n "$(find "$cache" -mmin -1 2>/dev/null)" ]; then
-    pending="$(cat "$cache")"
-    return 0
-  fi
-  prs="$(gh api --paginate 'repos/{owner}/{repo}/pulls?state=open&per_page=100' --jq '.[]' 2>/dev/null |
-    node -e 'for (const l of require("fs").readFileSync(0, "utf8").split("\n").filter(Boolean)) { const p = JSON.parse(l); if (p.head?.repo?.full_name && p.head.repo.full_name === p.base?.repo?.full_name) console.log(p.number, p.head.sha); }' 2>/dev/null)" || return 0
-  while read -r n sha; do
-    [ -n "$n" ] || continue
-    if ! files="$(gh api --paginate "repos/{owner}/{repo}/pulls/${n}/files?per_page=100" --jq '.[]' 2>/dev/null |
-      node -e 'for (const l of require("fs").readFileSync(0, "utf8").split("\n").filter(Boolean)) { const f = JSON.parse(l); if (f.status === "added") console.log(f.filename); }' 2>/dev/null)"; then
-      failed=1
-      continue
-    fi
-    pending+="$(sed -nE "s#^docs/v3/audit/[^/]+/[^/]+-((backlog|parity)-(review|skip|answers))\\.md\$#\\1 ${sha} ${n}#p" <<<"$files")"$'\n'
-  done <<<"$prs"
-  pending="$(sort -u <<<"$pending" | sed '/^$/d')"
-  [ -z "$failed" ] && printf '%s' "$pending" >"$cache"
-  return 0
-}
-
-# have_commit <sha> <pull request number>: the pull request's head is in this repository, fetched
-# from origin's `pull/<n>/head` when it isn't (the main checkout often hasn't fetched a review's
-# branch), within 15 seconds (perl's alarm, on macOS and Linux alike).
-have_commit() {
-  git cat-file -e "$1^{commit}" 2>/dev/null && return 0
-  perl -e 'alarm shift; exec @ARGV' 15 git fetch -q origin "pull/$2/head" >/dev/null 2>&1
-  git cat-file -e "$1^{commit}" 2>/dev/null
-}
-
-# json_field <expr>: evaluates a JS expression over the JSON on stdin as `j`, printing its lines.
-json_field() {
-  node -e 'const j = JSON.parse(require("fs").readFileSync(0, "utf8")); const v = eval(process.argv[1]); for (const x of [].concat(v)) console.log(x);' "$1"
-}
-
-# covers <debt script> <head sha> <number>: the pending entry's branch base saw everything due now: no
-# event other than the story count or a turn-cap hit since it, and fewer than 6 of the stories
-# done since the last review shipped (their snapshot fragment added) after it.
-covers() {
-  local mb since id after=0
-  have_commit "$2" "$3" || return 1
-  mb="$(git merge-base HEAD "$2" 2>/dev/null)" || return 1
-  since="$("$1" --json --since "$mb" 2>/dev/null)" || return 1
-  [ -z "$(json_field 'j.events.map((e) => e.kind).filter((k) => k !== "count" && k !== "turn-cap")' <<<"$since" 2>/dev/null || echo bad)" ] || return 1
-  for id in $(json_field 'j.done' <<<"$since" 2>/dev/null); do
-    git diff --name-only --diff-filter=A "$mb" HEAD -- docs/v3/audit | grep -qE -- "-${id}-snapshot\.md$" && after=$((after + 1))
-  done
-  [ "$after" -lt 6 ]
-}
-
-# handled <backlog|parity> <its debt script>: the due review is already recorded on an open pull
-# request whose base covers it. A pending review is; a pending skip or answers entry only when
-# nothing due now is a story count or a turn-cap hit, which only a review clears. Any `--json`
-# that fails or doesn't parse counts as not handled, so the gate asks.
-handled() {
-  local kind sha n now kinds
-  pending_entries
-  while read -r kind sha n; do
-    [ "$kind" = "$1-review" ] && covers "$2" "$sha" "$n" && return 0
-  done <<<"$pending"
-  while read -r kind sha n; do
-    case "$kind" in "$1-skip" | "$1-answers") ;; *) continue ;; esac
-    now="$("$2" --json 2>/dev/null)" || return 1
-    kinds="$(json_field 'j.events.map((e) => e.kind)' <<<"$now" 2>/dev/null)" || return 1
-    grep -qxE 'count|turn-cap' <<<"$kinds" && return 1
-    covers "$2" "$sha" "$n" && return 0
-  done <<<"$pending"
-  return 1
-}
+# Asked from the backlog folder itself (BT_BACKLOG_ROOT, which may be a subfolder of its repository), so `.` and the
+# excludes name its own runs/ and pending/; through _bt_git_out, which drops a hook's GIT_DIR and friends.
+[ "$BT_BACKLOG_LAYOUT" = separate ] && [ -n "$(_bt_git_out "$BT_BACKLOG_ROOT" status --porcelain -- . ':(exclude)runs' ':(exclude)pending')" ] && exit 0
 
 todo=()
 waiting=()
 if blocked backlog; then
   waiting+=("backlog review")
-elif ! out="$(scripts/review-debt.sh 2>&1)" && ! handled backlog scripts/review-debt.sh; then
+elif ! out="$(scripts/review-debt.sh 2>&1)"; then
   if grep -q "design intake" <<<"$out"; then
     todo+=("DESIGN INTAKE REVIEW: two independent design-intake-reviewer Agent subagents (each loads .claude/skills/design-intake-review/SKILL.md), which report without editing; then one design-intake-merger subagent, given both reports, merges and applies them and logs with scripts/audit.sh review. Don't read the skill into this context yourself."$'\n'"$out")
   else
-    todo+=("BACKLOG REVIEW: one fresh-context backlog-reviewer Agent subagent (it loads .claude/skills/backlog-review/SKILL.md), given this output, runs it, logs with scripts/audit.sh review and commits. Don't read the skill into this context yourself."$'\n'"$out")
+    todo+=("BACKLOG REVIEW: one fresh-context backlog-reviewer Agent subagent (it loads .claude/skills/backlog-review/SKILL.md), given this output, runs it, logs with scripts/audit.sh review (pushed to the backlog repository). Don't read the skill into this context yourself."$'\n'"$out")
   fi
 fi
 if blocked parity; then
   waiting+=("doc parity review")
-elif ! out="$(scripts/parity-debt.sh 2>&1)" && ! handled parity scripts/parity-debt.sh; then
-  todo+=("DOC PARITY REVIEW: one fresh-context doc-parity-reviewer Agent subagent (it loads .claude/skills/doc-parity-review/SKILL.md), given this output, runs it, logs with scripts/audit.sh parity and commits. Don't read the skill into this context yourself."$'\n'"$out")
+elif ! out="$(scripts/parity-debt.sh 2>&1)"; then
+  todo+=("DOC PARITY REVIEW: one fresh-context doc-parity-reviewer Agent subagent (it loads .claude/skills/doc-parity-review/SKILL.md), given this output, runs it, logs with scripts/audit.sh parity (pushed to the backlog repository). Don't read the skill into this context yourself."$'\n'"$out")
 fi
 
 wait_note=""
 if [ "${#waiting[@]}" -gt 0 ]; then
-  wait_note="Blocked, waiting for the owner's answers (do not run it, and do not start a story; in a parallel run the in-flight items still finish): $(IFS=,; echo "${waiting[*]}"). Ask the owner the open questions in its newest review entry: a fragment under docs/v3/audit/ (docs/v3/audit.jsonl indexes them; scripts/backlog-vault/ledger.ts reads them)."
+  wait_note="Blocked, waiting for the owner's answers (do not run it, and do not start a story; in a parallel run the in-flight items still finish): $(IFS=,; echo "${waiting[*]}"). Ask the owner the open questions in its newest review entry: a fragment under the backlog checkout's audit/ (its audit.jsonl indexes them; scripts/backlog-vault/ledger.ts reads them)."
 fi
 
 if [ "${#todo[@]}" -eq 0 ]; then
@@ -156,10 +93,10 @@ if [ "${#todo[@]}" -eq 0 ]; then
 fi
 
 body="$(printf '%s\n\n' "${todo[@]}")"
-instructions="Review debt is due. Run these reviews now, in this order (CLAUDE.md Agent / loop rules). In a parallel /run-backlog (in-flight items claimed in .run/claims/), each starts at once in its own worktree beside the in-flight items and never pauses them: it edits no in-flight item's note, logs its entry with --in-flight <IDs>, and no new story starts until it is logged (bugs may). Otherwise run it before starting the next story:
+instructions="Review debt is due. Run these reviews now, in this order (CLAUDE.md Agent / loop rules). In a parallel /run-backlog (in-flight items claimed in the run's folder in the backlog repository, runs/<run id>/claims/), each starts at once in its own worktree beside the in-flight items and never pauses them: it edits no in-flight item's note, logs its entry with --in-flight <IDs>, and no new story starts until it is logged (bugs may). Otherwise run it before starting the next story:
 
 ${body}
-Each review commits its edits together with its ledger entry, one commit per review. Run the backlog or design intake review before the doc parity review, and re-run scripts/review-debt.sh and scripts/parity-debt.sh after each commit, since one review can make the other due. If a verdict is \`blocked\`, stop and ask the owner its questions. Each review's commit opens as its own pull request into stage.${wait_note:+
+Each review's records and ledger entry are committed and pushed to the backlog repository by scripts/audit.sh (pnpm backlog:commit), and a FEATURES or INTENT edit opens a product pull request that merges before the record citing it is pushed. Run the backlog or design intake review before the doc parity review, and re-run scripts/review-debt.sh and scripts/parity-debt.sh after each one, since one review can make the other due. A doc parity review whose FEATURES or INTENT edit is in an open product pull request has run: don't run it again; wait for that pull request to merge, then push its entry. If a verdict is \`blocked\`, stop and ask the owner its questions.${wait_note:+
 
 $wait_note}"
 

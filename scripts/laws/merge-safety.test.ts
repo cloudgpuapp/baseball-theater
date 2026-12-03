@@ -1,173 +1,133 @@
 /**
- * Law L13 (S156, AC 10; owner, 2026-11-20: "Add both (Recommended)"): story records are
- * merge-safe. Three stories finished on three branches cut from one base each write every record
- * a finished story writes since S164 — an `edit` text record adding its `**Baseline:**` line (rule 17),
- * then a ship-time `snapshot` and a completion fragment written by the real `scripts/audit.sh` (new
- * files under docs/v3/audit/), a `changelog.d/<ID>.md` fragment (rule 16) and an edit to its own
- * Current baseline area row — and each branch also records a `create` for a new story of its own;
- * and the branches merge in all six orders with no conflict, `pnpm backlog:check` passing after
- * every merge. Before S156 the same three would have conflicted on AUDIT.md, CHANGELOG.md, the
- * As of line and the generated files.
+ * Law L13: story records are merge-safe. Since S294 the law reads "concurrent direct commits rebase cleanly; fragments
+ * are append-only" (owner, 2026-12-02, asked whether L8, L9 and L13 may move to the backlog repository's CI (a
+ * "backlog CI" step kind), L13 be reworded to that, and a new law forbid records in the product tree: "Approve all three
+ * (Recommended)"). The records moved to the private repository jakelauer/baseball-theater-backlog, written by direct
+ * commits with no pull request (owner, 2026-12-02: "I think we should do the 2 repos thing. The backlog repo could be
+ * just direct commits."), and `pnpm backlog:commit` (commit.ts) rebases a writer's commit onto whatever reached the
+ * backlog's `main` first. So two writers working at once must never conflict on what each story writes.
  *
- * Runs in a throwaway repository under the OS temp directory holding a copy of today's frame notes and text records,
- * FEATURES/INTENT (rule 19's **Source:** check), the frozen AUDIT.md (which draws the pre-S156
- * line for records.ts) and changelog.d/, so it checks the real record formats rather than a
- * fixture's. The three stories are its own (S8001–S8003, created in the copy with no design and no dependencies,
- * #626): picking real open stories counted a shipped one twice (#618), then ran out of picks once S100 shipped, so no
- * real story shipping changes the result. Child processes get an environment built
- * from scratch (no user git config, hooks or signing), so the developer's setup can't change
+ * The backlog repository's CI enforces the rest of the law on the real records: `cli.ts check` parses every fragment
+ * and holds the frozen AUDIT.md to FROZEN_AUDIT_SHA256, and its "Records are append-only" step fails a push that
+ * modifies, deletes or renames a fragment or AUDIT.md. Before S294 this file also pinned the product tree's AUDIT.md to
+ * that hash and copied the real records into its throwaway repository; the product tree holds no records now (law
+ * L20), so the pin is that CI's, and the records here are the fixture's own.
+ *
+ * What this proves, in the separate layout's fixture (backlog-layout-fixture.ts: a product checkout holding the real
+ * tools, a backlog checkout and a bare repository for its origin, no network): three writers each clone the backlog at
+ * one base and finish a story of the fixture's own (S8001–S8003, seeded with no design and no dependencies, #626) with
+ * every record a finished story writes since S164: an `edit` text record adding its `**Baseline:**` line (rule 17), a
+ * `create` for a new story of its own, a ship-time `snapshot` and a completion fragment written by the real
+ * `scripts/audit.sh`, an edit to its own Current baseline row and a run entry (S158). Each writer is offline (its origin
+ * unreachable), so commit.ts keeps its commits local, as two sessions' would be while neither has pushed. Then, in all
+ * six orders, each writer's commits rebase onto the others' with no conflict, the records check passing after each,
+ * and no fragment or the frozen ledger is modified, deleted or renamed (the CI's append-only diff). Child processes
+ * get an environment built from scratch (no user git config, hooks or signing), so the developer's setup can't change
  * the result.
  */
 import { spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
-import {
-	chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
 	afterAll, beforeAll, describe, expect, it,
 } from "vitest";
-import { FROZEN_AUDIT_SHA256, readLedger } from "../backlog-vault/ledger.ts";
+import {
+	commitIn, gitIn, GIT_ENV, type Layout, passingGrader, runIn, separateLayout, writeIn,
+} from "../backlog-vault/backlog-layout-fixture.ts";
+import { readLedger } from "../backlog-vault/ledger.ts";
+import { renderRunEntry, summarizeRun } from "../backlog-vault/runs.ts";
+import { featureNames } from "../backlog-vault/source.ts";
 import {
 	parseFields, readRecords, renderFields, renderRecord,
 } from "../backlog-vault/text-records.ts";
-import { renderRunEntry, summarizeRun } from "../backlog-vault/runs.ts";
-import { featureNames } from "../backlog-vault/source.ts";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "../..");
-const CLI = join(ROOT, "scripts/backlog-vault/cli.ts");
-const BASELINE_NOTE = "docs/v3/backlog/frame/01 Current baseline.md";
+const BASELINE_NOTE = "frame/01 Current baseline.md";
+/** The test's own stories: IDs far above any real story's, in a backlog of the fixture's own. */
+const SEEDED = ["S8001", "S8002", "S8003"];
+/** The new story each writer creates. */
+const created = (id: string) => `S${9000 + Number(id.slice(1))}`;
 
-let tmp: string;
-let repo: string;
-let env: NodeJS.ProcessEnv;
-let stories: string[];
+let l: Layout;
+let root: string;
+/** The backlog's commit every writer starts from. */
+let base: string;
+/** A clone of the backlog's origin in which the writers' commits are rebased, one order at a time. */
+let integ: string;
 
-/** Run a command in the throwaway repository; returns its status and output. */
-function run(cmd: string, args: string[], input = ""): { status: number | null;
+/** git in `cwd` with the fixture's identity, no hooks and no signing; its status and output, never throwing. */
+function gitTry(cwd: string, ...args: string[]): { status: number | null;
 	out: string }
 {
-	const result = spawnSync(cmd, args, {
-		cwd: repo,
-		env,
-		input,
+	const r = spawnSync("git", ["-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", ...args], {
+		cwd,
 		encoding: "utf8",
+		env: {
+			...process.env,
+			...GIT_ENV,
+		},
 	});
 	return {
-		status: result.status,
-		out: `${result.stdout}${result.stderr}`,
+		status: r.status,
+		out: `${r.stdout}${r.stderr}`,
 	};
 }
 
-/** git with a fixed identity, no hooks and no signing; throws on failure unless `allowFail`. */
-function git(args: string[], allowFail = false): { status: number | null;
-	out: string }
+/** The fixture's frame note 01: a Current baseline table with enough area rows for three writers two rows apart. */
+function baselineNote(): string
 {
-	const result = run("git", ["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", ...args]);
-	if (!allowFail && result.status !== 0)
-	{
-		throw new Error(`git ${args.join(" ")}: ${result.out}`);
-	}
-	return result;
+	const rows = ["Web", "Functions", "Domain", "Ports", "MLB API", "Tools", "E2E"].map((a) => `| ${a} | as built |`);
+	return ["## Current baseline", "", "| Area | State |", "| --- | --- |", ...rows, ""].join("\n");
 }
 
-/** `pnpm backlog:check` (or `build`) on the throwaway repository's notes and ledger. */
-function backlog(command: "check" | "build"): { status: number | null;
-	out: string }
+/** The Current baseline's area rows (table rows after the header and its separator) in `backlog`, as line numbers. */
+function areaRows(backlog: string): number[]
 {
-	return run(process.execPath, [CLI, command, "--quiet", "--dir", join(repo, "docs/v3/backlog"), "--audit", join(repo, "docs/v3/AUDIT.md"), "--index", join(repo, "docs/v3/audit.jsonl")]);
+	const lines = readFileSync(join(backlog, BASELINE_NOTE), "utf8").split("\n");
+	return lines.flatMap((line, i) => (/^\| /.test(line) && !/^\| (Area|---) \|/.test(line) ? [i] : []));
 }
 
-/** The test's own stories: IDs far above any real story's, so none has a text record, snapshot or ledger entry already. */
-const SEEDED = ["S8001", "S8002", "S8003"];
-
-/**
- * Write a `create` record for each of {@link SEEDED} into the copy at `root` and return their IDs: open stories with
- * no design and no dependencies (no gate stops them going `done`), whose **Source:** cites FEATURES.md's first live
- * feature (rule 19). Before #626 the test picked real open stories instead, and failed once too few were left.
- */
-function seedStories(root = repo): string[]
+/** Append `marker` to line `index` of the Current baseline note in `backlog`. */
+function editRow(backlog: string, index: number, marker: string): void
 {
-	const feature = [...featureNames(readFileSync(join(ROOT, "docs/v3/FEATURES.md"), "utf8")).live][0]!;
-	const day = join(root, "docs/v3/audit/2000-01-01");
-	mkdirSync(day, {
-		recursive: true,
-	});
-	for (const [i, id] of SEEDED.entries())
-	{
-		const stamp = `2000-01-01T00:00:0${i}Z`;
-		writeFileSync(join(day, `20000101T00000${i}Z-${id}-create.md`), renderRecord({
-			kind: "create",
-			id,
-			date: "2000-01-01",
-			stamp,
-			head: "test",
-			title: `merge-safety story ${id}`,
-			reason: "merge-safety test data (#626)",
-			body: `**Gap:** g\n\n**Impact:** Before ${id}, nothing. After it, the merge-safety test has a story to finish.\n\n**Source:** Feature: ${feature}\n\n${renderFields({
-				priority: 500,
-			})}`,
-		}));
-	}
-	return [...SEEDED];
-}
-
-/** The Current baseline's area rows (table rows after the header and its separator), as line numbers. */
-function areaRows(): number[]
-{
-	const lines = readFileSync(join(repo, BASELINE_NOTE), "utf8").split("\n");
-	return lines.flatMap((line, i) => (/^\| /.test(line) && !/^\| Area \|/.test(line) ? [i] : []));
-}
-
-/** Append `marker` to line `index` of the Current baseline note. */
-function editRow(index: number, marker: string): void
-{
-	const path = join(repo, BASELINE_NOTE);
+	const path = join(backlog, BASELINE_NOTE);
 	const lines = readFileSync(path, "utf8").split("\n");
 	lines[index] = lines[index]!.replace(/ \|$/, ` ${marker} |`);
 	writeFileSync(path, lines.join("\n"));
 }
 
 /**
- * Finish `id` on its own branch from `base`: every record a done story writes, then the commit.
- * The completion fragment comes from the real audit.sh (`--no-verify`: the repo-wide verify is
- * not what this test is about), run against a one-check grader the branch adds.
+ * Writer `id` finishes its story in its own clone of the backlog at {@link base}, offline: every record a done story
+ * writes, each committed by the real writer (audit.sh, or commit.ts for the row and the run entry), none pushed.
+ * The completion fragment comes from the real audit.sh (`--no-verify`: the repo-wide verify is not what this test is
+ * about), run against the one-check grader the product checkout holds for it.
  */
-function finishOnBranch(id: string, base: string, row: number): void
+function finishAsWriter(id: string, row: number): string
 {
-	git(["switch", "-q", "-c", `story/${id}`, base]);
-	const newest = readRecords(join(repo, "docs/v3/audit")).filter((r) => r.id === id).at(-1)!;
-	writeFileSync(join(tmp, `${id}.md`), newest.body.replace(/^(\*\*Impact:\*\*.*)$/m, `$1\n\n**Baseline:** ${id} finished in the merge-safety test; the baseline row it reaches says so.`));
-	const edit = run("bash", ["scripts/audit.sh", "edit", id, "--body-file", join(tmp, `${id}.md`), "--reason", "its Baseline line"]);
-	expect(edit.status, edit.out).toBe(0);
-	// A new story of the branch's own, so a create fragment merges too.
-	const created = `S${9000 + Number(id.slice(1))}`;
-	writeFileSync(join(tmp, `${created}.md`), `**Gap:** g\n\n**Source:** ${/^\*\*Source:\*\*.*$/m.exec(newest.body)![0].replace("**Source:** ", "")}\n\n${renderFields({
+	const w = join(root, `writer-${id}`);
+	gitIn(root, "clone", "-q", l.remote!, w);
+	// Offline: commit.ts can't reach origin, so it keeps each commit local and exits 0 (commit.ts's header).
+	gitIn(w, "remote", "set-url", "origin", join(root, "offline.git"));
+	const env = {
+		BT_BACKLOG_DIR: w,
+	};
+	const ok = (r: { status: number | null;
+		stdout: string;
+		stderr: string }, what: string) => expect(r.status, `${id} ${what}: ${r.stdout}${r.stderr}`).toBe(0);
+	const newest = readRecords(join(w, "audit")).filter((r) => r.id === id).at(-1)!;
+	writeIn(root, `${id}.md`, newest.body.replace(/^(\*\*Impact:\*\*.*)$/m, `$1\n\n**Baseline:** ${id} finished in the merge-safety test; the baseline row it reaches says so.`));
+	ok(runIn(l, "bash", ["scripts/audit.sh", "edit", id, "--body-file", join(root, `${id}.md`), "--reason", "its Baseline line"], env), "edit");
+	writeIn(root, `${created(id)}.md`, `**Gap:** g\n\n**Source:** ${/^\*\*Source:\*\*.*$/m.exec(newest.body)![0].replace("**Source:** ", "")}\n\n${renderFields({
 		priority: 500,
 	})}`);
-	const create = run("bash", ["scripts/audit.sh", "create", created, "--title", "a new story", "--body-file", join(tmp, `${created}.md`), "--reason", "merge-safety"]);
-	expect(create.status, create.out).toBe(0);
-	editRow(row, `(${id} merge-safety)`);
-	mkdirSync(join(repo, "changelog.d"), {
-		recursive: true,
-	});
-	writeFileSync(join(repo, `changelog.d/${id}.md`), [
-		"---",
-		"effort: none",
-		`title: ${id} merge-safety entry`,
-		"---",
-		"",
-		`- **Before, the test had nothing. Now, ${id} has finished.** Details: **${id}** — the merge-safety test's story.`,
-		"",
-	].join("\n"));
-	// A run entry of the branch's own (S158), so run fragments merge in any order too.
+	ok(runIn(l, "bash", ["scripts/audit.sh", "create", created(id), "--title", "a new story", "--body-file", join(root, `${created(id)}.md`), "--reason", "merge-safety"], env), "create");
+	editRow(w, row, `(${id} merge-safety)`);
+	ok(runIn(l, process.execPath, ["scripts/backlog-vault/commit.ts", "--message", `${id}: its baseline row`, "--", BASELINE_NOTE], env), "row");
+	// A run entry of the writer's own (S158), so run fragments rebase in any order too.
 	const runId = `R20261121T${String(Number(id.slice(1)) % 1000000).padStart(6, "0")}Z`;
-	mkdirSync(join(repo, "docs/v3/audit/2026-11-21"), {
-		recursive: true,
-	});
-	writeFileSync(join(repo, `docs/v3/audit/2026-11-21/${runId.slice(1)}-${runId}-run.md`), renderRunEntry(summarizeRun({
+	const runPath = `audit/2026-11-21/${runId.slice(1)}-${runId}-run.md`;
+	writeIn(w, runPath, renderRunEntry(summarizeRun({
 		id: runId,
 		n: 1,
 		c: 2,
@@ -180,15 +140,13 @@ function finishOnBranch(id: string, base: string, row: number): void
 		stamp: "2026-11-21T00:00:00Z",
 		head: "`base`",
 	}));
-	const grader = join(repo, `scripts/verify-${id}.sh`);
-	writeFileSync(grader, ["#!/usr/bin/env bash", "source scripts/lib/checks.sh", "check 1 \"the test story holds\"", `report "verify-${id}"`, "exit $?", ""].join("\n"));
-	chmodSync(grader, 0o755);
-	const build = backlog("build");
-	expect(build.status, build.out).toBe(0);
-	const audit = run("bash", ["scripts/audit.sh", "story", id, "--no-verify"]);
-	expect(audit.status, audit.out).toBe(0);
-	git(["add", "-A"]);
-	git(["commit", "-q", "-m", `${id}: finished`]);
+	ok(runIn(l, process.execPath, ["scripts/backlog-vault/commit.ts", "--message", `${id}: a run entry`, "--", runPath], env), "run entry");
+	ok(runIn(l, process.execPath, ["scripts/backlog-vault/cli.ts", "build", "--quiet"], env), "build");
+	ok(runIn(l, "bash", ["scripts/audit.sh", "story", id, "--no-verify"], env), "story");
+	// Nothing was pushed: origin is still at the base, and every record is a local commit on the writer's main.
+	expect(gitIn(l.remote!, "rev-parse", "main")).toBe(base);
+	expect(gitIn(w, "status", "--porcelain", "--", "audit", "frame", "AUDIT.md")).toBe("");
+	return w;
 }
 
 /** Every ordering of `items`. */
@@ -197,180 +155,165 @@ function permutations<T>(items: T[]): T[][]
 	return items.length <= 1 ? [items] : items.flatMap((item, i) => permutations([...items.slice(0, i), ...items.slice(i + 1)]).map((rest) => [item, ...rest]));
 }
 
+/** The records check (`cli.ts check`, as the backlog repository's CI runs it) on the backlog checkout at `backlog`. */
+function check(backlog: string): { status: number | null;
+	out: string }
+{
+	const r = runIn(l, process.execPath, ["scripts/backlog-vault/cli.ts", "check", "--quiet"], {
+		BT_BACKLOG_DIR: backlog,
+	});
+	return {
+		status: r.status,
+		out: `${r.stdout}${r.stderr}`,
+	};
+}
+
+/** The backlog CI's append-only diff (check.yml, "Records are append-only"): fragments and AUDIT.md modified, deleted or renamed since `from`. */
+const notAppendOnly = (from: string): string => gitIn(integ, "diff", "--name-status", "--diff-filter=MDR", `${from}..HEAD`, "--", "AUDIT.md", "audit/");
+
 beforeAll(() =>
 {
-	tmp = mkdtempSync(join(tmpdir(), "merge-safety-"));
-	repo = join(tmp, "repo");
-	mkdirSync(join(tmp, "home"));
-	env = {
-		PATH: process.env.PATH,
-		HOME: join(tmp, "home"),
-		TMPDIR: tmp,
-		LANG: "C.UTF-8",
-		GIT_CONFIG_NOSYSTEM: "1",
-		GIT_CONFIG_GLOBAL: "/dev/null",
+	const features = readFileSync(join(ROOT, "docs/v3/FEATURES.md"), "utf8");
+	const feature = [...featureNames(features).live][0]!;
+	const seeds: Record<string, string> = {
+		[BASELINE_NOTE]: baselineNote(),
+		// The backlog repository's own ignore line for the built index (pnpm backlog:build writes it there).
+		".gitignore": "audit.jsonl\n",
 	};
-	for (const path of ["docs/v3/backlog", "docs/v3/audit", "changelog.d"])
+	for (const [i, id] of SEEDED.entries())
 	{
-		if (existsSync(join(ROOT, path)))
-		{
-			cpSync(join(ROOT, path), join(repo, path), {
-				recursive: true,
-			});
-		}
-	}
-	for (const path of ["docs/v3/FEATURES.md", "docs/v3/INTENT.md", "docs/v3/AUDIT.md", "scripts/audit.sh", "scripts/lib/checks.sh", "scripts/lib/reverify.sh",
-		"scripts/backlog-vault/text-records.ts", "scripts/backlog-vault/ledger.ts", "scripts/backlog-vault/shadow-result.ts", "scripts/backlog-vault/run-directly.ts"])
-	{
-		mkdirSync(dirname(join(repo, path)), {
-			recursive: true,
+		seeds[`audit/2000-01-01/20000101T00000${i}Z-${id}-create.md`] = renderRecord({
+			kind: "create",
+			id,
+			date: "2000-01-01",
+			stamp: `2000-01-01T00:00:0${i}Z`,
+			head: "test",
+			title: `merge-safety story ${id}`,
+			reason: "merge-safety test data (#626)",
+			body: `**Gap:** g\n\n**Impact:** Before ${id}, nothing. After it, the merge-safety test has a story to finish.\n\n**Source:** Feature: ${feature}\n\n${renderFields({
+				priority: 500,
+			})}`,
 		});
-		cpSync(join(ROOT, path), join(repo, path));
 	}
-	// audit.sh runs text-records.ts, which needs yaml: this checkout's node_modules, linked (and git-ignored).
-	spawnSync("ln", ["-s", join(ROOT, "node_modules"), join(repo, "node_modules")]);
-	// The built files are git-ignored by the real repository's own .gitignore (AC 8), copied rather than
-	// restated, so a .gitignore that stopped ignoring them would fail here.
-	cpSync(join(ROOT, ".gitignore"), join(repo, ".gitignore"));
-	stories = seedStories();
-	git(["init", "-q", "-b", "stage"]);
-	git(["add", "-A"]);
-	git(["commit", "-q", "-m", "base"]);
-	const rows = areaRows();
-	// Rows two apart: git merges by line, so edits to adjacent rows conflict (tested below).
-	for (const [i, id] of stories.entries())
+	l = separateLayout(seeds);
+	root = dirname(l.product);
+	// The product side of each story: the real FEATURES.md (rule 19's Source check), its grader and its changelog
+	// fragment (rule 16; the records check asks for it once the story is done), and an origin a completion row can name.
+	writeIn(l.product, "docs/v3/FEATURES.md", features);
+	// The product's own ignore line for the built INDEX.md, which the writers' builds write there.
+	writeIn(l.product, ".gitignore", `${readFileSync(join(l.product, ".gitignore"), "utf8")}docs/v3/INDEX.md\n`);
+	for (const id of SEEDED)
 	{
-		finishOnBranch(id, "stage", rows[i * 2]!);
+		passingGrader(l, id);
+		writeIn(l.product, `changelog.d/${id}.md`, `---\neffort: none\ntitle: ${id} merge-safety entry\n---\n\n- **Before, the test had nothing. Now, ${id} has finished.** Details: **${id}** — the merge-safety test's story.\n`);
 	}
-}, 60_000);
-
-afterAll(() =>
-{
-	rmSync(tmp, {
-		recursive: true,
-		force: true,
-	});
-});
-
-describe("the frozen AUDIT.md never changes (law L13)", () =>
-{
-	it("holds exactly its pinned bytes", () =>
+	gitIn(l.product, "remote", "add", "origin", "https://github.com/o/r.git");
+	commitIn(l.product, "the stories' code");
+	base = gitIn(l.backlog!, "rev-parse", "HEAD");
+	expect(gitIn(l.remote!, "rev-parse", "main")).toBe(base);
+	const rows = areaRows(l.backlog!);
+	// Rows two apart: git applies a change by line, so edits to adjacent rows conflict (tested below).
+	const writers = SEEDED.map((id, i) => finishAsWriter(id, rows[i * 2]!));
+	integ = join(root, "integ");
+	gitIn(root, "clone", "-q", l.remote!, integ);
+	for (const [i, id] of SEEDED.entries())
 	{
-		const bytes = readFileSync(join(ROOT, "docs/v3/AUDIT.md"));
-		expect(createHash("sha256").update(bytes).digest("hex")).toBe(FROZEN_AUDIT_SHA256);
-	});
-});
+		gitIn(integ, "fetch", "-q", writers[i]!, `main:writer-${id}`);
+	}
+	// Measured in S294's review: the setup takes about 25 s, the whole file 33.6 s alone and 46.3 s with two other
+	// heavy files beside it on 4 cores; 180 s is about four times the loaded figure.
+}, 180_000);
 
-describe("story records merge in any order (law L13)", () =>
+afterAll(() => l?.cleanup());
+
+describe("concurrent direct commits rebase cleanly; fragments are append-only (law L13)", () =>
 {
-	it("finishes only stories the real backlog has never recorded, so none can have shipped already (#618)", () =>
+	it("the fixture's three stories start open, with no design and no dependencies, so no gate stops them (#626)", () =>
 	{
-		// Finishing a story that already shipped counted it twice and failed the merges on a correct tree (#618).
-		const real = new Set([
-			...readRecords(join(ROOT, "docs/v3/audit")).map((r) => r.id),
-			...readLedger(join(ROOT, "docs/v3/AUDIT.md")).flatMap((e) => (e.story ? [e.story] : [])),
-		]);
-		for (const id of [...SEEDED, ...SEEDED.map((s) => `S${9000 + Number(s.slice(1))}`)])
+		// Picking real open stories counted a shipped one twice (#618), then ran out of picks once S100 shipped (#626);
+		// since S294 the backlog here is the fixture's own, so no real story shipping changes the result.
+		const records = readRecords(join(integ, "audit"));
+		for (const id of SEEDED)
 		{
-			expect(real.has(id), id).toBe(false);
-		}
-	});
-
-	it("still has three stories to finish once every real story has shipped (#626)", () =>
-	{
-		// A copy of the backlog in which every real story has a done snapshot, as the backlog moves
-		// towards: S100 recording done left only two real picks and failed six of these cases.
-		const allShipped = join(tmp, "all-shipped");
-		cpSync(join(ROOT, "docs/v3/audit"), join(allShipped, "docs/v3/audit"), {
-			recursive: true,
-		});
-		cpSync(join(ROOT, "docs/v3/AUDIT.md"), join(allShipped, "docs/v3/AUDIT.md"));
-		const day = join(allShipped, "docs/v3/audit/2099-01-02");
-		mkdirSync(day);
-		const records = readRecords(join(allShipped, "docs/v3/audit"));
-		for (const id of new Set(records.filter((r) => r.id.startsWith("S")).map((r) => r.id)))
-		{
-			const newest = records.filter((r) => r.id === id).at(-1)!;
-			writeFileSync(join(day, `20990102T000000Z-${id}-snapshot.md`), renderRecord({
-				kind: "snapshot",
-				id,
-				date: "2099-01-02",
-				stamp: "2099-01-02T00:00:00Z",
-				head: "test",
-				record: newest.file,
-				body: newest.body,
-				status: "done",
-			}));
-		}
-		const seeded = seedStories(allShipped);
-		expect(seeded).toHaveLength(3);
-		const after = readRecords(join(allShipped, "docs/v3/audit"));
-		for (const id of seeded)
-		{
-			expect(after.some((r) => r.id === id && r.kind === "snapshot"), id).toBe(false);
-			const fields = parseFields(after.filter((r) => r.id === id).at(-1)!.body, id);
+			expect(records.some((r) => r.id === id && r.kind === "snapshot"), id).toBe(false);
+			const fields = parseFields(records.filter((r) => r.id === id).at(-1)!.body, id);
 			expect([fields.design, fields.depends_on]).toEqual([[], []]);
 		}
 	});
 
-	it("finishes three stories on three branches, each passing backlog:check on its own", () =>
+	it("three writers finish their stories from one base, each passing the records check on its own", () =>
 	{
-		expect(stories).toHaveLength(3);
-		for (const id of stories)
+		for (const id of SEEDED)
 		{
-			git(["switch", "-q", `story/${id}`]);
-			const check = backlog("check");
-			expect(check.status, check.out).toBe(0);
+			gitIn(integ, "switch", "-q", `writer-${id}`);
+			const c = check(integ);
+			expect(c.status, c.out).toBe(0);
+			expect(gitIn(integ, "merge-base", "HEAD", "main")).toBe(base);
+			expect(notAppendOnly(base)).toBe("");
 		}
+		gitIn(integ, "switch", "-q", "main");
 	});
 
-	it.each(permutations([0, 1, 2]).map((order) => [order.join("")]))("merges them in order %s with no conflict, backlog:check passing after each merge", (order) =>
+	it.each(permutations([0, 1, 2]).map((order) => [order.join("")]))("rebases them in order %s with no conflict, the records check passing after each", (order) =>
 	{
-		const ids = [...order].map((i) => stories[Number(i)]!);
-		git(["switch", "-q", "-c", `merge-${order}`, "stage"]);
+		const ids = [...order].map((i) => SEEDED[Number(i)]!);
+		gitIn(integ, "switch", "-q", "-C", `order-${order}`, base);
 		for (const id of ids)
 		{
-			const merge = git(["merge", "--no-ff", "--no-edit", `story/${id}`], true);
-			if (merge.status !== 0)
+			// What commit.ts does when another writer pushed first: rebase this writer's commits onto the new tip.
+			gitIn(integ, "switch", "-q", "-C", "rebasing", `writer-${id}`);
+			const rebase = gitTry(integ, "rebase", `order-${order}`);
+			if (rebase.status !== 0)
 			{
 				// Leave a clean tree so the other orders still report their own result.
-				git(["merge", "--abort"], true);
+				gitTry(integ, "rebase", "--abort");
 			}
-			expect(merge.status, `merging ${id} after ${ids.slice(0, ids.indexOf(id)).join(", ")}: ${merge.out}`).toBe(0);
-			const check = backlog("check");
-			expect(check.status, check.out).toBe(0);
+			expect(rebase.status, `rebasing ${id} onto ${ids.slice(0, ids.indexOf(id)).join(", ") || "the base"}: ${rebase.out}`).toBe(0);
+			gitIn(integ, "switch", "-q", `order-${order}`);
+			gitIn(integ, "merge", "-q", "--ff-only", "rebasing");
+			const c = check(integ);
+			expect(c.status, c.out).toBe(0);
 		}
-		// Every record of all three is there: notes done with their lines, fragments parsed by ledger.ts.
-		const completed = readLedger(join(repo, "docs/v3/AUDIT.md")).filter((e) => e.kind === "completed" && ids.includes(e.story ?? "")).map((e) => e.story);
-		expect(completed.sort()).toEqual([...ids].sort());
-		// The copy starts with the real repository's own run entries (docs/v3/audit is copied whole), so count only
-		// the three this test adds: a real run recorded the same day once made this fail on a correct tree.
-		const realRuns = readLedger(join(ROOT, "docs/v3/AUDIT.md")).filter((e) => e.kind === "run").length;
-		expect(readLedger(join(repo, "docs/v3/AUDIT.md")).filter((e) => e.kind === "run")).toHaveLength(realRuns + ids.length);
+		// Every record of all three is there: snapshots done with their lines, fragments parsed by ledger.ts.
+		const ledger = readLedger(join(integ, "AUDIT.md"));
+		expect(ledger.filter((e) => e.kind === "completed" && ids.includes(e.story ?? "")).map((e) => e.story).sort()).toEqual([...ids].sort());
+		expect(ledger.filter((e) => e.kind === "run")).toHaveLength(ids.length);
+		const records = readRecords(join(integ, "audit"));
 		for (const id of ids)
 		{
-			const snapshot = readRecords(join(repo, "docs/v3/audit")).filter((r) => r.kind === "snapshot" && r.id === id).at(-1)!;
+			const snapshot = records.filter((r) => r.kind === "snapshot" && r.id === id).at(-1)!;
 			expect(snapshot.status).toBe("done");
 			expect(snapshot.body).toMatch(/^\*\*Baseline:\*\* /m);
-			expect(readRecords(join(repo, "docs/v3/audit")).some((r) => r.kind === "create" && r.id === `S${9000 + Number(id.slice(1))}`)).toBe(true);
-			expect(existsSync(join(repo, `changelog.d/${id}.md`))).toBe(true);
-			expect(readFileSync(join(repo, BASELINE_NOTE), "utf8")).toContain(`(${id} merge-safety)`);
+			expect(records.some((r) => r.kind === "create" && r.id === created(id))).toBe(true);
+			expect(readFileSync(join(integ, BASELINE_NOTE), "utf8")).toContain(`(${id} merge-safety)`);
 		}
-		// The frozen ledger never changes.
-		expect(git(["diff", "--quiet", "stage", "HEAD", "--", "docs/v3/AUDIT.md"], true).status).toBe(0);
+		// Records were only added: the frozen ledger and every fragment the base held are as they were.
+		expect(notAppendOnly(base)).toBe("");
+		gitIn(integ, "switch", "-q", "main");
 	});
 
-	it("does conflict when two stories edit adjacent baseline rows (why rule 17's rows must not touch)", () =>
+	it("the append-only diff names a fragment a commit modifies", () =>
 	{
-		const rows = areaRows();
-		git(["switch", "-q", "-c", "adj-a", "stage"]);
-		editRow(rows[0]!, "(a)");
-		git(["commit", "-q", "-am", "a"]);
-		git(["switch", "-q", "-c", "adj-b", "stage"]);
-		editRow(rows[1]!, "(b)");
-		git(["commit", "-q", "-am", "b"]);
-		const merge = git(["merge", "--no-edit", "adj-a"], true);
-		expect(merge.status).not.toBe(0);
-		git(["merge", "--abort"]);
+		gitIn(integ, "switch", "-q", "-C", "modify", "writer-" + SEEDED[0]!);
+		const fragment = gitIn(integ, "ls-files", "--", "audit/2000-01-01").split("\n")[0]!;
+		writeFileSync(join(integ, fragment), `${readFileSync(join(integ, fragment), "utf8")}\nedited\n`);
+		gitIn(integ, "commit", "-q", "-am", "edit a fragment");
+		expect(notAppendOnly(base)).toBe(`M\t${fragment}`);
+		gitIn(integ, "switch", "-q", "main");
+	});
+
+	it("does conflict when two writers edit adjacent baseline rows (why rule 17's rows must not touch)", () =>
+	{
+		const rows = areaRows(integ);
+		gitIn(integ, "switch", "-q", "-C", "adj-a", base);
+		editRow(integ, rows[0]!, "(a)");
+		gitIn(integ, "commit", "-q", "-am", "a");
+		gitIn(integ, "switch", "-q", "-C", "adj-b", base);
+		editRow(integ, rows[1]!, "(b)");
+		gitIn(integ, "commit", "-q", "-am", "b");
+		const rebase = gitTry(integ, "rebase", "adj-a");
+		expect(rebase.status).not.toBe(0);
+		gitTry(integ, "rebase", "--abort");
+		gitIn(integ, "switch", "-q", "main");
 	});
 });

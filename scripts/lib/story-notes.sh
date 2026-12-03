@@ -9,6 +9,22 @@
 # from before the status folders, when every note sat flat in stories/.
 #
 # Sourced, not executed. The caller owns `cd` (repo root) and its exit.
+#
+# Two histories (S293): the notes and text records are records, so story_changes, record_changes, migrated_ids,
+# record_body and cache_removed ask the records' repository (`git -C "$BT_BACKLOG_GIT"`, scripts/lib/backlog-dir.sh)
+# and take a base commit of that repository: in today's layout the product repository itself (`.`), exactly as
+# before; in the separate layout the backlog checkout. The product's own files (ARCHITECTURE.md, amendments, rule
+# files, packages, the gate) are still read from the product repository by the callers and verify_changed.
+
+# shellcheck source=backlog-dir.sh
+. "${BASH_SOURCE[0]%/*}/backlog-dir.sh"
+backlog_resolve
+
+# rgit <git args…> — git in the records' repository (the product's own in today's layout).
+rgit() { git -C "${BT_BACKLOG_GIT:-.}" "$@"; }
+
+# records_rel — the records folder as the records' repository names it: docs/v3/audit today, audit when separate.
+records_rel() { if [ -n "${BT_BACKLOG_RECORDS:-}" ]; then backlog_rel "$BT_BACKLOG_RECORDS"; else echo docs/v3/audit; fi; }
 
 # story_changes <base> <head> <stories dir>
 # One tab-separated line per story whose note differs, sorted by ID:
@@ -21,8 +37,8 @@ story_changes()
 {
   local base="$1" head="$2" dir="$3"
   {
-    git ls-tree -r "$base" -- "$dir" | sed 's/^/B /'
-    git ls-tree -r "$head" -- "$dir" | sed 's/^/H /'
+    rgit ls-tree -r "$base" -- "$dir" | sed 's/^/B /'
+    rgit ls-tree -r "$head" -- "$dir" | sed 's/^/H /'
   } | awk '
     {
       # "<B|H> <mode> blob <sha>\t<path>"
@@ -52,7 +68,7 @@ story_changes()
 record_changes()
 {
   local added
-  added="$(git diff --name-only --diff-filter=A "$1" HEAD -- docs/v3/audit |
+  added="$(rgit diff --name-only --diff-filter=A "$1" HEAD -- "$(records_rel)" |
     grep -E -- '-S[0-9]+-(create|edit|migration)\.md$' || true)"
   [ -z "$added" ] && return 0
   # shellcheck disable=SC2086
@@ -63,7 +79,7 @@ record_changes()
 # (S164 retired the notes) is the migration, not a removal.
 migrated_ids()
 {
-  git diff --name-only --diff-filter=A "$1" HEAD -- docs/v3/audit |
+  rgit diff --name-only --diff-filter=A "$1" HEAD -- "$(records_rel)" |
     sed -nE 's#.*-([SB][0-9]+)-migration\.md$#\1#p'
 }
 
@@ -73,7 +89,7 @@ migrated_ids()
 migrated_deletions() { migrated_ids "$1" | while IFS= read -r id; do printf 'D\t%s\t\n' "$id"; done; }
 
 # record_body <path> — a text record's body at HEAD (between its markers).
-record_body() { git show "HEAD:$1" 2>/dev/null | awk '/^<!-- bt-body:end -->$/ { on = 0 } on { print } /^<!-- bt-body:begin -->$/ { on = 1 }'; }
+record_body() { rgit show "HEAD:$1" 2>/dev/null | awk '/^<!-- bt-body:end -->$/ { on = 0 } on { print } /^<!-- bt-body:begin -->$/ { on = 1 }'; }
 
 # record_fields <path> — the text of a record's `### Backlog fields` section (its last one), so a
 # `priority:` line elsewhere in the body is never read as the story's priority.
@@ -84,7 +100,7 @@ record_fields() { record_body "$1" | awk '/^### Backlog fields$/ { buf = ""; on 
 # With no cache github.ts says "no cache: removed events not counted" on stderr and prints nothing.
 cache_removed() {
   [ -f scripts/backlog-vault/github.ts ] || return 0
-  node scripts/backlog-vault/github.ts removed --since "$(git show -s --format=%cI "$1")" || true
+  node scripts/backlog-vault/github.ts removed --since "$(rgit show -s --format=%cI "$1")" || true
 }
 
 # The debt scripts' `--json` report (S163): `pnpm backlog:search seed` reads it to start a review
@@ -172,48 +188,16 @@ turbo_gate_shape()
 # are the ceiling's other two parts (ceiling_changes); the item count is runs.ts REVIEW_CEILING_ITEMS.
 CEILING_RULE_PATHS=(CLAUDE.md docs/v3/LOOP.md docs/v3/LAWS.md 'docs/v3/backlog/frame/00 *' .claude/skills .claude/agents)
 
-# frame00_outside_review_log — frame note 00 on stdin without its review log: from its `**Last review:**` line up to,
-# not including, its `**Next review due:**` line (every Last review / Earlier review entry and their bullets). A
-# note without exactly one of each marker passes through whole, so a missing marker never hides a rule edit.
-frame00_outside_review_log()
-{
-  awk '{ lines[NR] = $0 } /^\*\*Last review:\*\*/ { last++ } /^\*\*Next review due:\*\*/ { next_due++ }
-    END {
-      whole = (last != 1 || next_due != 1)
-      for (i = 1; i <= NR; i++) {
-        if (!whole && lines[i] ~ /^\*\*Last review:\*\*/) skip = 1
-        if (lines[i] ~ /^\*\*Next review due:\*\*/) skip = 0
-        if (!skip) print lines[i]
-      }
-    }'
-}
-
-# frame00_review_log_only <base> <path> — true when frame note 00 at <path> differs between <base> and HEAD only
-# inside its review log (frame00_outside_review_log): every backlog review rewrites those entries, so they are no
-# rule change (owner, 2026-11-26, of the loop in which each backlog review forced another doc parity review: "Skip
-# this one, fix it in S221's rules PR (Recommended)"). A note added or removed since <base> is a change.
-frame00_review_log_only()
-{
-  local before after
-  before=$(git show "$1:$2" 2>/dev/null) || return 1
-  after=$(git show "HEAD:$2" 2>/dev/null) || return 1
-  [ "$(printf '%s\n' "$before" | frame00_outside_review_log)" = "$(printf '%s\n' "$after" | frame00_outside_review_log)" ]
-}
-
 # ceiling_changes <base> — one line per ceiling change since <base> (the commit that logged the review's newest
 # entry): each rule file changed, ARCHITECTURE.md (an ADR accepted or changed) and `pnpm verify` itself. Both debt
-# scripts pass each line to `runs.ts review-state --changed` inside a run. Frame note 00 counts only when something
-# outside its review log changed (frame00_review_log_only), for both reviews: neither treats a review's own log as a
-# rule. Paths print unquoted (core.quotePath=false), so frame note 00's em dash reads as itself.
+# scripts pass each line to `runs.ts review-state --changed` inside a run. Every change to frame note 00 counts: its
+# review log, which every backlog review rewrote and which therefore once counted for neither review (owner,
+# 2026-11-26: "Skip this one, fix it in S221's rules PR (Recommended)"), moved to the backlog repository's
+# `frame/00 review log.md` at S294's cut (owner, 2026-12-02: "Rules stay, log moves (Recommended)"), so what stays
+# in the note is rules. Paths print unquoted (core.quotePath=false), so frame note 00's em dash reads as itself.
 ceiling_changes()
 {
-  local path
-  while IFS= read -r path; do
-    if [[ "$path" == "docs/v3/backlog/frame/00 "* ]] && frame00_review_log_only "$1" "$path"; then
-      continue
-    fi
-    printf '%s\n' "$path"
-  done < <(git -c core.quotePath=false diff --name-only "$1" HEAD -- "${CEILING_RULE_PATHS[@]}" docs/v3/ARCHITECTURE.md)
+  git -c core.quotePath=false diff --name-only "$1" HEAD -- "${CEILING_RULE_PATHS[@]}" docs/v3/ARCHITECTURE.md
   verify_changed "$1" | sed 's/$/ (pnpm verify itself)/'
   return 0
 }
@@ -224,9 +208,10 @@ ceiling_changes_since_both()
   comm -12 <(ceiling_changes "$1" | sort -u) <(ceiling_changes "$2" | sort -u)
 }
 
-# in_run_state <backlog|parity> <ledger base> <main checkout> — inside an open /run-backlog run (the main checkout's
-# .run/run.json exists), prints the review tracker's state for that review (runs.ts review-state) and returns 1
-# when it is due, 0 when not; returns 3, printing nothing, outside a run; 2 when the journal can't be read.
+# in_run_state <backlog|parity> <ledger base> <journal> — inside an open /run-backlog run (<journal>, the open run's
+# journal the caller read through backlog_run_state, BT_RUN_JOURNAL, names a file), prints the review tracker's state
+# for that review (runs.ts review-state) and returns 1 when it is due, 0 when not; returns 3, printing nothing, outside
+# a run (an empty <journal>); 2 when the journal can't be read.
 # The ceiling's rule changes count from one baseline (run-backlog step 2): the `origin/stage` commit the review's
 # newest `review-start` recorded (runs.ts review-base), or, before its first start in the run, its newest ledger
 # entry (<ledger base>). A start base that HEAD doesn't contain (this checkout is behind it) means no change since
@@ -235,8 +220,8 @@ ceiling_changes_since_both()
 # between its start and its log still does. Reads the caller's $LEDGER.
 in_run_state()
 {
-  local journal="$3/.run/run.json" changed=() line start="" logged=0 from
-  [ -f "$journal" ] || return 3
+  local journal="$3" changed=() line start="" logged=0 from
+  [ -n "$journal" ] && [ -f "$journal" ] || return 3
   IFS=$'\t' read -r start logged < <(node scripts/backlog-vault/runs.ts review-base --review "$1" --journal "$journal" --audit "$LEDGER" || echo "ERR") || true
   [ "$start" = "ERR" ] && return 2
   from="$2"

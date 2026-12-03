@@ -28,7 +28,8 @@
  *
  * The queries are pure functions over a {@link BacklogSource}. The default is github.ts's
  * `githubSource`, the issue cache `pnpm backlog:sync` writes (S164: the stories and bugs are GitHub
- * issues); with no cache it exits 2 saying to sync. {@link notesSource}, the Obsidian notes read
+ * issues); with no cache it exits 2 saying to sync, and with no backlog records found at all (backlog-dir.ts, S293)
+ * it exits 3 saying to run pnpm backlog:clone. {@link notesSource}, the Obsidian notes read
  * through the backlog tool's own parser, stays for history at commits before S164.
  */
 
@@ -49,7 +50,10 @@ import { buildFromNotes } from "./assemble.ts";
 import { bugsIn } from "./bugs.ts";
 import { compareOpen, OPEN } from "./doc-index.ts";
 import { inFlightIds } from "./in-flight.ts";
-import { ledgerBase, readLedger } from "./ledger.ts";
+import { ledgerBases, readLedger } from "./ledger.ts";
+import {
+	ledgerPathFor, NO_BACKLOG_MESSAGE, realLedgerPath, resolveForLedger,
+} from "./backlog-dir.ts";
 import { readNotes } from "./notes-dir.ts";
 import { parseBacklog } from "./parse.ts";
 import type { SourceDocs } from "./source.ts";
@@ -681,10 +685,15 @@ export interface SeedDeps
 	issuesBase(): string;
 }
 
-/** The ledger the tools read: `BT_AUDIT_LEDGER` when set, as the debt scripts and audit.sh read it, else docs/v3/AUDIT.md. */
+/**
+ * The ledger the tools read: `BT_AUDIT_LEDGER` when set, as the debt scripts and audit.sh read it, else the resolver's
+ * (backlog-dir.ts, S293): docs/v3/AUDIT.md in today's layout, the backlog checkout's AUDIT.md in the separate one.
+ */
 export function auditLedgerPath(env: Record<string, string | undefined> = process.env): string
 {
-	return resolve(repoRoot, env.BT_AUDIT_LEDGER ?? "docs/v3/AUDIT.md");
+	// Its folder by its real path (backlog-dir.ts realLedgerPath, S293): a symlinked .backlog named through its link
+	// would leave the records' repository as git names it.
+	return realLedgerPath(resolve(repoRoot, ledgerPathFor(repoRoot, env)));
 }
 
 /** The ledger's entries with their text (fragments only: the frozen AUDIT.md predates `query:` lines). */
@@ -699,23 +708,13 @@ function readLedgerTexts(): LedgerText[]
 }
 
 /**
- * The items in flight for a seed run from `root`, which may be a review's own worktree: the claims live
- * in the main checkout's `.run/claims/` (the run writes them there), so they are read from the
- * directory above git's common dir (the skills' `$MAIN`), or from `root` itself outside git. An
- * explicit `flag` wins, even empty (in-flight.ts).
+ * The items in flight for a seed run from `root`, which may be a review's own worktree: the claims live in the current
+ * run folder backlog-dir.ts runState finds for the product checkout (the backlog checkout's `runs/<run id>/claims/`,
+ * found through the main checkout from any worktree), read by in-flight.ts. An explicit `flag` wins, even empty.
  */
 export function seedInFlight(root: string, flag?: string): string[]
 {
-	let main = root;
-	try
-	{
-		main = dirname(resolve(root, run("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], root).trim()));
-	}
-	catch
-	{
-		// Not a git checkout: the claims, if any, are under root.
-	}
-	return inFlightIds(main, flag);
+	return inFlightIds(root, flag);
 }
 
 /** The real dependencies: the repo's debt scripts, git, gh and ledger. */
@@ -727,7 +726,13 @@ export const realDeps: SeedDeps = {
 	git: (args) => run("git", args),
 	ledgerTexts: readLedgerTexts,
 	inFlight: (flag) => seedInFlight(repoRoot, flag),
-	issuesBase: () => ledgerBase(repoRoot, relative(repoRoot, auditLedgerPath()), "backlog", ["review"]) ?? "",
+	// The product commit the newest backlog review read (S293: in the separate layout its records' commit names none).
+	issuesBase: () =>
+	{
+		const p = resolveForLedger(repoRoot);
+		const git = p.layout === "separate" ? p.git! : repoRoot;
+		return ledgerBases(repoRoot, git, relative(git, auditLedgerPath()), "backlog", p.layout === "separate", ["review"]).product ?? "";
+	},
 };
 
 /** The default issues window: from the newest backlog review's `issues` line, else the base commit's date. */
@@ -806,8 +811,11 @@ export function citedIssues(items: BacklogItem[], done: string[], io: Pick<SeedD
 	};
 }
 
-/** A sha `--since` can name: 4–40 hex digits. */
-const SHA = /^[0-9a-f]{4,40}$/i;
+/**
+ * A sha `--since` can name: 4–40 hex digits; in the separate layout (S293) `cli.ts review-base` prints the product
+ * commit and the records' commit joined by `+`, both of which the debt scripts read.
+ */
+const SHA = /^[0-9a-f]{4,40}(\+[0-9a-f]{4,40})?$/i;
 
 async function seedCommand(kind: string | undefined, flags: Record<string, string | true>, source: BacklogSource, io: SeedDeps): Promise<string>
 {
@@ -837,7 +845,7 @@ async function seedCommand(kind: string | undefined, flags: Record<string, strin
 	{
 		try
 		{
-			issues = listIssues(defaultSince(since, io), io.gh);
+			issues = listIssues(defaultSince(since.split("+")[0]!, io), io.gh);
 		}
 		catch (error)
 		{
@@ -861,7 +869,8 @@ async function seedCommand(kind: string | undefined, flags: Record<string, strin
 			features: io.git(["show", `${rev}:docs/v3/FEATURES.md`]),
 			intent: io.git(["show", `${rev}:docs/v3/INTENT.md`]),
 		});
-		seed = seedParity(items, report, changedRows(docs(since), docs("HEAD")));
+		// The product side of a separate layout's `<product>+<records>` base (S293): FEATURES and INTENT are product docs.
+		seed = seedParity(items, report, changedRows(docs(since.split("+")[0]!), docs("HEAD")));
 	}
 	else
 	{
@@ -961,13 +970,25 @@ export async function main(argv: string[], source: BacklogSource = githubSource(
 
 if (isRunDirectly(import.meta.url))
 {
-	try
+	// A folder passed over (S293 AC 1) is said once; with no records anywhere (AC 10) a reader can't answer from half a
+	// backlog, so it says how to get one, exit 3.
+	const found = resolveForLedger(repoRoot);
+	found.warnings.forEach((w) => console.error(w));
+	if (process.env.BT_AUDIT_LEDGER === undefined && found.layout === "none")
 	{
-		console.log(await main(process.argv.slice(2)));
+		console.error(`backlog:search: ${NO_BACKLOG_MESSAGE}`);
+		process.exitCode = 3;
 	}
-	catch (error)
+	else
 	{
-		console.error(`backlog:search: ${(error as Error).message}`);
-		process.exitCode = error instanceof SearchUsageError || error instanceof NoCacheError ? 2 : 1;
+		try
+		{
+			console.log(await main(process.argv.slice(2)));
+		}
+		catch (error)
+		{
+			console.error(`backlog:search: ${(error as Error).message}`);
+			process.exitCode = error instanceof SearchUsageError || error instanceof NoCacheError ? 2 : 1;
+		}
 	}
 }

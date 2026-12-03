@@ -94,13 +94,23 @@ export function noteId(key: string): string | undefined
 }
 
 /**
+ * Frame note 00's review log in the backlog checkout (S294): every backlog review's **Last review** and **Earlier
+ * review** entries, moved out of frame note 00 at the cut, while the note's rules stay in the product tree (owner,
+ * 2026-12-02: "Rules stay, log moves (Recommended)"). It is a record each review rewrites by hand, not a frame note:
+ * it has no `## ` heading of its own, so the frame's assembly (which joins the frame notes in file order and splits
+ * them at `## ` headings) would fold it into frame note 00 and the build would write it back there.
+ */
+export const REVIEW_LOG_KEY = "frame/00 review log.md";
+
+/**
  * True for the note keys the build reads: story notes (flat or in a status folder), frame notes, and every
  * `.md` under `bugs/`. A misnamed or misfiled bug note (`bugs/todo/b74.md`, `bugs/Todo/B74.md`) is read too,
  * so the build refuses it (bugs.ts readBugNotes) rather than dropping it and leaving the bug out of the order.
+ * Frame note 00's review log ({@link REVIEW_LOG_KEY}) is no note, so the build never reads, rewrites or deletes it.
  */
 export function isNoteKey(key: string): boolean
 {
-	return STORY_NOTE_KEY.test(key) || /^bugs\/.+\.md$/.test(key) || /^frame\/[^/]+\.md$/.test(key);
+	return STORY_NOTE_KEY.test(key) || /^bugs\/.+\.md$/.test(key) || (/^frame\/[^/]+\.md$/.test(key) && key !== REVIEW_LOG_KEY);
 }
 
 /**

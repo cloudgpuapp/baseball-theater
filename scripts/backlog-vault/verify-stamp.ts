@@ -1,6 +1,6 @@
 /**
  * The finishing gate's stamp (S222): what a passing full `pnpm verify` checked, so the commit that follows
- * it can skip rerunning the same tests (scripts/pre-commit-tests.ts).
+ * it can skip rerunning the same tests (scripts/backlog-vault/pre-commit-tests.ts).
  *
  * What is hashed: a manifest of the working tree, one entry per file git lists as tracked or untracked and
  * not ignored (`git ls-files --cached --others --exclude-standard`) that exists on disk: its path, its mode

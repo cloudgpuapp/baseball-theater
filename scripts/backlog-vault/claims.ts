@@ -4,9 +4,11 @@
  * is to enable agents to work in tandem on backlog items in a way that they don't conflict, and in a
  * way that is managed by an overseer").
  *
- * State lives in the git-ignored `.run/` at the repository root, one file per in-flight item:
+ * State lives where backlog-dir.ts {@link runState} says (S295): in the backlog repository's `runs/<run id>/` while a
+ * run is open, its `runs/between/` outside any run, and, with no backlog checkout, the main checkout's own flat,
+ * git-ignored run folder, as before S295. One file per in-flight item:
  *
- *   .run/claims/<ID>.json   { "id", "files", "symbols", "docLines", "barrier", "mergeAfter", "claimedAt" }
+ *   claims/<ID>.json   { "id", "files", "symbols", "docLines", "barrier", "mergeAfter", "claimedAt" }
  *
  * - `files`: repository-relative paths the item expects to touch; one ending in `/` is a directory
  *   and covers everything under it (a fence entry). A path given without the `/` that is a directory on
@@ -18,20 +20,35 @@
  *   it shares a hot file with, which merge before it.
  *
  * The file name is the in-flight record: `scripts/review-debt.sh` and `scripts/parity-debt.sh` read the
- * in-flight IDs from `.run/claims/*.json` names alone, so a claim is removed (`release`) once its item
+ * in-flight IDs from the claim files' names alone (in-flight.ts), so a claim is removed (`release`) once its item
  * merges or parks. A `/run-backlog` run's journal sits beside them (S158; see {@link RunJournal}):
  *
- *   .run/run.json               the open run's journal (`run start|event`)
- *   .run/ended/<run id>.json    an ended run's journal (`run end`, which `scripts/audit.sh run` calls), kept so
+ *   runs/<run id>/run.json      the open run's journal (`run start|event`); `run start` moves the claims made
+ *                               outside any run (runs/between/claims/) into the run's folder
+ *   runs/ended/<run id>.json    an ended run's journal (`run end`, which `scripts/audit.sh run` calls), kept so
  *                               review-debt.sh still reads its turn-cap hits and `audit.sh run` can tell
- *                               whether its entry has reached the tree
+ *                               whether its entry has been recorded; `run end` also deletes the run's reports/
+ *                               (owner, 2026-12-02, asked whether a run's reports should be committed during the
+ *                               run and pruned at its end: "Commit, prune at end (Recommended)"; history keeps
+ *                               them) and moves any claim still held back to runs/between/claims/
  *
  * Two more files are inputs, never written here:
  *
- *   .run/findings.md          one finding a line: `- <ID> | <checklist class> | <path>[:<line>] | <text>`
- *   .pending/needs-input.md   the owner's questions (`.claude/skills/pending/SKILL.md`), each `##` section
- *                             with a `Blocks: <ID>, <ID>` line naming the items it holds
+ *   runs/<run id>/findings.md   one finding a line: `- <ID> | <checklist class> | <path>[:<line>] | <text>`
+ *   pending/needs-input.md      the owner's questions (`.claude/skills/pending/SKILL.md`), each `##` section
+ *                               with a `Blocks: <ID>, <ID>` line naming the items it holds
  *
+ * **Committed on every run event, pushed at its checkpoints** (S295 AC 3): when the state is in the backlog
+ * repository, every write here (`claim`, `release`, each `run` command) commits the current folder, which sweeps in
+ * the findings, rules and reports written beside it, through `pnpm backlog:commit --no-push` (commit.ts) once the
+ * claims lock is released. A run pushes at its checkpoints: `run start` (and `--resume`), the {@link CHECKPOINT_KINDS} events
+ * (a park, a merge, a review starting, the run interrupted) and `run end`, each committing `pending/` too and then pushing every commit
+ * waiting, after the claims lock is released (a push may wait on the network). Outside a run, `release` (the item
+ * merged or parked) is the checkpoint. A container lost mid-run so loses only what happened since the last
+ * checkpoint's push. A commit or push that fails (or waits longer than {@link RUN_STATE_LOCK_WAIT_MS} for the commit
+ * lock) is printed, never fatal: the state is written either way, and the next event's commit, or
+ * `pnpm backlog:commit`, finishes it.
+
  * CLI (from the repository root; `--root <dir>` points elsewhere):
  *
  *   node scripts/backlog-vault/claims.ts claim <ID> --file <p>… --symbol <s>… --doc-line "<p>: <text>"… [--dry-run]
@@ -63,14 +80,16 @@
  *   node scripts/backlog-vault/claims.ts run event tripwire --kind red-stage|revert|escape --ref <run, pull request or issue> [--run <earlier run id>]
  *   node scripts/backlog-vault/claims.ts run event clean-verdict --verdict clean|not-clean --reason "<text>"
  *   node scripts/backlog-vault/claims.ts run event shadow <ID> --result <json>   (S226: scripts/verify.sh's shadow run logs it, verify-shadow.ts)
- *   node scripts/backlog-vault/claims.ts run end <run id> [--abandoned]
- *       the run journal, `.run/run.json` (S158 AC 1; see {@link RunJournal}): `start` opens one (exit 1 naming
+ *   node scripts/backlog-vault/claims.ts run end <run id> [--abandoned] [--no-commit]
+ *       the run journal, `runs/<run id>/run.json` (S158 AC 1; see {@link RunJournal}): `start` opens one (exit 1 naming
  *       the run when one is open), `--resume` keeps it and logs `run-resume`; `event` appends one event
  *       (`findings <ID> --count <n>`: the real findings one round of the item's pre-PR review found, which runs.ts
  *       sums onto its pull request; exit 1 on an unknown kind, a missing ID or flag, a flag its kind doesn't take, an ID that fails
  *       `ITEM_ID`, a `turn-cap` on an item that isn't a story, or any event while the run is interrupted:
- *       an `interrupted` with no later `run-resume`); `end` moves the journal to `.run/ended/<run id>.json`
- *       (exit 1 when no run, or another, is open), with `"abandoned": true` written into it for `--abandoned`. `claim` appends its own `claim` or `claim-refused`
+ *       an `interrupted` with no later `run-resume`); `end` moves the journal to `runs/ended/<run id>.json`
+ *       (exit 1 when no run, or another, is open), with `"abandoned": true` written into it for `--abandoned`; with
+ *       `--no-commit` (scripts/audit.sh run, which commits them with its run entry) it prints the paths it changed, one
+ *       a line, instead of committing them. `claim` appends its own `claim` or `claim-refused`
  *       event when a journal exists and it is not a `--dry-run`. A journal that doesn't parse exits 2.
  *       `review-score` and `review-start` are the review tracker's (run-backlog step 2, "Reviews inside a run"): the
  *       tracker's score for one review after a merge (the merged item's ID when there is one; a backlog pull request
@@ -89,7 +108,7 @@
  *       while it waited) records the run not clean. The owner, 2026-11-30, asked whether the end-of-run check should look
  *       at CI history itself: "Yes, check CI (Recommended)".
  *
- * `claim`, `release` and every journal write run under a lock, the directory `.run/claims.lock` holding the holder's pid, so two
+ * `claim`, `release` and every journal write run under a lock, the directory `runs/claims.lock` (git-ignored) holding the holder's pid, so two
  * claims made at once can't both be admitted against an empty in-flight set. A command that can't take it
  * within 10 s exits 2 naming the holder's pid and whether that process is alive; a dead holder's lock is
  * the overseer's to remove (never broken automatically). Claims are written to a temp file and renamed,
@@ -102,7 +121,7 @@
 
 import { spawnSync } from "node:child_process";
 import {
-	existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync,
+	appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync,
 } from "node:fs";
 import {
 	basename, dirname, join, resolve,
@@ -110,6 +129,10 @@ import {
 import { fileURLToPath } from "node:url";
 import { isRunDirectly } from "./run-directly.ts";
 import { parseArgs } from "node:util";
+import type { RunState } from "./backlog-dir.ts";
+import {
+	BETWEEN_RUNS, newJournalPath, oldStateWarnings, runState,
+} from "./backlog-dir.ts";
 import type { IssueCache } from "./github.ts";
 import {
 	cacheDir, designGate, findIssue, itemFromIssue, problemsFor, readCache, statusOf, trustedId,
@@ -120,7 +143,7 @@ import { ITEM_ID } from "./in-flight.ts";
 import { isTriage, TRIAGE_LABEL } from "./triage.ts";
 import { parseShadowResult, type ShadowResult } from "./shadow-result.ts";
 
-/** One in-flight item's claim, as stored in `.run/claims/<ID>.json`. */
+/** One in-flight item's claim, as stored in `claims/<ID>.json` in the current run folder (backlog-dir.ts runState). */
 export interface Claim
 {
 	id: string;
@@ -201,7 +224,7 @@ const PACKAGE_BUILD_CONFIG = /^(packages\/[^/]+|functions|web)\/(tsconfig[a-z.]*
 const PLAN_REVIEW = join(dirname(fileURLToPath(import.meta.url)), "../claude-review/plan-review.py");
 
 /**
- * A `/run-backlog` run's journal, `.run/run.json` (S158 AC 1; owner, 2026-11-20, asked whether to write up
+ * A `/run-backlog` run's journal, `runs/<run id>/run.json` (S158 AC 1; owner, 2026-11-20, asked whether to write up
  * a definition of a run: "Yes"): the run's ID (`R<stamp>`, no `-`, so a ledger fragment's name can carry
  * it), how many items it starts (`n`), its concurrency (`c`), and what happened, in order. runs.ts
  * summarizes it, and `scripts/audit.sh run` turns it into a ledger entry when the run ends.
@@ -307,10 +330,10 @@ export class RunError extends Error
 	override name = "RunError";
 }
 
-/** The journal file under a repository root. */
-export function runJournalPath(root: string): string
+/** The open run's journal for the product checkout `root` (backlog-dir.ts runState), or undefined when no run is open. */
+export function runJournalPath(root: string): string | undefined
 {
-	return join(runDir(root), "run.json");
+	return runState(root).journal;
 }
 
 /** The `R<stamp>` run ID for a start time: `2026-11-21T10:15:00.000Z` → `R20261121T101500Z`. */
@@ -641,7 +664,7 @@ function trackerEvent(kind: string, input: Parameters<typeof makeRunEvent>[1], a
 export function readRunJournal(root: string): RunJournal | undefined
 {
 	const path = runJournalPath(root);
-	if (!existsSync(path))
+	if (path === undefined)
 	{
 		return undefined;
 	}
@@ -664,9 +687,16 @@ export function isInterrupted(journal: RunJournal): boolean
 
 /**
  * Write the journal through a temp file and a rename, so a crash never leaves half a journal. Hold the claims lock. `path`
- * is the open run's journal unless given: runs.ts `check-end` (S281) writes its CI records to the journal it was given.
+ * is the open run's journal unless given (a run starting writes its own: backlog-dir.ts newJournalPath); runs.ts
+ * `check-end` (S281) writes its CI records to the journal it was given.
  */
-export function writeRunJournal(root: string, journal: RunJournal, path = runJournalPath(root)): void
+export function writeRunJournal(root: string, journal: RunJournal, path?: string): void
+{
+	writeJournalFile(path ?? runJournalPath(root) ?? newJournalPath(runState(root), journal.id), journal);
+}
+
+/** {@link writeRunJournal} to the file `path`. */
+export function writeJournalFile(path: string, journal: RunJournal): void
 {
 	mkdirSync(dirname(path), {
 		recursive: true,
@@ -689,15 +719,10 @@ export function appendRunEvent(root: string, event: RunEvent): boolean
 	return true;
 }
 
-/** The `.run/` directory and claims directory under a repository root. */
-export function runDir(root: string): string
-{
-	return join(root, ".run");
-}
-
+/** The claims folder for the product checkout `root`: the current run folder's claims/ (backlog-dir.ts runState). */
 function claimsDir(root: string): string
 {
-	return join(runDir(root), "claims");
+	return runState(root).claims;
 }
 
 /**
@@ -876,7 +901,8 @@ export function rootScriptChange(before: string | undefined, after: string | und
  * plan-review.py's `is_reviewer_path` for each path, in order, from one `python3` call. Its lists are
  * never copied here (ADR-025), so a change to what the reviewer always re-reads changes the barrier too.
  * The environment is built from scratch, with `PYTHONDONTWRITEBYTECODE=1` so importing the module never
- * rewrites its tracked `__pycache__`.
+ * rewrites its tracked `__pycache__`. The paths go on standard input, not as an argument: Linux caps one
+ * argument at 128 KiB (`MAX_ARG_STRLEN`), which a large directory scope's file list passes (E2BIG, #886).
  */
 export function reviewerFlags(paths: string[]): boolean[]
 {
@@ -889,10 +915,11 @@ export function reviewerFlags(paths: string[]): boolean[]
 		"spec = importlib.util.spec_from_file_location('plan_review', sys.argv[1])",
 		"mod = importlib.util.module_from_spec(spec)",
 		"spec.loader.exec_module(mod)",
-		"print(json.dumps([mod.is_reviewer_path(p) for p in json.loads(sys.argv[2])]))",
+		"print(json.dumps([mod.is_reviewer_path(p) for p in json.load(sys.stdin)]))",
 	].join("\n");
-	const run = spawnSync("python3", ["-c", code, PLAN_REVIEW, JSON.stringify(paths)], {
+	const run = spawnSync("python3", ["-c", code, PLAN_REVIEW], {
 		encoding: "utf8",
+		input: JSON.stringify(paths),
 		env: {
 			PATH: process.env["PATH"] ?? "/usr/bin:/bin",
 			PYTHONDONTWRITEBYTECODE: "1",
@@ -1042,14 +1069,15 @@ export function compareClaim(claim: Claim, inFlight: Claim[]): ClaimReport
 /**
  * The item's own records, which only it writes and so never need claiming: its grader, its changelog
  * fragment and its ledger fragments (named for its ID, S156 ACs 5–6), its text records among them
- * since S164 retired the notes.
+ * since S164 retired the notes. A fragment's path is `docs/v3/audit/…` in a tree from before S294's cut and
+ * `audit/…` in the backlog checkout since, so both forms count.
  */
 export function isOwnRecord(id: string, path: string): boolean
 {
 	const own = [
 		new RegExp(`^scripts/verify-${id}\\.sh$`),
 		new RegExp(`^changelog\\.d/${id}\\.md$`),
-		new RegExp(`^docs/v3/audit/[0-9-]+/[^/]*-${id}-[a-z-]+\\.md$`),
+		new RegExp(`^(?:docs/v3/)?audit/[0-9-]+/[^/]*-${id}-[a-z-]+\\.md$`),
 	];
 	return own.some((re) => re.test(path));
 }
@@ -1072,7 +1100,8 @@ export function barrierTouches(claim: Claim, touched: string[], flags: boolean[]
 
 /**
  * S156 AC 13: a review running beside in-flight items edits only notes of items not in flight. Returns
- * the changed paths that are an in-flight item's story or bug note.
+ * the changed paths that are an in-flight item's story or bug note. A text record's path is `docs/v3/audit/…`
+ * before S294's cut and, in the backlog checkout's diff the review pipes in since, `audit/…`.
  */
 export function reviewEditsToInFlight(changed: string[], inFlightIds: string[]): string[]
 {
@@ -1081,12 +1110,12 @@ export function reviewEditsToInFlight(changed: string[], inFlightIds: string[]):
 	{
 		// A story's note before S164, or since then a text record (create, edit) of its text.
 		const m = /^docs\/v3\/backlog\/(?:stories|bugs)\/[a-z]+\/([A-Z]+[0-9]+)\.md$/.exec(p)
-			?? /^docs\/v3\/audit\/[0-9-]+\/[^/]*-([A-Z]+[0-9]+)-(?:create|edit)\.md$/.exec(p);
+			?? /^(?:docs\/v3\/)?audit\/[0-9-]+\/[^/]*-([A-Z]+[0-9]+)-(?:create|edit)\.md$/.exec(p);
 		return m !== null && ids.has(m[1] ?? "");
 	});
 }
 
-/** One line of `.run/findings.md`. */
+/** One line of a run's `findings.md`. */
 export interface Finding
 {
 	item: string;
@@ -1107,7 +1136,7 @@ export interface FindingGroup
 	shared: boolean;
 }
 
-/** Parse `.run/findings.md`; lines that aren't `- <ID> | <class> | <path>[:<line>] | <text>` are ignored (headings, notes). */
+/** Parse a run's `findings.md`; lines that aren't `- <ID> | <class> | <path>[:<line>] | <text>` are ignored (headings, notes). */
 export function parseFindings(text: string): Finding[]
 {
 	const out: Finding[] = [];
@@ -1159,7 +1188,7 @@ export function mergeFindings(findings: Finding[]): FindingGroup[]
 	return [...all.filter((g) => g.shared), ...all.filter((g) => !g.shared)];
 }
 
-/** One `##` section of `.pending/needs-input.md` and the items its `Blocks:` line names. */
+/** One `##` section of `pending/needs-input.md` and the items its `Blocks:` line names. */
 export interface Question
 {
 	heading: string;
@@ -1315,7 +1344,7 @@ function checkId(id: string): void
 }
 
 /**
- * Every in-flight claim under `root`, by ID. A missing `.run/` means nothing is in flight. A file that
+ * Every in-flight claim for the product checkout `root` (the current run folder's claims/), by ID. A missing claims folder means nothing is in flight. A file that
  * isn't a claim throws {@link ClaimsError} naming it (an interrupted write, a hand edit).
  */
 export function readClaims(root: string): Claim[]
@@ -1371,10 +1400,13 @@ export function removeClaim(root: string, id: string): void
 	});
 }
 
-/** The lock `claim` and `release` hold: a directory, so taking it is one atomic mkdir. */
+/**
+ * The lock `claim` and `release` hold: a directory, so taking it is one atomic mkdir. It sits in the runs folder,
+ * above every run's own (backlog-dir.ts runState), so a run starting or ending never moves it.
+ */
 export function lockDir(root: string): string
 {
-	return join(runDir(root), "claims.lock");
+	return runState(root).lock;
 }
 
 /**
@@ -1384,11 +1416,241 @@ export function lockDir(root: string): string
  */
 export function withClaimsLock<T>(root: string, fn: () => T, waitMs = 10_000): T
 {
-	const lock = lockDir(root);
-	mkdirSync(runDir(root), {
+	return withRunsLock(runState(root).runs, fn, waitMs);
+}
+
+/**
+ * The run events at which a run pushes (S295 AC 3): an item parked, a pull request merged, a review starting, the run
+ * interrupted. With `run start`, `run start --resume` and `run end` they are the run's checkpoints: a container lost
+ * mid-run loses what happened since the last checkpoint's push (the commits made since then were local).
+ */
+export const CHECKPOINT_KINDS = ["park", "merged", "review-start", "interrupted"];
+
+/**
+ * How long a run-state commit or push waits for the commit lock (S295): short, since a checkpoint runs commit.ts twice
+ * and a caller's own time limit (a Bash call's two minutes) must not kill it mid-rebase, leaving a dead holder's lock.
+ * Waiting longer gains nothing: the commit is never fatal, and the next event or checkpoint commits what is left.
+ */
+export const RUN_STATE_LOCK_WAIT_MS = 20_000;
+
+/**
+ * Commits `paths` (folders name everything under them, deletions included; one missing from disk is left out) to the
+ * backlog repository through `pnpm backlog:commit --no-push` (commit.ts), when `state` is committed; otherwise does
+ * nothing (no backlog checkout: the state is the container's own). Call it after the claims lock is released: the
+ * commit helper takes its own lock, which a writer pushing over the network may hold for a while, and the claims lock
+ * must never wait on it. The journal and claims are written as a rename of a finished temporary file (the backlog's
+ * .gitignore keeps the temporary files out, from S295's carry-over on), so those are whole when committed; but a folder
+ * commit also takes what agents write there with plain writes (findings.md, a report), which a commit can catch half
+ * written, and the next event's commit then takes the rest. A sequence another command is half through (a run ending)
+ * is finished by that command's own commit. A failure is printed, never thrown: the state is written either way, and
+ * the message names the command that commits it.
+ */
+export function commitRunState(state: RunState, paths: string[], message: string): void
+{
+	if (!state.committed)
+	{
+		return;
+	}
+	const named = paths.filter((p) => existsSync(p));
+	if (named.length === 0)
+	{
+		return;
+	}
+	backlogCommit(state, ["--message", message, "--no-push", "--", ...named], `committing the run state (${named.join(", ")})`);
+}
+
+/**
+ * Pushes every backlog commit waiting (`pnpm backlog:commit` with no paths), when `state` is committed: a checkpoint.
+ * Call it after the claims lock is released, since a push may wait on the network. A failure is printed, never thrown.
+ */
+export function pushRunState(state: RunState): void
+{
+	if (state.committed)
+	{
+		backlogCommit(state, [], "pushing the run state");
+	}
+}
+
+/**
+ * Runs this folder's commit.ts with `args` and a {@link RUN_STATE_LOCK_WAIT_MS} wait for the commit lock, printing its
+ * lines to stderr (stdout is the command's own answer). The child gets `BT_BACKLOG_DIR` as the backlog checkout
+ * `state` was read from (absolute), so a relative one can't resolve to another folder from the child's directory.
+ */
+function backlogCommit(state: RunState, args: string[], what: string): void
+{
+	// BT_RUN_STATE_LOCK_WAIT_MS is a test seam (milliseconds), so a test can see the wait is short without waiting 20 s.
+	const wait = /^[0-9]+$/.test(process.env.BT_RUN_STATE_LOCK_WAIT_MS ?? "") ? process.env.BT_RUN_STATE_LOCK_WAIT_MS! : String(RUN_STATE_LOCK_WAIT_MS);
+	const r = spawnSync(process.execPath, [join(import.meta.dirname, "commit.ts"), "--lock-wait", wait, ...args], {
+		encoding: "utf8",
+		env: {
+			...process.env,
+			BT_BACKLOG_DIR: dirname(state.runs),
+		},
+	});
+	const out = `${r.stdout ?? ""}${r.stderr ?? ""}`.trim();
+	if (r.status !== 0)
+	{
+		console.error(`claims.ts: ${what} failed, so it waits in the backlog checkout (the state itself is written): ${out}`
+			+ "\nclaims.ts: pnpm backlog:commit --message \"<what>\" -- <the paths above> commits it; pnpm backlog:commit with no paths pushes what is committed");
+	}
+	else if (out !== "")
+	{
+		console.error(out);
+	}
+}
+
+/**
+ * Moves every claim file in `from` into `to` (S295): `run start` takes the claims made outside any run into the run's
+ * folder, and `run end` puts any still held back, so the in-flight set is always one folder. Returns whether any moved.
+ */
+function moveClaims(from: string, to: string): boolean
+{
+	let names: string[];
+	try
+	{
+		names = readdirSync(from).filter((n) => n.endsWith(".json"));
+	}
+	catch
+	{
+		return false;
+	}
+	if (names.length === 0)
+	{
+		return false;
+	}
+	mkdirSync(to, {
 		recursive: true,
 	});
-	const deadline = Date.now() + waitMs;
+	names.forEach((n) => renameSync(join(from, n), join(to, n)));
+	return true;
+}
+
+/**
+ * While a run is open, takes any claim left in runs/between/claims/ into the run's folder (S295): `run start` writes the
+ * journal before it moves them, and `run end` moves a run's claims out before its journal, so a command interrupted
+ * between the two leaves them where this finds them, and the next claims command under the lock repairs it. Returns
+ * the between-runs folder when it moved any (its deletions to commit).
+ */
+function settleClaims(state: RunState): string | undefined
+{
+	if (!state.committed || state.journal === undefined)
+	{
+		return undefined;
+	}
+	const between = join(state.runs, BETWEEN_RUNS);
+	return moveClaims(join(between, "claims"), state.claims) ? between : undefined;
+}
+
+/**
+ * The files under `path` (in the backlog checkout) git doesn't hold as committed: changed, new or deleted, read from
+ * the repository's state (`git status --porcelain`), with any GIT_DIR, GIT_WORK_TREE or GIT_INDEX_FILE a hook set
+ * dropped so the question goes to the backlog checkout. A folder that doesn't exist holds none.
+ */
+function uncommittedIn(path: string): string[]
+{
+	if (!existsSync(path))
+	{
+		return [];
+	}
+	const env = {
+		...process.env,
+	};
+	delete env.GIT_DIR;
+	delete env.GIT_WORK_TREE;
+	delete env.GIT_INDEX_FILE;
+	const r = spawnSync("git", ["-C", path, "status", "--porcelain", "--untracked-files=all", "--", "."], {
+		encoding: "utf8",
+		env,
+	});
+	if (r.status !== 0)
+	{
+		throw new RunError(`could not ask git whether ${path} is committed: ${(r.stderr ?? "").trim()}`);
+	}
+	return r.stdout.split("\n").filter(Boolean).map((line) => line.slice(3));
+}
+
+/** The file name of the rule changes waiting for the next rules pull request (backlog-dir.ts RunState.rulesPending). */
+const RULES_PENDING = "rules-pending.md";
+
+/**
+ * Moves the rule changes waiting for the next rules pull request (`rules-pending.md`) from `from` to `to` (S295): they
+ * belong across runs, so `run start` takes them into the run's folder and `run end` puts them back in runs/between/.
+ * Text already at `to` (written there while the other copy existed) is kept, `from`'s appended after it.
+ */
+function moveRulesPending(from: string, to: string): void
+{
+	if (!existsSync(from))
+	{
+		return;
+	}
+	mkdirSync(dirname(to), {
+		recursive: true,
+	});
+	if (existsSync(to))
+	{
+		// A target without a final newline would run its last line into the first appended one.
+		const held = readFileSync(to, "utf8");
+		appendFileSync(to, `${held === "" || held.endsWith("\n") ? "" : "\n"}${readFileSync(from, "utf8")}`);
+		rmSync(from);
+	}
+	else
+	{
+		renameSync(from, to);
+	}
+}
+
+/** A commit a command stages under the claims lock and makes after releasing it ({@link commitRunState}). */
+interface StagedCommit
+{
+	state: RunState;
+	paths: string[];
+	message: string;
+}
+
+/** Makes each staged commit, in order (after the claims lock is released). */
+function commitStaged(staged: StagedCommit[]): void
+{
+	staged.forEach((c) => commitRunState(c.state, c.paths, c.message));
+}
+
+/** {@link withClaimsLock} for the runs folder `runs` itself (runs.ts `check-end`, given `--run-dir`). */
+export function withRunsLock<T>(runs: string, fn: () => T, waitMs = 10_000): T
+{
+	mkdirSync(runs, {
+		recursive: true,
+	});
+	return withDirLock(join(runs, "claims.lock"), fn, {
+		waitMs,
+	});
+}
+
+/** How {@link withDirLock} waits and what its refusal names. */
+export interface DirLockOptions
+{
+	/** How long to wait for another holder (default 10 s). */
+	waitMs?: number;
+	/**
+	 * The command that takes this lock, named in a refusal (the commit helper's `pnpm backlog:commit`). Without one the
+	 * refusal reads as it always did (claims.ts's lock is taken by claims.ts and, through withClaimsLock, runs.ts).
+	 */
+	tool?: string;
+	/**
+	 * Refuse at once, without waiting, when the holder's pid is no longer running: a holder interrupted by Ctrl-C (which
+	 * skips Node's `finally`) leaves its lock behind, and waiting for it only delays the same refusal. The commit
+	 * helper (commit.ts) sets it; claims.ts keeps waiting, as before.
+	 */
+	failWhenHolderDead?: boolean;
+}
+
+/**
+ * Run `fn` holding the lock directory `lock` (its parent must exist): taking it is one atomic mkdir, so it works on
+ * every platform without `flock` (missing on macOS). {@link withClaimsLock} and the backlog commit helper (commit.ts,
+ * S293) both lock this way. Waits up to `opts.waitMs`, then throws {@link ClaimsError} naming the holder and the
+ * `opts.tool` that takes this lock; never broken automatically.
+ */
+export function withDirLock<T>(lock: string, fn: () => T, opts: DirLockOptions = {}): T
+{
+	const deadline = Date.now() + (opts.waitMs ?? 10_000);
 	for (;;)
 	{
 		try
@@ -1402,9 +1664,10 @@ export function withClaimsLock<T>(root: string, fn: () => T, waitMs = 10_000): T
 			{
 				throw e;
 			}
-			if (Date.now() >= deadline)
+			const held = lockHolder(lock);
+			if (Date.now() >= deadline || (opts.failWhenHolderDead === true && held.alive === false))
 			{
-				throw new ClaimsError(lockHeldMessage(lock));
+				throw new ClaimsError(lockHeldMessage(lock, held, opts.tool));
 			}
 			Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
 		}
@@ -1423,7 +1686,9 @@ export function withClaimsLock<T>(root: string, fn: () => T, waitMs = 10_000): T
 	}
 }
 
-function lockHeldMessage(lock: string): string
+/** A lock's holder: its pid, and whether it still runs (undefined with no pid written yet). */
+function lockHolder(lock: string): { pid: number;
+	alive: boolean | undefined }
 {
 	let pid = Number.NaN;
 	try
@@ -1436,7 +1701,10 @@ function lockHeldMessage(lock: string): string
 	}
 	if (!Number.isInteger(pid) || pid <= 0)
 	{
-		return `${lock} is held by an unknown process (no pid in it); if no claims.ts is running, remove it (rm -r ${lock})`;
+		return {
+			pid,
+			alive: undefined,
+		};
 	}
 	let alive = true;
 	try
@@ -1447,9 +1715,22 @@ function lockHeldMessage(lock: string): string
 	{
 		alive = (e as NodeJS.ErrnoException).code === "EPERM";
 	}
-	return alive
-		? `${lock} is held by pid ${pid}, which is still running; try again when it finishes`
-		: `${lock} is held by pid ${pid}, which is no longer running; remove it (rm -r ${lock}) and try again`;
+	return {
+		pid,
+		alive,
+	};
+}
+
+function lockHeldMessage(lock: string, held: { pid: number;
+	alive: boolean | undefined }, tool: string | undefined): string
+{
+	if (held.alive === undefined)
+	{
+		return `${lock} is held by an unknown process (no pid in it); if no ${tool ?? "claims.ts"} is running, remove it (rm -r ${lock})`;
+	}
+	return held.alive
+		? `${lock} is held by pid ${held.pid}, which is still running; try again when it finishes`
+		: `${lock} is held by pid ${held.pid}, which is no longer running; remove it (rm -r ${lock}) and ${tool === undefined ? "try again" : `run ${tool} again`}`;
 }
 
 function formatReport(claim: Claim, report: ClaimReport): string
@@ -1514,7 +1795,7 @@ function fetchedStage(root: string): string
 }
 
 /** `run start`, `run event` and `run end`, under the claims lock; throws {@link RunError} on refused input. */
-function runCommand(root: string, sub: string, rest: string[], values: { n?: string;
+function runCommand(root: string, sub: string, rest: string[], staged: StagedCommit[], values: { n?: string;
 	c?: string;
 	resume?: boolean;
 	pr?: string;
@@ -1532,10 +1813,19 @@ function runCommand(root: string, sub: string, rest: string[], values: { n?: str
 	ref?: string;
 	run?: string;
 	verdict?: string;
-	result?: string; }): number
+	result?: string;
+	"no-commit"?: boolean; }): RunOutcome
 {
 	const at = new Date().toISOString();
 	const open = readRunJournal(root);
+	const settledFolder = settleClaims(runState(root));
+	const settled = settledFolder === undefined ? [] : [settledFolder];
+	// What the command changed is committed (S295 AC 3): the current run folder, and pending/ at a checkpoint.
+	const commit = (state: RunState, message: string, paths: string[]) => staged.push({
+		state,
+		paths: [...paths, ...settled],
+		message: `run ${message}`,
+	});
 	if (sub === "start" && values.resume)
 	{
 		if (values.n !== undefined || values.c !== undefined)
@@ -1544,14 +1834,19 @@ function runCommand(root: string, sub: string, rest: string[], values: { n?: str
 		}
 		if (!open)
 		{
-			throw new RunError("run start --resume: no run is open (.run/run.json is missing)");
+			throw new RunError("run start --resume: no run is open (no run.json in the runs folder)");
 		}
 		appendRunEvent(root, {
 			kind: "run-resume",
 			at,
 		});
+		const state = runState(root);
+		commit(state, `${open.id}: resume`, [state.folder, state.pending]);
 		console.log(`run ${open.id} resumed (n ${open.n}, c ${open.c})`);
-		return 0;
+		return {
+			code: 0,
+			push: true,
+		};
 	}
 	if (sub === "start")
 	{
@@ -1573,9 +1868,25 @@ function runCommand(root: string, sub: string, rest: string[], values: { n?: str
 			startedAt: at,
 			events: [],
 		};
-		writeRunJournal(root, journal);
+		const before = runState(root);
+		const path = newJournalPath(before, journal.id);
+		// The claims made outside any run (runs/between/claims/) join the run, so its in-flight set is one folder.
+		const between = join(before.runs, BETWEEN_RUNS);
+		// The journal first: a start interrupted before the move leaves the claims for settleClaims to take in.
+		writeJournalFile(path, journal);
+		if (before.committed)
+		{
+			moveClaims(join(between, "claims"), join(dirname(path), "claims"));
+			// The rule changes waiting for the next rules pull request outlive a run (run-backlog step 0 keeps them): the run
+			// takes them in, and its end puts them back.
+			moveRulesPending(join(between, RULES_PENDING), join(dirname(path), RULES_PENDING));
+		}
+		commit(before, `${journal.id}: start`, [dirname(path), between, before.pending]);
 		console.log(`run ${journal.id} started (n ${n}, c ${c})`);
-		return 0;
+		return {
+			code: 0,
+			push: true,
+		};
 	}
 	if (sub === "event")
 	{
@@ -1602,8 +1913,8 @@ function runCommand(root: string, sub: string, rest: string[], values: { n?: str
 		{
 			// A revert or escape is often found after its run ended (S224 AC 10): it waits for the next run's journal.
 			throw new RunError(kind === "tripwire"
-				? "no run is open (.run/run.json is missing): a tripwire found between runs is logged in the next run's journal with --run <that run's ID>"
-				: "no run is open (.run/run.json is missing): run start first");
+				? "no run is open (no run.json in the runs folder): a tripwire found between runs is logged in the next run's journal with --run <that run's ID>"
+				: "no run is open (no run.json in the runs folder): run start first");
 		}
 		// An interrupted run's time is stopped until `run start --resume` (AC 2's active time), so nothing is
 		// logged inside that span. Only `run event` refuses: `run start --resume` and `claim` still append.
@@ -1612,16 +1923,43 @@ function runCommand(root: string, sub: string, rest: string[], values: { n?: str
 			throw new RunError(`run ${open.id} is interrupted: run start --resume first`);
 		}
 		appendRunEvent(root, event);
-		return 0;
+		const state = runState(root);
+		const checkpoint = CHECKPOINT_KINDS.includes(kind);
+		commit(state, `${open.id}: ${kind}${id ? ` ${id}` : ""}`, checkpoint ? [state.folder, state.pending] : [state.folder]);
+		return {
+			code: 0,
+			push: checkpoint,
+		};
 	}
 	if (sub === "end")
 	{
 		const [runId] = rest;
 		if (!open || open.id !== runId)
 		{
-			throw new RunError(open ? `run ${open.id} is open, not ${runId ?? "(none named)"}` : "no run is open (.run/run.json is missing)");
+			throw new RunError(open ? `run ${open.id} is open, not ${runId ?? "(none named)"}` : "no run is open (no run.json in the runs folder)");
 		}
-		const ended = join(runDir(root), "ended");
+		const state = runState(root);
+		// Nothing moves while a report is uncommitted: the commit before the end (main, outside the lock) can fail (the
+		// commit lock busy past RUN_STATE_LOCK_WAIT_MS, or left by a dead process), and pruning then would lose a report
+		// written after the run's last event from every commit (S295 review; owner, 2026-12-02: "Commit, prune at end
+		// (Recommended)").
+		const unsaved = state.committed ? uncommittedIn(state.reports) : [];
+		if (unsaved.length > 0)
+		{
+			throw new RunError(`run ${open.id} not ended: ${unsaved.length} report${unsaved.length === 1 ? " is" : "s are"} not committed yet (${unsaved.slice(0, 3).join(", ")}`
+				+ `${unsaved.length > 3 ? ", …" : ""}), and the end deletes reports/; nothing was moved. Once the backlog commit lock is free (a dead holder's lock removed, `
+				+ "as pnpm backlog:commit's message says), run scripts/audit.sh run again");
+		}
+		const journalPath = state.journal!;
+		const ended = state.ended;
+		const between = join(state.runs, BETWEEN_RUNS);
+		if (state.committed)
+		{
+			// A claim still held (an abandoned run's) goes back to the between-runs folder, before the journal moves, so an
+			// end interrupted between the two leaves the run open, and settleClaims takes the claim back in.
+			moveClaims(state.claims, join(between, "claims"));
+			moveRulesPending(state.rulesPending, join(between, RULES_PENDING));
+		}
 		mkdirSync(ended, {
 			recursive: true,
 		});
@@ -1634,17 +1972,48 @@ function runCommand(root: string, sub: string, rest: string[], values: { n?: str
 				abandoned: true,
 			}, null, "\t")}\n`);
 			renameSync(tmp, join(ended, `${open.id}.json`));
-			rmSync(runJournalPath(root));
+			rmSync(journalPath);
 		}
 		else
 		{
-			renameSync(runJournalPath(root), join(ended, `${open.id}.json`));
+			renameSync(journalPath, join(ended, `${open.id}.json`));
 		}
-		console.log(`run ${open.id} ended: its journal is .run/ended/${open.id}.json`);
-		return 0;
+		if (state.committed)
+		{
+			// The run's reports are pruned in the commit that ends it, history keeping them (owner, 2026-12-02, asked
+			// whether a run's reports/ should be committed during the run and pruned when it ends: "Commit, prune at end
+			// (Recommended)").
+			rmSync(state.reports, {
+				recursive: true,
+				force: true,
+			});
+		}
+		const changed = [state.folder, join(ended, `${open.id}.json`), between, state.pending].filter((p) => existsSync(p));
+		if (values["no-commit"])
+		{
+			// scripts/audit.sh run commits these with the run's entry, in one commit (S295 AC 4).
+			changed.forEach((p) => console.log(p));
+			return {
+				code: 0,
+				push: false,
+			};
+		}
+		commit(state, `${open.id}: end`, changed);
+		console.log(`run ${open.id} ended: its journal is ${join(ended, `${open.id}.json`)}`);
+		return {
+			code: 0,
+			push: true,
+		};
 	}
 	throw new RunError("usage: claims.ts run start --n <N> --c <C> | run start --resume | run event <kind> [<ID>] [--pr <n>] [--path <p>] [--barrier] [--count <n>] "
-		+ "| run event shadow <ID> --result <json> | run event plan --items <ID>,<ID>… | run event tripwire --kind red-stage|revert|escape --ref <ref> [--run <run id>] | run event clean-verdict --verdict clean|not-clean --reason <text> | run event review-score [<ID>] --review backlog|parity --score <0-10> --threshold <0-10> --reason <text> | run event review-start --review backlog|parity [--reason <focus>] [--base <sha>] | run end <run id>");
+		+ "| run event shadow <ID> --result <json> | run event plan --items <ID>,<ID>… | run event tripwire --kind red-stage|revert|escape --ref <ref> [--run <run id>] | run event clean-verdict --verdict clean|not-clean --reason <text> | run event review-score [<ID>] --review backlog|parity --score <0-10> --threshold <0-10> --reason <text> | run event review-start --review backlog|parity [--reason <focus>] [--base <sha>] | run end <run id> [--abandoned] [--no-commit]");
+}
+
+/** What a `run` command did: its exit code, and whether it is a checkpoint, which pushes once the claims lock is released. */
+interface RunOutcome
+{
+	code: number;
+	push: boolean;
 }
 
 function main(argv: string[]): number
@@ -1734,12 +2103,17 @@ function main(argv: string[]): number
 			"result": {
 				type: "string",
 			},
+			"no-commit": {
+				type: "boolean",
+			},
 		},
 	});
 	const root = resolve(values.root ?? process.cwd());
+	// S295 AC 5: the main checkout's old run state is no longer read once the state is committed; said once a command.
+	oldStateWarnings(root, runState(root)).forEach((w) => console.error(w));
 	const [command, id = ""] = positionals;
 	const listInput = (): string[] => values.file ?? readFileSync(0, "utf8").split("\n").map((l) => l.trim()).filter(Boolean);
-	// Before any file is touched: an ID names a file under .run/claims/.
+	// Before any file is touched: an ID names a file under the run folder's claims/.
 	if (["claim", "release", "touched"].includes(command ?? "") && !ITEM_ID.test(id))
 	{
 		console.error(`claims.ts ${command}: not an item ID: '${id}' (S<N>, B<N>, F<N> or V<N>)`);
@@ -1770,9 +2144,10 @@ function main(argv: string[]): number
 			{
 				console.error(`claims.ts claim: ${state.error}`);
 				// The lock only when there is something to log: a dry run, or no run, refuses as it did before S158.
-				if (!values["dry-run"] && existsSync(runJournalPath(root)))
+				if (!values["dry-run"] && runJournalPath(root) !== undefined)
 				{
 					withClaimsLock(root, () => log("claim-refused"));
+					commitRunState(runState(root), [runState(root).folder], `claim ${id}: refused`);
 				}
 				return 1;
 			}
@@ -1783,8 +2158,14 @@ function main(argv: string[]): number
 				symbols: values.symbol,
 				docLines: values["doc-line"],
 			}, claimBarrierFlags(root, files));
-			return withClaimsLock(root, () =>
+			const settledClaim: string[] = [];
+			const code = withClaimsLock(root, () =>
 			{
+				const moved = values["dry-run"] ? undefined : settleClaims(runState(root));
+				if (moved !== undefined)
+				{
+					settledClaim.push(moved);
+				}
 				const report = compareClaim(claim, readClaims(root));
 				console.log(formatReport(claim, report));
 				if (!report.ok)
@@ -1805,11 +2186,37 @@ function main(argv: string[]): number
 				}
 				return 0;
 			});
+			// The claim, or the refusal the journal logs, is committed (S295 AC 3) once the lock is released; a dry run writes nothing.
+			if (!values["dry-run"])
+			{
+				const after = runState(root);
+				commitRunState(after, [after.folder, ...settledClaim], `claim ${id}${code === 0 ? "" : ": refused"}`);
+			}
+			return code;
 		}
 		case "run":
 			try
 			{
-				return withClaimsLock(root, () => runCommand(root, id, positionals.slice(2), values));
+				const staged: StagedCommit[] = [];
+				if (id === "end")
+				{
+					// Everything the run wrote is committed before its end deletes reports/ (S295 AC 4; owner, 2026-12-02: "Commit,
+					// prune at end (Recommended)"), so the end's commit (with the run entry, under audit.sh run) is the deletion and
+					// its parent holds every report, one written after the last event included. Outside the lock, as every commit.
+					const pre = runState(root);
+					if (pre.journal !== undefined)
+					{
+						commitRunState(pre, [pre.folder, pre.pending], `run ${pre.runId ?? ""}: before its end`);
+					}
+				}
+				const outcome = withClaimsLock(root, () => runCommand(root, id, positionals.slice(2), staged, values));
+				// The commits, then at a checkpoint the push of every commit waiting, outside the lock (both may wait).
+				commitStaged(staged);
+				if (outcome.push)
+				{
+					pushRunState(runState(root));
+				}
+				return outcome.code;
 			}
 			catch (e)
 			{
@@ -1827,8 +2234,22 @@ function main(argv: string[]): number
 			}
 			return 0;
 		case "release":
-			withClaimsLock(root, () => removeClaim(root, id));
+		{
+			const moved = withClaimsLock(root, () =>
+			{
+				const settled = settleClaims(runState(root));
+				removeClaim(root, id);
+				return settled;
+			});
+			commitRunState(runState(root), [runState(root).folder, ...(moved === undefined ? [] : [moved])], `release ${id}`);
+			// Outside a run, an item merging or parking is the checkpoint (a run's own are its merged and park events).
+			const after = runState(root);
+			if (after.journal === undefined)
+			{
+				pushRunState(after);
+			}
 			return 0;
+		}
 		case "touched":
 		{
 			const claim = readClaims(root).find((c) => c.id === id);
@@ -1849,7 +2270,7 @@ function main(argv: string[]): number
 			const barrier = barrierTouches(claim, touched, claim.barrier ? [] : reviewerFlags(touched));
 			barrier.forEach((f) => console.log(`reviewer path under a non-barrier claim: ${f}`));
 			// S224 AC 3: the root package.json passes only as one added script, read in this worktree (cwd, never --root,
-			// which holds only .run/) against where the branch left --base: origin/stage, or the branch below for a stacked item.
+			// which holds no product change) against where the branch left --base: origin/stage, or the branch below for a stacked item.
 			// S280: not a hook (an install hook, or a pre/post script pnpm runs with another), which changes what every item
 			// installs or runs, so its item runs alone (owner, 2026-11-30: "Hooks run alone (Recommended)").
 			let rootPackage: string | undefined;
@@ -1874,7 +2295,7 @@ function main(argv: string[]): number
 			let text = "";
 			try
 			{
-				text = readFileSync(values.findings ?? join(runDir(root), "findings.md"), "utf8");
+				text = readFileSync(values.findings ?? runState(root).findings, "utf8");
 			}
 			catch
 			{
@@ -1892,7 +2313,7 @@ function main(argv: string[]): number
 			let text = "";
 			try
 			{
-				text = readFileSync(values.pending ?? join(root, ".pending", "needs-input.md"), "utf8");
+				text = readFileSync(values.pending ?? runState(root).needsInput, "utf8");
 			}
 			catch
 			{

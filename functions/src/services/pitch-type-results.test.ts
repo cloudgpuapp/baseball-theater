@@ -2329,6 +2329,13 @@ describe("cost, counted against the estimate (S230 AC 5)", () =>
 	const WATERMARK = iso(noon(YESTERDAY) - HOUR);
 	const PLAYERS_PER_GAME = 4;
 	const TYPES_PER_PLAYER = 6;
+	/**
+	 * The timeout of each test here that builds a {@link generated} database of 180 or 360 dates (#874). Alone each takes
+	 * 3 to 7 s, but the Deploy job's full run (every unit's tests at once, with coverage) timed the daily pass's test out
+	 * at `functions`' 20 s default, and with the cores held busy (as that run holds them) these tests measured up to 17 s:
+	 * this is over three times that, so a slow runner isn't read as a failure. Nothing here asserts on time.
+	 */
+	const GENERATED_TEST_TIMEOUT_MS = 60_000;
 
 	/**
 	 * A generated database of `dates` dates up to today, built as S233 AC 6's (13 and 14 games a date alternately, 2,430
@@ -2416,7 +2423,7 @@ describe("cost, counted against the estimate (S230 AC 5)", () =>
 		expect(reads[0]).toBe(reads[1]);
 		expect(reads[0]).toBeLessThanOrEqual(PITCH_TYPE_CHECK_MAX_ROWS_READ);
 		expect(reads[0]).toBeGreaterThan(0);
-	});
+	}, GENERATED_TEST_TIMEOUT_MS);
 
 	it("S230 AC 5: the check with today's and yesterday's rows present and 120 older games re-extracted after the today watermark reads yesterday's games by key, within PITCH_TYPE_CHECK_MAX_ROWS_READ at both sizes", async () =>
 	{
@@ -2443,11 +2450,14 @@ describe("cost, counted against the estimate (S230 AC 5)", () =>
 		}
 		expect(reads[0]).toBe(reads[1]);
 		expect(reads[0]).toBeLessThanOrEqual(PITCH_TYPE_CHECK_MAX_ROWS_READ);
-	});
+	}, GENERATED_TEST_TIMEOUT_MS);
 
-	it("S230 AC 5: an ordinary day's daily pass and a today step, at 2,430 and 4,860 games: rows written within the dates covered, rows read within PITCH_TYPE_PASS_MAX_ROWS_READ", async () =>
+	// One test per size (2,430 and 4,860 games), so each builds one generated database rather than two: together they took
+	// about 9 s alone, 14 s in the functions unit's run, and over 20 s in the Deploy job's full parallel run, which timed
+	// them out (#874).
+	for (const dates of [180, 360])
 	{
-		for (const dates of [180, 360])
+		it(`S230 AC 5: an ordinary day's daily pass and a today step, at ${(Math.floor(dates / 2) * 27).toLocaleString("en-US")} games: rows written within the dates covered, rows read within PITCH_TYPE_PASS_MAX_ROWS_READ`, async () =>
 		{
 			await generated(dates);
 			const factRows = await count("SELECT count(*)::integer AS n FROM player_game_pitch_type_facts WHERE season = 2026");
@@ -2489,8 +2499,8 @@ describe("cost, counted against the estimate (S230 AC 5)", () =>
 			console.info(`S230 AC 5: the today step over ${dates} dates: ${todayWritten} rows written, ${todayRead} rows read of ${todayCeiling} allowed`);
 			expect(todayWritten).toBe(todays);
 			expect(todayRead).toBeLessThanOrEqual(todayCeiling);
-		}
-	});
+		}, GENERATED_TEST_TIMEOUT_MS);
+	}
 
 	it("S230 AC 5: the pass's ceiling is 1.5 × its fact rows, rows written, rows deleted and covered rows", () =>
 	{
@@ -2542,7 +2552,7 @@ describe("cost, counted against the estimate (S230 AC 5)", () =>
 		console.info(`S230 AC 5: a first daily pass over 180 dates: ${written} rows written in ${runs} runs; game_pitch_type_totals ${bytes} bytes`);
 		expect(runs).toBe(Math.ceil(180 / PITCH_TYPE_PASS_MAX_DATES));
 		expect(written).toBe(games);
-	});
+	}, GENERATED_TEST_TIMEOUT_MS);
 
 	it("S230 AC 5: fact rows per game on every committed fixture game, at no more than 2 × 160", async () =>
 	{

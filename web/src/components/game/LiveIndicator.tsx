@@ -44,8 +44,8 @@ function markerLabel(kind: GameStatusMarkerKind, place: MarkerPlace, reason: str
  * should expand to accompany it"): the marker may narrow below its text's width, so the words
  * wrap inside a scoreboard row's status cell or the top bar's status line instead of running
  * under the R · H · E heads or past the card; the dot keeps its size and stays centred on the
- * words, as drawn for one line. A label that fits stays on one line. The page's connection marker, the footer's red "Live
- * Data · Active" saying pushes are arriving, is `LiveMarker` (`web/src/layout/`, S148), a
+ * words, as drawn for one line. A label that fits stays on one line. The page's connection marker, the Live strip's red "Live
+ * Data · Active" (no footer since S285) saying pushes are arriving, is `LiveMarker` (`web/src/layout/`, S148), a
  * different component that A7 leaves unchanged.
  */
 export function LiveIndicator({

@@ -112,7 +112,7 @@ function Release({ release }: { release: PublicRelease })
  * The same component is the change log modal's body over a game page (S193; shell-scoreboard A17's
  * `changelog-modal`, which places A9's `changelog-heading` and `changelog-body` rather than redrawing
  * them): given `onClose`, the title row carries A8's ✕ at its right, which calls it. The modal passes no
- * `setFooter`, so it leaves the shell's footer alone.
+ * `setFooter`, so it leaves the shell's page end (its Live strip) alone.
  */
 export function ChangelogPage({ setFooter, onClose }: { setFooter?: SetFooterMode;
 	onClose?: () => void; })
@@ -127,7 +127,7 @@ export function ChangelogPage({ setFooter, onClose }: { setFooter?: SetFooterMod
 		data,
 		error,
 	});
-	// No shell footer while the notes load, so it never jumps (S142; `FooterMode`).
+	// The shell's page end held back while the notes load, so nothing jumps (S142; `FooterMode`).
 	useFooterMode(setFooter, screen === "error" || (screen !== "loading" && data) ? "plain" : "none");
 	if (screen === "error")
 	{

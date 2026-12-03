@@ -3,8 +3,9 @@
  * items, never pausing them, and a blocked one points at the ledger's fragments, not at the frozen
  * AUDIT.md. Its Stop loop guard (B481) lets a forced turn stop once per HEAD + due set in Claude Code
  * and in Cursor, which runs the same hook but sends `loop_count` instead of `stop_hook_active`, and since
- * 2026-11-24 it blocks at most once per HEAD + due set even across unforced turns; a due review whose entry
- * already sits on an open pull request counts as handled (owner, 2026-11-24: "Do all 6 token savers").
+ * 2026-11-24 it blocks at most once per HEAD + due set even across unforced turns (owner, 2026-11-24: "Do all 6
+ * token savers"). Since S294 it never scans open pull requests for a review entry waiting to merge: records are
+ * committed straight to the backlog repository, so every due review is asked for and `gh` is never called.
  * Runs the real gate in a clean throwaway repository whose debt scripts, ledger CLI and `gh` are stubs.
  */
 import { spawnSync } from "node:child_process";
@@ -58,21 +59,17 @@ function debtScript(due: boolean, label: string, debt: Debt): string
 	return `#!/bin/sh\n${jsonBranch}echo '${label}'\nexit 1\n`;
 }
 
-let prHead = "";
 
 const git = (...args: string[]) => spawnSync("git", ["-c", "user.name=T", "-c", "user.email=t@e", "-c", "core.hooksPath=/dev/null", ...args], {
 	cwd: repo,
 	encoding: "utf8",
 }).stdout.trim();
 
-/**
- * A clean repository holding the gate, stub debt scripts and a ledger CLI answering `blocked`. `prHead` is a commit on
- * the base, as an open pull request's head; `later` stories' snapshot fragments are committed after it, so they shipped
- * after that pull request's base.
- */
-function world(reviewDue: boolean, blocked: string, debt: Debt = {}, parity?: Debt, later: string[] = []): void
+/** A clean repository holding the gate, stub debt scripts and a ledger CLI answering `blocked`. */
+function world(reviewDue: boolean, blocked: string, debt: Debt = {}, parity?: Debt): void
 {
 	copyFileSync(GATE, join(mkdirOf("scripts/review-gate.sh"), "review-gate.sh"));
+	copyFileSync(join(dirname(GATE), "lib/backlog-dir.sh"), join(mkdirOf("scripts/lib/backlog-dir.sh"), "backlog-dir.sh"));
 	write("scripts/review-debt.sh", debtScript(reviewDue, "A backlog review is due: 6 stories done.", debt), true);
 	write("scripts/parity-debt.sh", debtScript(parity !== undefined, "A doc parity review is due.", parity ?? {}), true);
 	write("scripts/backlog-vault/cli.ts", `const kind = process.argv.at(-1); console.log(kind === ${JSON.stringify(blocked)} ? "blocked" : "clear");\n`);
@@ -80,13 +77,6 @@ function world(reviewDue: boolean, blocked: string, debt: Debt = {}, parity?: De
 	git("init", "-q");
 	git("add", "-A");
 	git("commit", "-qm", "base");
-	prHead = git("commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "pull request head");
-	if (later.length > 0)
-	{
-		for (const id of later) write(`docs/v3/audit/2026-11-24/20261124T000000Z-${id}-snapshot.md`, "snapshot\n");
-		git("add", "-A");
-		git("commit", "-qm", "later stories");
-	}
 }
 
 function mkdirOf(path: string): string
@@ -98,43 +88,13 @@ function mkdirOf(path: string): string
 	return dir;
 }
 
-/** One open pull request the fake `gh` lists: its files (added unless `status` says otherwise) and whether it comes from a fork. */
-interface FakePr
-{
-	files: string[];
-	status?: string;
-	fork?: boolean;
-}
+/** Where the stub `gh` records each call it gets: the gate must make none (S294). */
+const ghLog = () => join(bin, "gh.log");
 
-/**
- * A fake `gh` on PATH answering `gh api --paginate … --jq '.[]'` with one JSON object a line, unfiltered, as the REST
- * API returns them: the open pull requests (number i + 1, head `prHead`) and each one's files. `fail` makes every call
- * fail, as `gh` does offline or signed out; `filesFail` only the per-pull-request `files` calls.
- */
-function fakeGh(prs: FakePr[], fail = false, filesFail = false): void
+/** A stub `gh` on PATH that only records its arguments and fails, as `gh` does offline. */
+function recordingGh(): void
 {
-	const list = prs.map((pr, i) => JSON.stringify({
-		number: i + 1,
-		head: {
-			sha: prHead,
-			repo: {
-				full_name: pr.fork ? "someone/fork" : "owner/repo",
-			},
-		},
-		base: {
-			repo: {
-				full_name: "owner/repo",
-			},
-		},
-	}));
-	const files = prs.map((pr) => pr.files.map((filename) => JSON.stringify({
-		filename,
-		status: pr.status ?? "added",
-	})).join("\n"));
-	const script = fail
-		? "#!/bin/sh\nexit 1\n"
-		: `#!/usr/bin/env node\nconst args = process.argv.slice(2).join(" ");\nconst list = ${JSON.stringify(list.join("\n"))};\nconst files = ${JSON.stringify(files)};\nconst m = /pulls\\/(\\d+)\\/files/.exec(args);\nif (m && ${filesFail}) process.exit(1);\nconsole.log(m ? files[Number(m[1]) - 1] ?? "" : list);\n`;
-	writeFileSync(join(bin, "gh"), script);
+	writeFileSync(join(bin, "gh"), `#!/bin/sh\necho "$@" >> ${JSON.stringify(ghLog())}\nexit 1\n`);
 	chmodSync(join(bin, "gh"), 0o755);
 }
 
@@ -162,7 +122,7 @@ beforeEach(() =>
 {
 	repo = mkdtempSync(join(tmpdir(), "review-gate-"));
 	bin = mkdtempSync(join(tmpdir(), "review-gate-bin-"));
-	fakeGh([], true);
+	recordingGh();
 });
 
 afterEach(() =>
@@ -187,12 +147,12 @@ describe("review-gate.sh prompt", () =>
 		expect(out).not.toContain("before starting or continuing any story");
 	});
 
-	it("points a blocked review's questions at its ledger fragment, not at the frozen AUDIT.md", () =>
+	it("points a blocked review's questions at its ledger fragment in the backlog checkout, not at the frozen AUDIT.md", () =>
 	{
 		world(false, "parity");
 		const out = prompt();
 		expect(out).toContain("Blocked, waiting for the owner's answers");
-		expect(out).toContain("a fragment under docs/v3/audit/");
+		expect(out).toContain("a fragment under the backlog checkout's audit/");
 		expect(out).not.toContain("AUDIT.md");
 	});
 });
@@ -244,195 +204,34 @@ describe("review-gate.sh stop loop guard", () =>
 	});
 });
 
-describe("review-gate.sh with the due review already on an open pull request", () =>
+describe("review-gate.sh with records committed straight to the backlog repository (S294)", () =>
 {
-	const REVIEW = "docs/v3/audit/2026-11-24/20261124T040541Z-backlog-review.md";
-	const SKIP = "docs/v3/audit/2026-11-24/20261124T045520Z-backlog-skip.md";
-	const PARITY_REVIEW = "docs/v3/audit/2026-11-24/20261124T004216Z-parity-review.md";
-
-	it("treats a backlog review recorded on an open pull request as handled", () =>
+	it("asks for every due review without scanning open pull requests", () =>
 	{
 		world(true, "none", {
 			events: ["count"],
-			since: ["count"],
+		}, {
+			events: ["inserted"],
 		});
-		fakeGh([{
-			files: [REVIEW],
-		}]);
-		expect(prompt()).toBe("");
+		const out = prompt();
+		expect(out).toContain("BACKLOG REVIEW");
+		expect(out).toContain("DOC PARITY REVIEW");
+		expect(out).toContain("pushed to the backlog repository");
+		expect(out).not.toContain("pull request into stage");
+		expect(existsSync(ghLog())).toBe(false);
+	});
+
+	it("with no backlog checkout asks for no review, says how to clone one, and never blocks Stop", () =>
+	{
+		world(true, "none", {
+			events: ["count"],
+		});
+		git("rm", "-q", "docs/v3/AUDIT.md");
+		git("commit", "-qm", "no records");
+		expect(prompt()).toContain("pnpm backlog:clone");
+		expect(prompt()).not.toContain("BACKLOG REVIEW");
 		expect(stop({
 			stop_hook_active: false,
 		})).toBe("");
-	});
-
-	it("treats a skip on an open pull request as handling a drift event", () =>
-	{
-		world(true, "none", {
-			events: ["inserted"],
-		});
-		fakeGh([{
-			files: [SKIP],
-		}]);
-		expect(prompt()).toBe("");
-	});
-
-	it("still asks for the review when only a skip is pending but the review is due by story count, which a skip never clears", () =>
-	{
-		world(true, "none", {
-			events: ["count"],
-		});
-		fakeGh([{
-			files: [SKIP],
-		}]);
-		expect(prompt()).toContain("BACKLOG REVIEW");
-	});
-
-	it("still asks when only a skip is pending but a turn-cap hit is due, which only a review clears", () =>
-	{
-		world(true, "none", {
-			events: ["turn-cap"],
-		});
-		fakeGh([{
-			files: [SKIP],
-		}]);
-		expect(prompt()).toContain("BACKLOG REVIEW");
-	});
-
-	it("ignores another kind's entry: a pending parity review leaves a due backlog review due", () =>
-	{
-		world(true, "none");
-		fakeGh([{
-			files: [PARITY_REVIEW],
-		}]);
-		expect(prompt()).toContain("BACKLOG REVIEW");
-	});
-
-	it("handles a due parity review only through a parity entry: a pending backlog review leaves it due", () =>
-	{
-		world(false, "none", {}, {
-			events: ["doc-changed"],
-		});
-		fakeGh([{
-			files: [REVIEW],
-		}]);
-		expect(prompt()).toContain("DOC PARITY REVIEW");
-		fakeGh([{
-			files: [PARITY_REVIEW],
-		}]);
-		rmSync(join(repo, ".git/bt-review-gate-prs"), {
-			force: true,
-		});
-		expect(prompt()).toBe("");
-	});
-
-	it("doesn't count an old pull request's review against an event due since its base", () =>
-	{
-		world(true, "none", {
-			events: ["inserted"],
-			since: ["inserted"],
-		});
-		fakeGh([{
-			files: [REVIEW],
-		}]);
-		expect(prompt()).toContain("BACKLOG REVIEW");
-	});
-
-	it("doesn't count an old pull request's review once 6 more stories shipped after its base", () =>
-	{
-		const later = ["S1", "S2", "S3", "S4", "S5", "S6"];
-		world(true, "none", {
-			events: ["count"],
-			since: ["count"],
-			done: later,
-		}, undefined, later);
-		fakeGh([{
-			files: [REVIEW],
-		}]);
-		expect(prompt()).toContain("BACKLOG REVIEW");
-	});
-
-	it("doesn't count a fork's pull request", () =>
-	{
-		world(true, "none", {
-			events: ["count"],
-			since: ["count"],
-		});
-		fakeGh([{
-			files: [REVIEW],
-			fork: true,
-		}]);
-		expect(prompt()).toContain("BACKLOG REVIEW");
-	});
-
-	it("doesn't count an entry the pull request only changes, not adds", () =>
-	{
-		world(true, "none");
-		fakeGh([{
-			files: [REVIEW],
-			status: "modified",
-		}]);
-		expect(prompt()).toContain("BACKLOG REVIEW");
-	});
-
-	it("asks for the review when the debt script's --json fails", () =>
-	{
-		world(true, "none", {
-			jsonFails: true,
-		});
-		fakeGh([{
-			files: [SKIP],
-		}]);
-		expect(prompt()).toContain("BACKLOG REVIEW");
-	});
-
-	it("fetches a pull request's head the checkout hasn't fetched before judging what it covers", () =>
-	{
-		world(true, "none", {
-			events: ["count"],
-			since: ["count"],
-		});
-		const remote = mkdtempSync(join(tmpdir(), "review-gate-remote-"));
-		try
-		{
-			spawnSync("git", ["clone", "-q", repo, remote]);
-			const head = spawnSync("git", ["-c", "user.name=T", "-c", "user.email=t@e", "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "unfetched head"], {
-				cwd: remote,
-				encoding: "utf8",
-			}).stdout.trim();
-			spawnSync("git", ["update-ref", "refs/pull/1/head", head], {
-				cwd: remote,
-			});
-			git("remote", "add", "origin", remote);
-			expect(git("cat-file", "-t", head)).toBe("");
-			prHead = head;
-			fakeGh([{
-				files: [REVIEW],
-			}]);
-			expect(prompt()).toBe("");
-		}
-		finally
-		{
-			rmSync(remote, {
-				recursive: true,
-				force: true,
-			});
-		}
-	});
-
-	it("never caches an answer with a failed files call, so the next prompt asks gh again", () =>
-	{
-		world(true, "none");
-		fakeGh([{
-			files: [REVIEW],
-		}], false, true);
-		expect(prompt()).toContain("BACKLOG REVIEW");
-		expect(existsSync(join(repo, ".git/bt-review-gate-prs"))).toBe(false);
-	});
-
-	it("falls back to asking for the review when gh can't answer (offline)", () =>
-	{
-		world(true, "none");
-		fakeGh([], true);
-		expect(prompt()).toContain("BACKLOG REVIEW");
 	});
 });

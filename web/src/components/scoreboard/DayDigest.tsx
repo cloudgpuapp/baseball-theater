@@ -29,9 +29,9 @@ import { ViewState } from "../ViewState.js";
  * detect this to make a reliable detector beyond the recap"). While it loads, its heading (its words
  * need only the day) over a skeleton of the grid's cards holds its place, so it doesn't pop in seconds
  * later with no sign it was coming (B578, #578; owner: "generally when we're loading stuff, we should
- * use a skeleton style loading"), and the shell's footer under it needn't wait for it (#577). That is
+ * use a skeleton style loading"), and the shell's page end under it needn't wait for it (#577). That is
  * on a day that lists games (`expected`); a day with none draws no skeleton. Nothing shows if it fails
- * or answers with no videos: then the skeleton collapses and what is under it (the footer) moves up,
+ * or answers with no videos: then the skeleton collapses and what is under it (the Live strip, S285) moves up,
  * a rare shift accepted so the common day never pops in. The games above are the page.
  */
 export function DayDigest({

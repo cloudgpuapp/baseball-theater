@@ -6,7 +6,7 @@
  */
 import { spawn, spawnSync } from "node:child_process";
 import {
-	copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync,
+	copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -17,7 +17,7 @@ import {
 import type { Claim, RunEvent } from "./claims.ts";
 import {
 	branchesNaming, ClaimsError, compareClaim, hotKeys, isBarrierPath, lockDir, makeClaim, mergeFindings, orderQuestions, outsideClaim,
-	parseFindings, parseQuestions, readClaims, reviewEditsToInFlight, reviewerFlags, rootScriptChange, uncoveredBlocked, withClaimsLock, writeClaim,
+	isOwnRecord, parseFindings, parseQuestions, readClaims, reviewEditsToInFlight, reviewerFlags, rootScriptChange, uncoveredBlocked, withClaimsLock, writeClaim,
 	INSTALL_HOOKS,
 } from "./claims.ts";
 import type { CachedIssue } from "./github.ts";
@@ -151,7 +151,7 @@ describe("barrier paths", () =>
 		{
 			expect(isBarrierPath(own, true), own).toBe(false);
 		}
-		for (const still of ["tsconfig.base.json", "vitest.config.ts", "scripts/tsconfig.json", "scripts/backlog-vault/tsconfig.json",
+		for (const still of ["tsconfig.base.json", "vitest.config.ts", "scripts/laws/tsconfig.json", "scripts/backlog-vault/tsconfig.json",
 			"scripts/backlog-vault/vitest.config.ts", "tools/vitest.config.js", "e2e/playwright.config.ts",
 			"web/src/nested/package.json", "functions/src/x/drizzle.config.ts", "e2e/vitest.config.ts", "e2e/tsconfig.json", "packages/domain/src/package.json",
 			"packages/domain/src/vitest.config.ts"])
@@ -164,6 +164,20 @@ describe("barrier paths", () =>
 	{
 		expect(reviewerFlags(["scripts/lib/checks.sh", ".github/workflows/ci.yml", "web/src/routes.tsx", "web/package.json"])).toEqual([true, true, false, true]);
 		expect(reviewerFlags([])).toEqual([]);
+	});
+
+	it("answers a path list larger than one command-line argument may be (#886)", () =>
+	{
+		// Linux caps one argument at 128 KiB (MAX_ARG_STRLEN); a large directory scope's files passed that as one JSON argument and failed with E2BIG.
+		const paths = Array.from({
+			length: 4000,
+		}, (_, i) => `web/src/components/some-deeply-nested-folder/component-${i}/Component${i}.test.tsx`);
+		paths.push("scripts/lib/checks.sh");
+		expect(JSON.stringify(paths).length).toBeGreaterThan(128 * 1024);
+		const flags = reviewerFlags(paths);
+		expect(flags).toHaveLength(paths.length);
+		expect(flags.filter(Boolean)).toHaveLength(1);
+		expect(flags.at(-1)).toBe(true);
 	});
 
 	/** isBarrierPath with plan-review.py's own answer for each path, as claims.ts asks it. */
@@ -462,6 +476,15 @@ describe("reviewEditsToInFlight", () =>
 			.toEqual(["docs/v3/audit/2026-11-21/20261121T000000Z-S9-edit.md"]);
 		const changed = ["docs/v3/backlog/stories/doing/S5.md", "docs/v3/backlog/stories/todo/S6.md", "docs/v3/backlog/bugs/todo/B87.md", "docs/v3/audit/x.md"];
 		expect(reviewEditsToInFlight(changed, ["S5", "B87"])).toEqual(["docs/v3/backlog/stories/doing/S5.md", "docs/v3/backlog/bugs/todo/B87.md"]);
+	});
+
+	it("S294: reads the backlog checkout's paths too (audit/…, no docs/v3/), and isOwnRecord counts them as the item's own", () =>
+	{
+		expect(reviewEditsToInFlight(["audit/2026-12-03/20261203T000000Z-S9-edit.md", "audit/2026-12-03/20261203T000000Z-S8-create.md", "frame/01 Current baseline.md"], ["S9"]))
+			.toEqual(["audit/2026-12-03/20261203T000000Z-S9-edit.md"]);
+		expect(isOwnRecord("S9", "audit/2026-12-03/20261203T000000Z-S9-completed.md")).toBe(true);
+		expect(isOwnRecord("S9", "docs/v3/audit/2026-11-21/20261121T000000Z-S9-completed.md")).toBe(true);
+		expect(isOwnRecord("S9", "audit/2026-12-03/20261203T000000Z-S8-completed.md")).toBe(false);
 	});
 });
 
@@ -1692,6 +1715,8 @@ describe("CLI in a temp root", () =>
 		}).stdout;
 		writeFileSync(join(lockDir(root), "pid"), `${dead}\n`);
 		expect(() => withClaimsLock(root, () => 0, 300)).toThrow(`held by pid ${dead}, which is no longer running`);
+		// claims.ts and runs.ts both take this lock, so its refusal names no one command (S293's withDirLock keeps it so).
+		expect(() => withClaimsLock(root, () => 0, 300)).toThrow(/no longer running; remove it \(rm -r .*\) and try again$/);
 		writeFileSync(join(lockDir(root), "pid"), `${process.pid}\n`);
 		expect(() => withClaimsLock(root, () => 0, 300)).toThrow(`held by pid ${process.pid}, which is still running`);
 		expect(existsSync(lockDir(root))).toBe(true);
@@ -1715,7 +1740,10 @@ describe("CLI in a temp root", () =>
 	it("audit.sh edit --review refuses a claimed item (exit 1), and lets an unclaimed one through", () =>
 	{
 		const scripts = join(dirname(fileURLToPath(import.meta.url)), "..");
-		for (const f of ["audit.sh", "lib/reverify.sh"])
+		// The backlog tool's modules too: audit.sh finds the claims through backlog-dir.ts's run state (S295).
+		const vault = readdirSync(join(scripts, "backlog-vault")).filter((n) => n.endsWith(".ts") && !n.endsWith(".test.ts")).map((n) => `backlog-vault/${n}`);
+		symlinkSync(join(scripts, "../node_modules"), join(root, "node_modules"));
+		for (const f of ["audit.sh", "lib/reverify.sh", "lib/backlog-dir.sh", ...vault])
 		{
 			mkdirSync(dirname(join(root, "scripts", f)), {
 				recursive: true,

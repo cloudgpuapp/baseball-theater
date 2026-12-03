@@ -27,11 +27,14 @@
  *                                 .backlog-cache/issues.json (only reads GitHub)
  *   item <ID> [goal]              an item's text, its newest text record laid over its cached issue
  *                                 ({@link itemText}); `goal` prints its /goal line (scripts/goal.sh)
- *   status <ID> <todo|doing|blocked|done|superseded>   the coordinator changes state on GitHub
+ *   status <ID> <todo|doing|blocked|done|superseded>   the coordinator changes state on GitHub; `status S<N> done`
+ *                                 refuses a story with no landed entry newer than its newest completion
+ *                                 ({@link landedProblem}; S293, every layout since S294); a bug's is unchanged
  *   label <ID> [--add <l>]… [--remove <l>]…   any label but story, bug and status:* (status sets those)
  *   milestone <ID> <title|none>
  *   apply                         scripts/audit.sh apply: send recorded creates and edits (AC 6)
- *   taken <ID> [--issue <n>]      why a story ID is taken (an issue, a record, a stage fragment), exit 1;
+ *   taken <ID> [--issue <n>]      why a story ID is taken (an issue, a record, a stage fragment: the records'
+ *                                 published state, origin/main of the backlog checkout in the separate layout), exit 1;
  *                                 issue #n, the create's own, is excepted
  *   next-id                       one above the highest story ID anywhere (a helper; create checks taken)
  *   removed --since <iso>         the stories closed not_planned since then, from the cache (the debt
@@ -39,6 +42,7 @@
  *   adopt-body <ID> --out <file>  S165: writes an item's live body (a bug's live fields block) for
  *                                 `audit.sh edit <ID> --adopt`; refused when it already is the newest record
  *   applied <ID> <fragment>       S165: posts that record's `Applied` comment (after the adopt's edit is written)
+ *   merged-pr <n>                 S293: pull request #n's merge commit, or exit 1 when it isn't merged (`audit.sh landed`)
  *
  * State commands are logged in the run journal or the coordinator's output, never the ledger: only
  * story text is recorded (text-records.ts). With no cache, the readers of "now" exit 2 and say to
@@ -53,6 +57,11 @@ import {
 	dirname, join, resolve,
 } from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+	ledgerPathFor, NO_BACKLOG_MESSAGE, recordsInGit, resolveForLedger,
+} from "./backlog-dir.ts";
+import type { LedgerEntry } from "./ledger.ts";
+import { readLedger } from "./ledger.ts";
 import { isRunDirectly } from "./run-directly.ts";
 import type { BacklogItem, BacklogSource } from "./search.ts";
 import type { TextRecord } from "./text-records.ts";
@@ -63,7 +72,13 @@ import {
 /** Runs `gh` with these arguments and returns its stdout (with `-i`, the status line and headers first); injected so tests never reach GitHub. */
 export type GhRunner = (args: string[]) => string;
 
-/** The real runner: `gh` itself. A failing exit still returns stdout, whose status line says what failed (a 404, a rate limit). */
+/**
+ * The real runner: `gh` itself. A failing exit still returns stdout, whose status line says what failed (a 404, a rate limit).
+ * `repos/{owner}/{repo}` is the current checkout's repository, as `gh` reads it from its remote, unless
+ * `BT_GITHUB_REPO` (`owner/name`) names one: the backlog repository's CI runs these tools against the product
+ * repository's issues, which stay there (owner, 2026-12-02: "Issues stay, records move (Recommended)"; S294 AC 4), so
+ * it names the product repository explicitly. It is passed to `gh` as its own `GH_REPO`.
+ */
 export const ghRunner: GhRunner = (args) =>
 {
 	try
@@ -72,6 +87,10 @@ export const ghRunner: GhRunner = (args) =>
 			encoding: "utf8",
 			maxBuffer: 256 * 1024 * 1024,
 			stdio: ["ignore", "pipe", "pipe"],
+			env: process.env.BT_GITHUB_REPO ? {
+				...process.env,
+				GH_REPO: process.env.BT_GITHUB_REPO,
+			} : process.env,
 		});
 	}
 	catch (error)
@@ -380,7 +399,8 @@ export class NoCacheError extends Error
 
 /**
  * Where the cache lives: `BT_BACKLOG_CACHE` when set (tests, the grader), else `.backlog-cache/` in the
- * main checkout, found like `.run/` through git's common dir, so every worktree reads one copy.
+ * main checkout, found through git's common dir (as backlog-dir.ts finds the main checkout's `.backlog`), so
+ * every worktree reads one copy.
  */
 export function cacheDir(root: string, env: Record<string, string | undefined> = process.env): string
 {
@@ -1333,13 +1353,19 @@ function stampTime(stamp: string): number
 	return m ? Date.parse(`${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:${m[6]}Z`) : Number.NaN;
 }
 
-/** The fragment file names under docs/v3/audit on `stage` (`BT_STAGE_REF`, default origin/stage), or undefined when there is no such ref. */
+/**
+ * The fragment file names in the records' published state (`BT_STAGE_REF` today, `BT_BACKLOG_REF` in the separate
+ * layout, when set), or undefined when there is no such ref: docs/v3/audit on origin/stage in today's layout, the
+ * backlog checkout's audit/ on origin/main in the separate one (backlog-dir.ts recordsInGit, S293), so `create`'s
+ * "no fragment on stage" asks the records' own repository.
+ */
 function stageFragmentNames(root: string, env: Record<string, string | undefined>): string[] | undefined
 {
+	const at = recordsInGit(root, env);
 	try
 	{
-		return execFileSync("git", ["ls-tree", "-r", "--name-only", env.BT_STAGE_REF ?? "origin/stage", "--", "docs/v3/audit"], {
-			cwd: root,
+		return execFileSync("git", ["ls-tree", "-r", "--name-only", at.ref, "--", at.dir], {
+			cwd: at.git,
 			encoding: "utf8",
 			stdio: ["ignore", "pipe", "ignore"],
 			maxBuffer: 64 * 1024 * 1024,
@@ -1349,6 +1375,45 @@ function stageFragmentNames(root: string, env: Record<string, string | undefined
 	{
 		return undefined;
 	}
+}
+
+/**
+ * A merged pull request's merge commit (S293, `audit.sh landed`): `GET repos/{owner}/{repo}/pulls/<n>` through `gh`
+ * (REST). Throws when it isn't merged, naming its state, or can't be read.
+ */
+export function mergedPullRequest(io: GithubWriter, n: number): string
+{
+	const pr = ok<{ merged?: boolean;
+		state?: string;
+		merge_commit_sha?: string | null }>(request(io.run, "GET", `repos/{owner}/{repo}/pulls/${n}`), `pull request #${n}`);
+	if (pr.merged !== true || !pr.merge_commit_sha)
+	{
+		throw new Error(`pull request #${n} is not merged (it is ${pr.state ?? "unknown"}), so nothing has landed`);
+	}
+	return pr.merge_commit_sha;
+}
+
+/**
+ * Why `status S<N> done` must refuse (S293 AC 5; in every layout since S294 AC 6), or undefined: the owner's done
+ * proof (2026-12-02: "Yes, both (Recommended)") is a completion entry plus a landed entry naming the merged pull
+ * request, so the story's newest landed entry must come after its newest completion entry, in ledger order. Only
+ * stories: a bug (`B<N>`) has no completion or landed entry.
+ */
+export function landedProblem(entries: LedgerEntry[], id: string): string | undefined
+{
+	if (!/^S\d+$/i.test(id))
+	{
+		return undefined;
+	}
+	const story = id.toUpperCase();
+	const newest = (kind: LedgerEntry["kind"]) => entries.map((e, i) => (e.story === story && e.kind === kind ? i : -1)).reduce((a, b) => Math.max(a, b), -1);
+	const completed = newest("completed");
+	const landed = newest("landed");
+	if (completed === -1)
+	{
+		return `${story} has no completion entry (scripts/audit.sh story ${story})`;
+	}
+	return landed > completed ? undefined : `${story} has no landed entry newer than its newest completion entry: run scripts/audit.sh landed ${story} --pr <its merged pull request>`;
 }
 
 /** The labels the `label` command never changes: the kind (an item without it loses its ID) and status (the `status` command's). */
@@ -1434,6 +1499,22 @@ export function main(argv: string[], run: GhRunner = ghRunner, root = repoRoot, 
 			{
 				throw new Error(`status <ID> <${STATUSES.join("|")}>`);
 			}
+			// S293 AC 5, in every layout since S294 AC 6: a story is done only once it has landed. A bug needs no landed
+			// entry (landedProblem), so it never reads the ledger here, and with no ledger to read (no backlog checkout
+			// and no BT_AUDIT_LEDGER) a story can't prove it.
+			if (status === "done" && /^S\d+$/i.test(id ?? ""))
+			{
+				const ledger = resolve(root, ledgerPathFor(root, env));
+				if (!existsSync(ledger))
+				{
+					throw new Error(`${id!.toUpperCase()} can't be marked done with no ledger to read its landed entry from (${ledger}): ${NO_BACKLOG_MESSAGE}`);
+				}
+				const why = landedProblem(readLedger(ledger), id!);
+				if (why !== undefined)
+				{
+					throw new Error(why);
+				}
+			}
 			const issue = freshIssue(cached(), id!);
 			const after = patchIssue(io, issue.number, {
 				...stateFor(status!),
@@ -1507,7 +1588,10 @@ export function main(argv: string[], run: GhRunner = ghRunner, root = repoRoot, 
 			const names = stageFragmentNames(root, env);
 			if (names === undefined)
 			{
-				console.error(`warning: no ${env.BT_STAGE_REF ?? "origin/stage"} ref, so stage's records are not checked (git fetch origin)`);
+				const at = recordsInGit(root, env);
+				console.error(resolveForLedger(root, env).layout === "separate"
+					? `warning: no ${at.ref} ref in ${at.git}, so the published records (the backlog's origin/main) are not checked (pnpm backlog:pull)`
+					: `warning: no ${at.ref} ref, so stage's records are not checked (git fetch origin)`);
 			}
 			if (command === "next-id")
 			{
@@ -1544,6 +1628,14 @@ export function main(argv: string[], run: GhRunner = ghRunner, root = repoRoot, 
 			writeFileSync(out, adoptBody(id, issue, records()));
 			return String(issue.number);
 		}
+		case "merged-pr":
+		{
+			if (!/^\d+$/.test(rest[0] ?? ""))
+			{
+				throw new Error("merged-pr <number>");
+			}
+			return mergedPullRequest(io, Number(rest[0]));
+		}
 		case "applied":
 		{
 			const [id = "", fragment = ""] = rest;
@@ -1557,7 +1649,7 @@ export function main(argv: string[], run: GhRunner = ghRunner, root = repoRoot, 
 			return `#${issue.number} ${id}: ${appliedComment(record)}`;
 		}
 		default:
-			throw new Error("usage: github.ts sync [--full] | item <ID> [goal] | status <ID> <status> | label <ID> [--add l] [--remove l] | milestone <ID> <title|none> | apply | taken <ID> [--issue <n>] | next-id | removed --since <iso> | adopt-body <ID> --out <file> | applied <ID> <fragment>");
+			throw new Error("usage: github.ts sync [--full] | item <ID> [goal] | status <ID> <status> | label <ID> [--add l] [--remove l] | milestone <ID> <title|none> | apply | taken <ID> [--issue <n>] | next-id | removed --since <iso> | adopt-body <ID> --out <file> | applied <ID> <fragment> | merged-pr <number>");
 	}
 }
 

@@ -200,7 +200,7 @@ describe("checkAfterUpdate: what a load records and whether it just updated (S13
 
 describe("the after-update pointer in the shell (S135 AC 3)", () =>
 {
-	it("S135 AC 3: rail (desktop): aimed at the menu's change log link, which is highlighted; its words and link; no releases request; gone after 10 s", () =>
+	it("S285 AC 4 (S135 AC 3): rail (desktop): aimed at the menu's version link (A20 answer (a)), which is highlighted; its words and link; no releases request; gone after 10 s", () =>
 	{
 		updatedLoad();
 		const fetchMock = renderShell();
@@ -211,7 +211,7 @@ describe("the after-update pointer in the shell (S135 AC 3)", () =>
 		expect(within(shown).getByRole("link", {
 			name: "Open the changelog",
 		})).toHaveAttribute("href", "/changelog");
-		const link = screen.getByTestId("changelog-link");
+		const link = screen.getByTestId("version-line");
 		expect(link).toHaveAttribute("data-highlighted", "true");
 		expect(link.getAttribute("aria-describedby")).toBe(shown.id);
 		expect(screen.queryByRole("button", {
@@ -242,7 +242,7 @@ describe("the after-update pointer in the shell (S135 AC 3)", () =>
 
 	for (const variant of ["mobile", "medium"] as const)
 	{
-		it(`S135 AC 3: drawer (${variant}): aimed at the menu button, and opening the drawer ends it and highlights the drawer's link until it closes`, async () =>
+		it(`S285 AC 4 (S135 AC 3): drawer (${variant}): aimed at the menu button, and opening the drawer ends it and highlights the drawer's version link until it closes`, async () =>
 		{
 			updatedLoad();
 			renderShell({
@@ -254,13 +254,13 @@ describe("the after-update pointer in the shell (S135 AC 3)", () =>
 			fireEvent.click(burger());
 			gone();
 			const drawer = await screen.findByRole("dialog");
-			expect(within(drawer).getByTestId("changelog-link")).toHaveAttribute("data-highlighted", "true");
+			expect(within(drawer).getByTestId("version-line")).toHaveAttribute("data-highlighted", "true");
 			// Closed and opened again: the pointer is gone for this load, so the link is plain.
 			fireEvent.click(burger());
 			await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 			fireEvent.click(burger());
 			const again = await screen.findByRole("dialog");
-			expect(within(again).getByTestId("changelog-link")).not.toHaveAttribute("data-highlighted");
+			expect(within(again).getByTestId("version-line")).not.toHaveAttribute("data-highlighted");
 			gone();
 		});
 	}
@@ -292,10 +292,10 @@ describe("the after-update pointer in the shell (S135 AC 3)", () =>
 			name: "Open the changelog",
 		}));
 		gone();
-		expect(screen.getByTestId("changelog-link")).toHaveAttribute("aria-current", "page");
+		expect(screen.getByTestId("version-line")).toHaveAttribute("aria-current", "page");
 	});
 
-	it("S135 AC 3: on /changelog it reads 'What changed is on this page.' with no link, and the rail's link stays current, not highlighted", () =>
+	it("S285 AC 4 (S135 AC 3): on /changelog it reads 'What changed is on this page.' with no link, and the rail's version link stays current, not highlighted", () =>
 	{
 		updatedLoad();
 		renderShell({
@@ -304,7 +304,7 @@ describe("the after-update pointer in the shell (S135 AC 3)", () =>
 		const shown = pointer()!;
 		expect(shown).toHaveTextContent("You're on v3.10.0. What changed is on this page.");
 		expect(within(shown).queryByRole("link")).toBeNull();
-		const link = screen.getByTestId("changelog-link");
+		const link = screen.getByTestId("version-line");
 		expect(link).toHaveAttribute("aria-current", "page");
 		expect(link).not.toHaveAttribute("data-highlighted");
 	});
@@ -344,7 +344,7 @@ describe("the after-update pointer in the shell (S135 AC 3)", () =>
 		renderShell();
 		expect(screen.getByText(UPDATE_MESSAGE)).toBeInTheDocument();
 		gone();
-		expect(screen.getByTestId("changelog-link")).not.toHaveAttribute("data-highlighted");
+		expect(screen.getByTestId("version-line")).not.toHaveAttribute("data-highlighted");
 	});
 
 	it("S135 AC 3: A6 arriving while the pointer shows ends it at once; after the pointer's time it is still gone", () =>
@@ -395,7 +395,7 @@ describe("the after-update pointer in the shell (S135 AC 3)", () =>
 		startAfterUpdate("v3.10.0");
 		renderShell();
 		gone();
-		expect(screen.getByTestId("changelog-link")).not.toHaveAttribute("data-highlighted");
+		expect(screen.getByTestId("version-line")).not.toHaveAttribute("data-highlighted");
 		cleanup();
 		startAfterUpdate(null);
 		renderShell();

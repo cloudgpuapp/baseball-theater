@@ -2,7 +2,8 @@
  * A stand-in for GitHub's REST API behind a {@link GhRunner}, for the S164 tests (github.test.ts,
  * migrate.test.ts, audit-edit.test.ts): it answers the `gh api -i` calls github.ts makes from an
  * in-memory set of issues, comments and milestones, so no test reaches GitHub. Since S281 it also lists
- * ci.yml's workflow runs for runs.ts's end check (runs.test.ts). Test-only; nothing outside tests imports it.
+ * ci.yml's workflow runs for runs.ts's end check (runs.test.ts), and since S293 pull requests for `audit.sh landed`'s
+ * merge lookup (audit-landed.test.ts). Test-only; nothing outside tests imports it.
  */
 
 import type { CachedIssue, GhRunner } from "./github.ts";
@@ -46,6 +47,10 @@ export class FakeGithub
 	 * path, newest first, filtered by its `branch`, `event`, `created=>=` and `head_sha` parameters, paged by `pageSize`).
 	 */
 	workflowRuns: Record<string, unknown>[] = [];
+	/** S293: the pull requests `GET repos/{owner}/{repo}/pulls/<n>` answers (github.ts mergedPullRequest); a missing one is a 404. */
+	pulls = new Map<number, { state: string;
+		merged: boolean;
+		merge_commit_sha: string | null }>();
 	pageSize = 100;
 	tick = 0;
 	intercept: Intercept | undefined;
@@ -156,6 +161,17 @@ export class FakeGithub
 		{
 			return r(200, {
 				login: this.viewer,
+			});
+		}
+		const pull = /^repos\/\{owner\}\/\{repo\}\/pulls\/(\d+)$/.exec(path);
+		if (pull && method === "GET")
+		{
+			const pr = this.pulls.get(Number(pull[1]));
+			return pr ? r(200, {
+				number: Number(pull[1]),
+				...pr,
+			}) : r(404, {
+				message: "Not Found",
 			});
 		}
 		if (path.startsWith(`${prefix}/milestones`))

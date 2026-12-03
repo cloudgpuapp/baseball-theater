@@ -8,6 +8,7 @@
  * browser loads rather than a page BT links, so every headshot address is built here too.
  * ADR-025: every view, list and route calls these and only formats.
  */
+import { PG_INTEGER_MAX } from "./api-routes.js";
 import type { AccountSettings } from "./settings.js";
 import type { Entitlements, GameSnapshot } from "./types.js";
 
@@ -107,11 +108,11 @@ export function effectiveStatsProvider(
 }
 
 /**
- * The largest MLB person id BT stores or asks about (S209 AC 3): Postgres's `integer` maximum, the type of
- * `player_ids.person_id`. The register's reader skips a row past it, the repositories never query one, and the
- * profiles route leaves one out, so an id that can't be stored is "no row", never a database error.
+ * The largest MLB person id BT stores or asks about (S209 AC 3): Postgres's `integer` maximum ({@link PG_INTEGER_MAX}),
+ * the type of `player_ids.person_id`. The register's reader skips a row past it, the repositories never query one, and
+ * the profiles route leaves one out, so an id that can't be stored is "no row", never a database error.
  */
-export const PERSON_ID_MAX = 2147483647;
+export const PERSON_ID_MAX = PG_INTEGER_MAX;
 
 /** How many players one `GET /api/v1/players/profiles` asks about at most (S209 AC 3); more is a 400. */
 export const PLAYER_PROFILES_MAX_IDS = 100;

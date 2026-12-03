@@ -23,8 +23,9 @@ function onModalEntry(): boolean
  * The change log over the game page (S193; shell-scoreboard A17 `game-updated-changelog-*`, Figma
  * `changelog-modal` 778:26305): Mantine's `Modal` holding S134's `ChangelogPage`, the same component and
  * request as the `/changelog` page, its states (releases, loading, empty, error with Retry) included, so
- * nothing of the page is copied. On mobile a card inset 16px from the screen's edges under the game's
- * 56px top bar; on medium a centered dialog 688px wide, 80px from the top; both Raised with 12px corners,
+ * nothing of the page is copied. On mobile a card inset 16px from the screen's edges and 72px from the top
+ * (A17 drew it 16px under the game's 56px top bar; since S285 the app's top bar sits above the game's, so the
+ * card covers the game's bar and leaves the app's); on medium a centered dialog 688px wide, 80px from the top; both Raised with 12px corners,
  * a hairline edge and a soft shadow, over A8's 70% Dark scrim, scrolling inside. The game page stays
  * under it, its live updates still arriving.
  *
@@ -36,17 +37,21 @@ function onModalEntry(): boolean
  * timer, and A6's update notice coming up leaves it open (A17, "A9's other rules"): that is why the
  * shell, not the notice, holds whether it is open. Focus can't go back to the notice that opened it (it
  * has gone), so on closing it goes to the page's first control, the game top bar's back link (`<main>`'s
- * first link or button), rather than being dropped to the document.
+ * first link or button), rather than being dropped to the document. Opened from the app header's menu
+ * button instead (S285; owner: "Notice ends, changelog opens in modal"), it gives focus back to that button
+ * (`returnTo`) while it is still in the document, so a second Enter doesn't leave the game page.
  *
  * This module, the change log page with it, is loaded only when the modal first opens (`AppShellLayout`
  * lazy-loads it), so neither is in the entry chunk, as `routes.tsx` keeps the page out (S110).
  */
 export function ChangelogModal({
-	opened, onClose, variant,
+	opened, onClose, variant, returnTo = null,
 }: {
 	opened: boolean;
 	onClose: () => void;
 	variant: LayoutVariant;
+	/** What opened it, when focus can go back there (the menu button); null for the notice, which has gone. */
+	returnTo?: HTMLElement | null;
 })
 {
 	const reduceMotion = useReducedMotion() === true;
@@ -89,7 +94,11 @@ export function ChangelogModal({
 			onClose={dismiss}
 			withCloseButton={false}
 			returnFocus={false}
-			onExitTransitionEnd={focusPage}
+			onExitTransitionEnd={() =>
+			{
+				if (returnTo?.isConnected) returnTo.focus();
+				else focusPage();
+			}}
 			size={mobile ? "100%" : 688}
 			radius={12}
 			padding={mobile ? 16 : 24}
@@ -105,7 +114,7 @@ export function ChangelogModal({
 				duration: 200,
 			}}
 			styles={{
-				// Mobile: 16px under the 56px top bar and 16px from the other edges; medium: A17's 80px top, 56px foot.
+				// Mobile: 72px from the top (A17's 16px under a 56px top bar) and 16px from the other edges; medium: A17's 80px top, 56px foot.
 				inner: {
 					padding: mobile ? "72px 16px calc(16px + env(safe-area-inset-bottom, 0px))" : "80px 0 56px",
 				},

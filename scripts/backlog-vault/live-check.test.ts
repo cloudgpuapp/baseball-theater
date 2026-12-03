@@ -342,7 +342,7 @@ describe("no unlogged body edit", () =>
 		}));
 		expect(r.failures).toEqual([expect.stringContaining("unlogged edit: its body went back to")]);
 		expect(r.failures[0]).toContain("--adopt");
-		expect(r.failures[0]).toContain(`text-records.ts body docs/v3/audit/${recs[1]!.file} | gh api -X PATCH repos/{owner}/{repo}/issues/1 -F body=@-`);
+		expect(r.failures[0]).toContain(`text-records.ts body <backlog checkout>/audit/${recs[1]!.file} | gh api -X PATCH repos/{owner}/{repo}/issues/1 -F body=@-`);
 		expect(r.failures[0]).not.toContain("apply the newest record again");
 	});
 

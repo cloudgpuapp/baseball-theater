@@ -27,7 +27,7 @@ export const LIVE_DAY_RECHECK_MS = 60 * 1000;
 export type LiveDayState = {
 	/** The day has a game in its live window, so the stream is in charge of its freshness (the day query stops re-asking). */
 	inWindow: boolean;
-	/** The stream's socket is open right now, so pushes are arriving (the footer's Live marker shows). */
+	/** The stream's socket is open right now, so pushes are arriving (the Live strip's marker shows). */
 	open: boolean;
 };
 

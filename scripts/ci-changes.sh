@@ -17,8 +17,8 @@
 # Prints `code=true|false`, and appends it to $GITHUB_OUTPUT when that is set. A missing, all-zero
 # or unreachable base counts as code, so the full gate runs whenever the diff isn't known.
 #
-# Docs are: any `*.md` file, anything under `docs/` (the backlog notes, the ledger and its
-# generated index, design PNGs and captures) and anything under `.claude/` (skills, agent
+# Docs are: any `*.md` file, anything under `docs/` (the product docs, frame note 00's rules,
+# design PNGs and captures; the ledger left this tree for the backlog repository at S294) and anything under `.claude/` (skills, agent
 # settings). Everything else — code, scripts and graders, workflows, package manifests,
 # fixtures — is code.
 set -euo pipefail

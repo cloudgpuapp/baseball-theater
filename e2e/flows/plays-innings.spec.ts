@@ -5,7 +5,7 @@
  * the structure (sticky, `bottom: 0`, the column order) and this checks where things land:
  *
  * - AC 2: at 390 × 844 the strip stays at the screen's bottom while the plays scroll, and at the page's
- *   end rests above the footer, never over it or the last play; at 768 and 1200 the picker is a column
+ *   end rests at the page's end (no footer since S285, A20), never past it or over the last play; at 768 and 1200 the picker is a column
  *   left of the plays that stays in view on a short screen; the update notice, the after-update notice
  *   and the corner player float above the strip (owner, 2026-11-29, A9-Q7: "Above the strip (Recommended)").
  * - AC 3: in Plays and in Box, at every pairing, the line score fills its container, its innings and
@@ -151,7 +151,7 @@ for (const width of [360, 320])
 	});
 }
 
-test("S202 AC 2 picker at rest above the footer at 390: scrolled to the end, the strip sits above the footer and below the last play", async ({ page }, testInfo) =>
+test("S202 AC 2 picker at rest at the page's end at 390: scrolled to the end, the strip rests at the room's end and below the last play", async ({ page }, testInfo) =>
 {
 	test.skip(testInfo.project.name !== "mobile", "the strip is the mobile picker");
 	const strip = await openPlays(page);
@@ -159,9 +159,10 @@ test("S202 AC 2 picker at rest above the footer at 390: scrolled to the end, the
 	expect(max).toBeGreaterThan(0);
 	await scrollTo(page, max);
 	const bar = await box(strip);
-	const footer = await box(page.getByTestId("site-footer"));
-	expect(bar.y + bar.height).toBeLessThanOrEqual(footer.y + 0.5);
-	expect(overlap(bar, footer)).toBe(false);
+	// At rest the sticky bar sits at the room's end, the bottom of `<main>`'s content box (its border box less its
+	// bottom padding): no footer follows the room since S285 (A20), and the fixture game is final, so no strip either.
+	const contentBottom = await page.getByRole("main").evaluate((main) => main.getBoundingClientRect().bottom - parseFloat(getComputedStyle(main).paddingBottom));
+	expect(Math.abs(bar.y + bar.height - contentBottom)).toBeLessThanOrEqual(1);
 	const last = await box(playRows(page).last());
 	expect(last.y + last.height).toBeLessThanOrEqual(bar.y + 0.5);
 });
